@@ -1,0 +1,252 @@
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from mcp import Client, StdioServerParameters
+
+from agent_hub import hub
+from agent_hub.config import Settings
+
+FAKE = str(Path(__file__).with_name("fake_worker.py"))
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def settings(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    return Settings(
+        home=tmp_path / "home",
+        allowed_roots=(work.resolve(),),
+        dsh_cmd=[sys.executable, FAKE],
+        wb_cmd=[sys.executable, FAKE],
+        max_running=2,
+    )
+
+
+def workdir(settings) -> str:
+    return str(settings.allowed_roots[0])
+
+
+async def finish(task_id, settings, rounds=10):
+    for _ in range(rounds):
+        info = await hub.wait(task_id, 5, settings)
+        if info["status"] != "running":
+            return info
+    raise AssertionError("任务没有结束")
+
+
+async def test_dsh_success(settings):
+    t = hub.delegate("dsh", "写一个 hello", workdir(settings), None, settings)
+    info = await finish(t["task_id"], settings)
+    assert info["status"] == "succeeded"
+    assert info["output"].startswith(f"done in {workdir(settings)}: 写一个 hello")
+
+
+async def test_workbuddy_json_parsed_and_prompt_via_stdin(settings):
+    t = hub.delegate("workbuddy", "整理周报", workdir(settings), None, settings)
+    info = await finish(t["task_id"], settings)
+    assert info["status"] == "succeeded"
+    assert info["output"].endswith("整理周报")
+    assert info["session_id"] == "s1"
+
+
+async def test_failure_reports_exit_code_and_stderr(settings):
+    t = hub.delegate("dsh", "FAIL please", workdir(settings), None, settings)
+    info = await finish(t["task_id"], settings)
+    assert info["status"] == "failed"
+    assert info["exit_code"] == 3
+    assert "boom" in info["stderr_tail"]
+
+
+async def test_auth_required_with_exit_0_is_failed(settings):
+    t = hub.delegate("workbuddy", "NOAUTH", workdir(settings), None, settings)
+    info = await finish(t["task_id"], settings)
+    assert info["status"] == "failed"
+    assert info["exit_code"] == 0
+    assert "Authentication required" in info["stderr_tail"]
+    assert "未登录" in info["error"]
+
+
+async def test_timeout_kills_worker(settings):
+    t = hub.delegate("dsh", "SLEEP", workdir(settings), 1, settings)
+    info = await finish(t["task_id"], settings, rounds=6)
+    assert info["status"] == "timeout"
+
+
+async def test_cancel(settings):
+    t = hub.delegate("dsh", "SLEEP", workdir(settings), None, settings)
+    time.sleep(1)
+    info = hub.cancel(t["task_id"], settings)
+    assert info["status"] == "cancelled"
+
+
+def test_cwd_outside_allowed_roots_rejected(settings, tmp_path):
+    with pytest.raises(hub.HubError, match="不在允许的范围内"):
+        hub.delegate("dsh", "x", str(tmp_path), None, settings)
+
+
+def test_unknown_worker_and_bad_task_id(settings):
+    with pytest.raises(hub.HubError, match="未知 worker"):
+        hub.delegate("other", "x", workdir(settings), None, settings)
+    with pytest.raises(hub.HubError, match="非法的 task_id"):
+        hub.get("../../etc", settings)
+
+
+async def test_max_running_limit(settings):
+    ids = [hub.delegate("dsh", "SLEEP", workdir(settings), None, settings)["task_id"] for _ in range(2)]
+    with pytest.raises(hub.HubError, match="上限"):
+        hub.delegate("dsh", "SLEEP", workdir(settings), None, settings)
+    for task_id in ids:
+        hub.cancel(task_id, settings)
+    assert {t["status"] for t in hub.list_tasks(settings)} == {"cancelled"}
+
+
+async def test_mcp_server_lists_tools(tmp_path):
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "agent_hub.server"], cwd=str(ROOT),
+        env={"AGENT_HUB_HOME": str(tmp_path), "AGENT_HUB_ENV_FILE": "/nonexistent"},
+    )
+    async with Client(params) as client:
+        names = {t.name for t in (await client.list_tools()).tools}
+        assert names == {"delegate_task", "wait_task", "get_task", "cancel_task", "list_tasks", "check_workers"}
+        r = await client.call_tool("delegate_task", {"worker": "dsh", "prompt": "x", "cwd": "/"})
+        assert "不在允许的范围内" in r.content[0].text
+
+
+def test_workbuddy_parses_full_cli_message_array():
+    from agent_hub.workers import parse_output
+    stdout = '[\n  {"type": "message", "role": "assistant"},\n  {"type": "result", "result": "最终回答", "session_id": "s2", "num_turns": 6, "total_cost_usd": 0}\n]\n'
+    parsed = parse_output("workbuddy", stdout)
+    assert parsed["text"] == "最终回答"
+    assert parsed["extra"] == {"session_id": "s2", "num_turns": 6, "total_cost_usd": 0}
+
+def test_wb_model_passed_only_when_set(settings):
+    from dataclasses import replace
+    from agent_hub.workers import build_command
+    argv, _ = build_command("workbuddy", "x", settings)
+    assert "--model" not in argv
+    argv, _ = build_command("workbuddy", "x", replace(settings, wb_model="glm-5.4"))
+    assert argv[-2:] == ["--model", "glm-5.4"]
+
+
+def test_dsh_model_uses_patch_file(settings):
+    import json as _json
+    from dataclasses import replace
+    from agent_hub.workers import build_command
+    argv, _ = build_command("dsh", "x", settings)
+    assert "--patch" not in argv
+    argv, _ = build_command("dsh", "x", replace(settings, dsh_model="bailian/qwen4-max"))
+    patch = Path(argv[argv.index("--patch") + 1])
+    assert _json.loads(patch.read_text())[0]["config"] == {"provider": "bailian", "model": "qwen4-max"}
+
+
+def test_parse_model_lists():
+    from agent_hub.models import parse_dsh_dump, parse_wb_help
+    dump = """# == base
+- id: agent-default-model
+  name: x
+  config:
+    provider: bailian
+    model: m2
+- id: sandbox-policy
+  config:
+    mode: !!js process.env.X ?? 'workspace-write'
+- id: llm-pi-ai
+  config:
+    providers:
+      bailian:
+        models:
+          - id: m1
+          - id: m2
+"""
+    assert parse_dsh_dump(dump) == {"default": "bailian/m2", "choices": ["bailian/m1", "bailian/m2"]}
+    help_text = "  --model <model>   Model. Currently supported: (hy4flash-free, glm-5.4)\n  --text-to-image-model <model>"
+    assert parse_wb_help(help_text)["choices"] == ["hy4flash-free", "glm-5.4"]
+
+
+@pytest.fixture
+def kiro_settings(settings, tmp_path, monkeypatch):
+    from dataclasses import replace
+    ws = tmp_path / "ws"
+    (ws / ".kiro/agents").mkdir(parents=True)
+    (ws / ".kiro/agents/orchestrator.json").write_text("{}")
+    monkeypatch.setenv("FAKE_HUB_HOME", str(settings.home))
+    monkeypatch.setenv("FAKE_HUB_WORK", workdir(settings))
+    monkeypatch.setenv("FAKE_WORKER", FAKE)
+    return replace(settings, kiro_cmd=[sys.executable, str(Path(__file__).with_name("fake_kiro.py"))],
+                   kiro_workspace=ws, max_kiro_running=1)
+
+
+async def test_kiro_runs_in_workspace_and_report_parsed(kiro_settings):
+    t = hub.delegate("kiro", "整理一下项目", workdir(kiro_settings), None, kiro_settings, source="web")
+    info = await finish(t["task_id"], kiro_settings)
+    assert info["status"] == "succeeded"
+    assert info["output"].startswith("## 结论\n完成") and "\x1b" not in info["output"]
+    d = hub.detail(t["task_id"], kiro_settings)
+    assert d["run_dir"] == str(kiro_settings.kiro_workspace)
+    assert "--agent" in d["argv"] and "orchestrator" in d["argv"]
+    assert f"目标项目目录：{workdir(kiro_settings)}" in d["argv"][-1]
+
+
+def test_mcp_cannot_dispatch_kiro(kiro_settings):
+    with pytest.raises(hub.HubError, match="未知 worker"):
+        hub.delegate("kiro", "x", workdir(kiro_settings), None, kiro_settings, source="mcp")
+
+
+async def test_kiro_limit_is_separate_from_worker_limit(kiro_settings):
+    from dataclasses import replace
+    s = replace(kiro_settings, max_running=1)
+    dsh = hub.delegate("dsh", "SLEEP", workdir(s), None, s)["task_id"]
+    with pytest.raises(hub.HubError, match="dsh / WorkBuddy"):
+        hub.delegate("dsh", "SLEEP", workdir(s), None, s)
+    kiro = hub.delegate("kiro", "SLEEP", workdir(s), None, s, source="web")["task_id"]  # 不受 worker 上限影响
+    with pytest.raises(hub.HubError, match="Kiro 主控"):
+        hub.delegate("kiro", "x", workdir(s), None, s, source="web")
+    hub.cancel(dsh, s)
+    hub.cancel(kiro, s)
+
+
+async def test_kiro_children_linked_and_cancelled_with_parent(kiro_settings):
+    parent = hub.delegate("kiro", "SPAWN", workdir(kiro_settings), None, kiro_settings, source="web")["task_id"]
+    children = []
+    for _ in range(50):
+        children = hub.detail(parent, kiro_settings)["children"]
+        if children:
+            break
+        time.sleep(0.2)
+    assert len(children) == 1 and children[0]["parent_id"] == parent and children[0]["worker"] == "dsh"
+    assert hub.cancel(parent, kiro_settings)["status"] == "cancelled"
+    child = await finish(children[0]["task_id"], kiro_settings)
+    assert child["status"] == "cancelled"
+
+
+def test_read_log_strips_ansi_and_keeps_partial_escape(settings):
+    t = hub.delegate("dsh", "x", workdir(settings), None, settings)
+    task_dir = hub.task_path(t["task_id"], settings)
+    time.sleep(1.5)
+    (task_dir / "stdout.log").write_bytes(b"\x1b[38;5;10m ok \x1b[0mdone\x1b[38;5")
+    r = hub.read_log(t["task_id"], "stdout", 0, settings)
+    assert r["data"] == " ok done"
+    (task_dir / "stdout.log").write_bytes(b"\x1b[38;5;10m ok \x1b[0mdone\x1b[38;5;9mred\x1b[0m")
+    r2 = hub.read_log(t["task_id"], "stdout", r["offset"], settings)
+    assert r2["data"] == "red"
+
+
+def test_timeout_uses_wall_clock(settings, monkeypatch):
+    """模拟睡眠：墙上时间跳过了截止时间，runner 应该立刻判定超时。"""
+    import json as _json
+    from agent_hub import runner
+    task_dir = settings.home / "tasks" / "20260101-000000-dsh-abcdef"
+    task_dir.mkdir(parents=True)
+    (task_dir / "meta.json").write_text(_json.dumps({
+        "worker": "dsh", "argv": [sys.executable, "-c", "import time; time.sleep(60)"],
+        "cwd": workdir(settings), "timeout_s": 3600}))
+    real_time = time.time
+    start = real_time()
+    monkeypatch.setattr(runner.time, "time", lambda: real_time() + (7200 if real_time() - start > 1 else 0))
+    t0 = real_time()
+    runner.run(task_dir)
+    assert _json.loads((task_dir / "result.json").read_text())["status"] == "timeout"
+    assert real_time() - t0 < 20

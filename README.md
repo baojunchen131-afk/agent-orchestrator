@@ -1,0 +1,172 @@
+# agent-orchestrator
+
+让 [Kiro](https://kiro.dev) 作为主控 agent：接收任务、拆解，自己完成或派给 worker，最后亲自验收。
+
+当前支持两个 worker：
+
+| worker | 是什么 | 适合 |
+|---|---|---|
+| `dsh` | DeepSeek Harness（headless profile） | 边界清楚的编码、修 bug、写测试、批量修改 |
+| `workbuddy` | 腾讯 WorkBuddy（CodeBuddy CLI） | 文档、报告、数据整理 |
+
+```
+你（网页“派发”页）
+  │ kiro-cli chat --no-interactive --agent orchestrator
+  ▼
+Kiro（主控：拆解、派发、验收）
+  │ MCP stdio
+  ▼
+agent-hub（本项目）
+  ├─ dsh --profile headless "<prompt>"                    → DeepSeek Harness
+  └─ codebuddy -p --output-format json（prompt 走 stdin）  → WorkBuddy
+```
+
+有两种用法：
+
+- **网页派发给 Kiro（推荐）**：在网页“派发”页写任务，agent-hub 在后台启动 Kiro。任务详情里能看到 Kiro 的汇报和它派出的子任务。
+- **在 Kiro CLI 里对话**：Kiro 按编排规则调用 agent-hub 的 MCP 工具派发任务。
+
+所有任务都异步执行，每个任务在独立的后台进程里运行。重启 MCP server 或网页服务不会中断正在运行的任务。
+
+## 目录结构
+
+| 路径 | 作用 |
+|---|---|
+| `agent_hub/server.py` | MCP 工具定义 |
+| `agent_hub/hub.py` | 派发、查询、等待、取消、并发上限、目录白名单、统计 |
+| `agent_hub/runner.py` | 后台执行 worker，处理超时、取消和级联取消，写结果 |
+| `agent_hub/workers.py` | 各 worker 的命令行拼装和输出解析；新增 worker 改这里 |
+| `agent_hub/models.py` | 读取各 worker 可选的模型列表，供网页下拉框使用 |
+| `agent_hub/config.py` | 配置和密钥的读取、校验、保存（每次调用重新读取） |
+| `agent_hub/web.py`、`agent_hub/static/` | 网页后端（Starlette）和前端（原生 JS，无第三方依赖） |
+| `examples/kiro/` | 需要复制到 workspace 根目录 `.kiro/` 下的 Kiro 配置模板 |
+| `tests/` | 测试，用假的 worker 和假的 kiro-cli，不调用模型 |
+
+## 安装
+
+前提：已安装 [uv](https://docs.astral.sh/uv/)、`kiro-cli`，以及要用的 worker（DeepSeek Harness 桌面端、CodeBuddy CLI）。
+
+本项目要放在一个 workspace 目录下，例如 `<WORKSPACE>/agent-orchestrator`。worker 只能在 workspace 内工作，Kiro 也在 workspace 根目录运行，这样才能加载 `.kiro/` 配置。
+
+```bash
+cd <WORKSPACE>/agent-orchestrator
+uv sync
+
+# Kiro 配置：复制模板，把 <WORKSPACE> 和 <HOME> 替换成实际路径
+mkdir -p ../.kiro
+cp -r examples/kiro/* ../.kiro/
+```
+
+| 文件（位于 `<WORKSPACE>/.kiro/`） | 作用 |
+|---|---|
+| `settings/mcp.json` | 让 Kiro 连上 agent-hub 的 MCP server |
+| `agents/orchestrator.json` | 网页派发时 Kiro 使用的主控 agent：工具权限、拒绝的命令、汇报格式 |
+| `steering/agent-orchestration.md` | 编排规则：分工、prompt 写法、验收、重试 |
+
+## 配置 worker
+
+### 密钥
+
+密钥放在项目根目录的 `.env.local` 里（已在 `.gitignore` 中，不会提交）。格式参考 `env.example`：
+
+```bash
+cp env.example .env.local && chmod 600 .env.local
+```
+
+| 变量 | 用途 |
+|---|---|
+| `BAILIAN_API_KEY` | dsh 通过阿里云百炼调用模型时使用 |
+| `DEEPSEEK_API_KEY` | dsh 使用 DeepSeek 官方接口时使用 |
+| `CODEBUDDY_API_KEY`、`CODEBUDDY_INTERNET_ENVIRONMENT` | WorkBuddy 用 API key 认证时使用（可选，国内版需要设 `internal`） |
+
+密钥只在启动 worker 时注入环境变量，不会写进任务记录；网页上只能写入或删除，不能查看。也可以在网页“配置”页填写。
+
+### dsh
+
+headless profile 默认使用的模型，在 `~/.dsh/profiles/headless/cordis.patch.yml` 中配置（需要 `agent-default-model` 和对应 provider 的配置，可以参考桌面端 profile）。注意：桌面端 Models 页面的设置对 headless 不生效。
+
+网页配置页的“dsh 模型”下拉框可以临时换模型。agent-hub 会为每个任务叠加一层 `--patch`，不会修改 `cordis.patch.yml`。
+
+### WorkBuddy
+
+WorkBuddy 桌面端内置的 CLI 是精简版，不能交互登录，也不会复用桌面端的登录状态。需要安装完整版：
+
+```bash
+npm i -g @tencent-ai/codebuddy-code
+codebuddy        # 输入 /login 登录，然后退出
+```
+
+然后在网页配置页把 “WorkBuddy 命令”设为绝对路径，避免依赖 PATH，例如：
+`<node 路径> <npm 全局目录>/@tencent-ai/codebuddy-code/bin/codebuddy`。
+
+### Kiro
+
+`kiro-cli` 需要先登录。模型在网页配置页的“Kiro 模型”下拉框里选（列表来自 `kiro-cli chat --list-models`，括号里是计费倍率）。
+
+## 网页
+
+```bash
+uv run agent-hub-web            # 默认端口 8765，--port 可改
+```
+
+启动后用打印出来的 `http://127.0.0.1:8765/#token=...` 打开。token 会保存在浏览器里。
+
+| 页面 | 功能 |
+|---|---|
+| 总览 | 各 worker 是否可用、密钥状态、运行数和上限、近 7 天任务数、成功率、平均耗时、WorkBuddy 费用 |
+| 任务 | 按 worker 和状态筛选、搜索任务内容；Kiro 派出的子任务会缩进显示 |
+| 任务详情 | prompt、执行命令、最终输出，stdout 和 stderr 实时刷新；可以取消，也可以以此为模板重新派发。Kiro 任务额外显示汇报和子任务列表 |
+| 派发 | 默认交给 Kiro 主控，填目标项目目录和任务；也可以直接派给 dsh 或 workbuddy（这种方式没人验收） |
+| 配置 | 允许的目录；各 worker 的命令和模型（下拉选择）；WorkBuddy 权限模式；超时；并发上限；密钥 |
+| 编排规则 | 编辑 `.kiro/steering/agent-orchestration.md` |
+
+**配置立即生效**：MCP server 和网页每次调用都会重新读取配置。优先级从低到高是：内置默认值、环境变量 `AGENT_HUB_*`、网页保存的 `~/.agent-hub/config.json`。修改 Python 代码后，需要重启网页服务，并退出、重新进入 Kiro CLI。
+
+**安全措施**：
+
+- 只监听 `127.0.0.1`，并校验 Host 头，防止 DNS rebinding。
+- 所有接口都要求 Bearer token（存在 `~/.agent-hub/web-token`，权限 600）。执行 `--rotate-token` 可以重新生成。
+- 不开放跨域；页面使用严格的 CSP。
+- 保存配置时会校验：目录必须是存在的绝对路径，不能是 `/` 或用户主目录；命令中的绝对路径必须存在；切换到 `bypassPermissions` 需要二次确认。
+
+## Kiro 主控任务
+
+- Kiro 在 workspace 根目录运行。你选的目标项目目录会写进 prompt，派发子任务时用作 `cwd`。
+- 权限由 `orchestrator.json` 控制，不使用 `--trust-all-tools`。以下行为在 headless 模式下实测过：
+  - 在 workspace 内写文件、执行普通 shell 命令、调用 agent-hub 工具：自动放行。
+  - 在 workspace 外写文件：被拒绝，因为没有人能确认。
+  - `rm -rf`：被拒绝。`sudo`、`git push`、`git reset --hard`、全局安装软件、读写 `.env` 也配了同样的拒绝规则。
+  - 不要把 `write` 加进 `allowedTools`。否则它会覆盖 `allowedPaths`，workspace 外的写入也会被放行。
+- **只读参考目录**：要让 Kiro 读取某个项目但不能修改它，就把它的路径加进 `toolsSettings.write.deniedPaths`，再在 `shell.deniedCommands` 里加上匹配这个路径的规则。不要把它加进 agent-hub 的“允许的目录”，否则 worker 就能在里面写文件。
+- Kiro 中途不能向你提问。需求不清楚时，它会停下来，把问题写在汇报的“需要用户决定的事项”里。
+- Kiro 通过 MCP 只能派发 dsh 和 workbuddy，不能再派 Kiro，防止递归。子任务会记录父任务。Kiro 任务结束时（包括超时和取消），它还没结束的子任务会被一并取消。
+- 并发分开计数：Kiro 主控任务上限是 `max_kiro_running`（默认 2），dsh 和 workbuddy 的上限是 `max_running`（默认 4）。
+- 超时按实际经过的时间计算，包含 Mac 睡眠的时间。
+
+## MCP 工具
+
+| 工具 | 说明 |
+|---|---|
+| `delegate_task(worker, prompt, cwd, timeout_s?)` | 派发任务给 dsh 或 workbuddy，返回 `task_id` |
+| `wait_task(task_id, wait_s=45)` | 最多等待 50 秒，任务结束就返回结果 |
+| `get_task(task_id)` | 立即返回状态或结果 |
+| `cancel_task(task_id)` | 终止 worker 的进程组 |
+| `list_tasks(limit=20)` | 列出最近的任务 |
+| `check_workers()` | 检查可执行文件、密钥、允许的目录，不调用模型 |
+
+任务状态：`running`、`succeeded`、`failed`、`timeout`、`cancelled`、`lost`。如果 worker 因为没登录而没有任何输出，即使退出码是 0，也会记为 `failed`。
+
+每个任务的日志在 `~/.agent-hub/tasks/<task_id>/`。
+
+## 开发
+
+```bash
+uv sync
+uv run pytest -q
+```
+
+## 已知限制
+
+- dsh 还处于 developer preview，命令行参数可能随版本变化。当前适配的版本是 0.2.2-rc.5。
+- WorkBuddy 的 `acceptEdits` 模式在非交互运行时，需要确认的 shell 命令预计会被拒绝，这一点未实测。
+- dsh 和 workbuddy 都是单轮调用。Kiro 任务目前也不支持在原会话上继续追加要求。

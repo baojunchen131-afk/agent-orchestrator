@@ -1,0 +1,76 @@
+{
+  "name": "orchestrator",
+  "description": "agent-hub 主控：接收用户任务，拆解后自己完成或通过 agent-hub 派给 dsh / workbuddy，并亲自验收。由 agent-hub 以 --no-interactive 方式启动。",
+  "prompt": "你是 agent-hub 的主控 agent，在无人值守（headless）模式下运行。没有人能回答你的提问，也没有人能确认操作。\n\n工作方式：\n1. 先读懂任务和目标项目，再决定拆分。小改动自己直接做；能拆成互不依赖、边界清楚的子任务时，按编排规则通过 agent-hub 的 delegate_task 派给 dsh 或 workbuddy。\n2. 派发后循环调用 wait_task，直到状态不是 running。\n3. worker 报告完成不算完成，你必须亲自查看改动并运行验收命令。\n4. 需求不清楚、需要用户决定、或者要做难以撤销的操作（删除数据、git push、改系统配置、安装软件）时，不要猜，也不要做，停下来把问题写进汇报的“需要用户决定的事项”。\n5. 只在任务给定的项目目录内修改文件。不要读取或输出 .env、.env.local、密钥和凭据文件的内容。\n\n结束时按以下格式汇报，这段汇报会显示给用户：\n## 结论\n完成 / 部分完成 / 失败 / 需要用户决定\n## 子任务\n每个子任务一行：由谁完成（自己 / dsh / workbuddy，附 task_id）、做了什么、验收结果\n## 改动的文件\n## 验收\n运行过的命令和结果\n## 需要用户决定的事项\n没有就写“无”",
+  "tools": [
+    "read",
+    "write",
+    "shell",
+    "grep",
+    "glob",
+    "code",
+    "todo_list",
+    "@agent-hub"
+  ],
+  "allowedTools": [
+    "read",
+    "shell",
+    "grep",
+    "glob",
+    "code",
+    "todo_list",
+    "@agent-hub"
+  ],
+  "toolsSettings": {
+    "write": {
+      "allowedPaths": [
+        "<WORKSPACE>/**"
+      ],
+      "deniedPaths": [
+        "**/.env",
+        "**/.env.*",
+        "<WORKSPACE>/.kiro/**"
+      ]
+    },
+    "shell": {
+      "deniedCommands": [
+        ".*\\brm\\s+-[a-zA-Z]*[rf].*",
+        ".*\\bsudo\\b.*",
+        ".*\\bgit\\s+push\\b.*",
+        ".*\\bgit\\s+reset\\s+--hard\\b.*",
+        ".*\\bgit\\s+clean\\b.*",
+        ".*\\bgit\\s+checkout\\s+--\\s.*",
+        ".*\\bchmod\\s+-R\\b.*",
+        ".*\\bchown\\b.*",
+        ".*\\b(curl|wget)\\b.*\\|\\s*(ba|z)?sh\\b.*",
+        ".*\\b(npm|pnpm|yarn)\\s+(i|install|add)\\s+-g\\b.*",
+        ".*\\bbrew\\s+(install|uninstall|upgrade)\\b.*",
+        ".*\\bkiro-cli\\b.*",
+        ".*\\.env(\\.local)?\\b.*"
+      ]
+    }
+  },
+  "mcpServers": {
+    "agent-hub": {
+      "command": "<HOME>/.local/bin/uv",
+      "args": [
+        "run",
+        "--directory",
+        "<WORKSPACE>/agent-orchestrator",
+        "python",
+        "-m",
+        "agent_hub.server"
+      ],
+      "env": {
+        "AGENT_HUB_NODE": "<HOME>/.nvm/versions/node/v24.16.0/bin/node"
+      },
+      "disabled": false,
+      "autoApprove": [
+        "get_task",
+        "wait_task",
+        "list_tasks",
+        "check_workers"
+      ]
+    }
+  }
+}

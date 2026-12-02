@@ -1,0 +1,113 @@
+"""agent-hub MCP server：把 dsh 和 WorkBuddy 暴露成主控 agent（Kiro）可以调用的工具。
+
+kiro 本身也是 agent-hub 的一个 worker，但只能从网页派发；这里的 delegate_task 不接受 kiro，避免递归。
+
+任务是异步的：delegate_task 立即返回 task_id，之后用 wait_task / get_task 取结果。
+这样长任务不会卡住 MCP 调用，也能并行派发多个任务。
+"""
+from __future__ import annotations
+
+import json
+from typing import Literal
+
+from mcp.server.mcpserver import MCPServer
+
+from . import hub
+from .config import ConfigError, load_settings
+
+mcp = MCPServer("agent-hub")
+
+
+def _dump(data) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+def _safe(fn, *args, **kwargs) -> str:
+    # 每次调用都重新读取配置，网页上的修改立即生效
+    try:
+        return _dump(fn(*args, settings=load_settings(), **kwargs))
+    except (hub.HubError, ConfigError) as exc:
+        return _dump({"error": str(exc)})
+
+
+@mcp.tool()
+def delegate_task(
+    worker: Literal["dsh", "workbuddy"], prompt: str, cwd: str, timeout_s: int | None = None
+) -> str:
+    """把一个任务派发给 worker agent，在后台执行，立即返回 task_id。
+
+    worker 选择：
+    - dsh：DeepSeek Harness，适合边界清晰的编码、改代码、跑测试、批量任务。
+    - workbuddy：腾讯 WorkBuddy，适合文档、报告、数据整理、办公类任务。
+
+    worker 看不到主控的对话上下文，prompt 必须自包含：目标、相关文件路径、约束、验收标准。
+
+    Args:
+        worker: "dsh" 或 "workbuddy"
+        prompt: 完整的任务描述
+        cwd: worker 的工作目录（绝对路径），必须在允许的根目录之内
+        timeout_s: 超时秒数，默认 1800
+    """
+    return _safe(hub.delegate, worker, prompt, cwd, timeout_s, source="mcp")
+
+
+@mcp.tool()
+async def wait_task(task_id: str, wait_s: int = 45) -> str:
+    """等待任务结束，最多等 wait_s 秒（上限 50）。结束则返回结果，否则返回当前进度。
+
+    任务仍是 running 时可以再次调用继续等待。
+
+    Args:
+        task_id: delegate_task 返回的 task_id
+        wait_s: 本次最多等待的秒数
+    """
+    try:
+        return _dump(await hub.wait(task_id, wait_s, load_settings()))
+    except (hub.HubError, ConfigError) as exc:
+        return _dump({"error": str(exc)})
+
+
+@mcp.tool()
+def get_task(task_id: str) -> str:
+    """立即返回任务状态；已结束的任务返回 worker 的最终输出。
+
+    status 取值：running / succeeded / failed / timeout / cancelled / lost
+
+    Args:
+        task_id: delegate_task 返回的 task_id
+    """
+    return _safe(hub.get, task_id)
+
+
+@mcp.tool()
+def cancel_task(task_id: str) -> str:
+    """取消一个正在运行的任务（终止 worker 进程组）。
+
+    Args:
+        task_id: 要取消的 task_id
+    """
+    return _safe(hub.cancel, task_id)
+
+
+@mcp.tool()
+def list_tasks(limit: int = 20) -> str:
+    """列出最近的任务及其状态。
+
+    Args:
+        limit: 最多返回多少条
+    """
+    return _safe(hub.list_tasks, limit=limit)
+
+
+@mcp.tool()
+def check_workers() -> str:
+    """检查 dsh 和 WorkBuddy（以及 Kiro 主控）是否可用（可执行文件、API key、允许的目录），不调用模型。"""
+    return _safe(hub.check_workers)
+
+
+def main() -> None:
+    mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,264 @@
+"""agent-hub 可视化平台：查看任务、派发、取消、修改配置和编排规则。
+
+安全措施：
+- 只监听本机回环地址。
+- 所有 /api 请求必须带 Authorization: Bearer <token>。token 存在 <home>/web-token（权限 600），
+  启动时打印带 token 的地址。token 放在 URL 的 # 片段里，不会发给服务器或写进访问日志。
+- 校验 Host 头，防止 DNS rebinding。
+- 不提供跨域（CORS）支持，其他网站的脚本无法带上 Authorization 头调用接口。
+- 密钥只能写入或删除，接口不会返回密钥内容。
+"""
+from __future__ import annotations
+
+import argparse
+import hmac
+import secrets
+from pathlib import Path
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from . import config, hub, models
+from .workers import WORKERS
+
+STATIC = Path(__file__).with_name("static")
+MAX_BODY = 512 * 1024
+MAX_STEERING = 200 * 1024
+
+
+def token_file() -> Path:
+    return config.home_dir() / "web-token"
+
+
+def load_or_create_token(rotate: bool = False) -> str:
+    path = token_file()
+    if path.is_file() and not rotate:
+        value = path.read_text().strip()
+        if value:
+            return value
+    path.parent.mkdir(parents=True, exist_ok=True)
+    value = secrets.token_urlsafe(32)
+    config._atomic_write(path, value + "\n")
+    return value
+
+
+class Guard(BaseHTTPMiddleware):
+    def __init__(self, app, token: str, allowed_hosts: set[str]):
+        super().__init__(app)
+        self.token = token
+        self.allowed_hosts = allowed_hosts
+
+    async def dispatch(self, request: Request, call_next):
+        if request.headers.get("host", "") not in self.allowed_hosts:
+            return JSONResponse({"error": "Host 不被允许"}, status_code=403)
+        if request.url.path.startswith("/api/"):
+            auth = request.headers.get("authorization", "")
+            given = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
+            if not given or not hmac.compare_digest(given, self.token):
+                return JSONResponse({"error": "未授权，请使用启动时打印的地址打开页面"}, status_code=401)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        )
+        return response
+
+
+def _err(msg: str, code: int = 400) -> JSONResponse:
+    return JSONResponse({"error": msg}, status_code=code)
+
+
+async def _json(request: Request) -> dict:
+    body = await request.body()
+    if len(body) > MAX_BODY:
+        raise hub.HubError("请求体过大")
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        raise hub.HubError("Content-Type 必须是 application/json")
+    import json
+    try:
+        data = json.loads(body or b"{}")
+    except json.JSONDecodeError as exc:
+        raise hub.HubError(f"JSON 解析失败: {exc}") from exc
+    if not isinstance(data, dict):
+        raise hub.HubError("请求体必须是 JSON 对象")
+    return data
+
+
+def handler(fn):
+    """统一错误处理；每个请求都重新读取配置。"""
+    async def wrapped(request: Request):
+        try:
+            return JSONResponse(await fn(request, config.load_settings()))
+        except (hub.HubError, ValueError) as exc:  # ConfigError 是 ValueError 的子类
+            return _err(str(exc))
+    return wrapped
+
+
+@handler
+async def overview(request, settings):
+    return {"workers": hub.check_workers(settings), "stats": hub.stats(settings, days=7)}
+
+
+@handler
+async def task_list(request, settings):
+    qp = request.query_params
+    worker = qp.get("worker") or None
+    status = qp.get("status") or None
+    if worker and worker not in WORKERS:
+        raise hub.HubError("worker 参数不合法")
+    if status and status not in hub.STATUSES:
+        raise hub.HubError("status 参数不合法")
+    limit = min(max(int(qp.get("limit", "100") or 100), 1), 500)
+    return {"tasks": hub.list_tasks(settings, limit=limit, worker=worker, status=status, q=qp.get("q") or None)}
+
+
+@handler
+async def task_create(request, settings):
+    data = await _json(request)
+    timeout = data.get("timeout_s")
+    timeout = int(timeout) if timeout not in (None, "") else None
+    return hub.delegate(
+        str(data.get("worker", "")), str(data.get("prompt", "")), str(data.get("cwd", "")),
+        timeout, settings, source="web",
+    )
+
+
+@handler
+async def task_detail(request, settings):
+    return hub.detail(request.path_params["task_id"], settings)
+
+
+@handler
+async def task_log(request, settings):
+    qp = request.query_params
+    return hub.read_log(request.path_params["task_id"], qp.get("stream", "stdout"),
+                        int(qp.get("offset", "0") or 0), settings)
+
+
+async def task_cancel(request: Request):
+    from starlette.concurrency import run_in_threadpool
+    try:
+        settings = config.load_settings()
+        return JSONResponse(await run_in_threadpool(hub.cancel, request.path_params["task_id"], settings))
+    except (hub.HubError, config.ConfigError) as exc:
+        return _err(str(exc))
+
+
+@handler
+async def config_get(request, settings):
+    return {
+        "fields": config.effective_config(),
+        "secrets": config.secret_status(),
+        "files": {"config": str(config.config_file()), "env": str(config.env_file()),
+                  "steering": str(config.steering_file())},
+    }
+
+
+@handler
+async def config_put(request, settings):
+    data = await _json(request)
+    config.save_config(data)
+    return await config_get.__wrapped_impl__(request, config.load_settings())
+
+
+@handler
+async def secret_put(request, settings):
+    data = await _json(request)
+    config.set_secret(request.path_params["key"], str(data.get("value", "")))
+    return {"secrets": config.secret_status()}
+
+
+@handler
+async def secret_delete(request, settings):
+    config.set_secret(request.path_params["key"], None)
+    return {"secrets": config.secret_status()}
+
+
+@handler
+async def steering_get(request, settings):
+    path = config.steering_file()
+    return {"path": str(path), "content": path.read_text(encoding="utf-8") if path.is_file() else ""}
+
+
+@handler
+async def steering_put(request, settings):
+    data = await _json(request)
+    content = data.get("content")
+    if not isinstance(content, str):
+        raise hub.HubError("content 必须是字符串")
+    if len(content.encode("utf-8")) > MAX_STEERING:
+        raise hub.HubError("内容过大")
+    path = config.steering_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(path)
+    return {"path": str(path), "saved": True}
+
+
+async def _config_view(request, settings):
+    return {
+        "fields": config.effective_config(),
+        "secrets": config.secret_status(),
+        "files": {"config": str(config.config_file()), "env": str(config.env_file()),
+                  "steering": str(config.steering_file())},
+    }
+
+
+config_get.__wrapped_impl__ = _config_view  # config_put 保存后复用同一份视图
+
+
+@handler
+async def models_get(request, settings):
+    from starlette.concurrency import run_in_threadpool
+    refresh = request.query_params.get("refresh") == "1"
+    return await run_in_threadpool(models.available_models, settings, refresh)
+
+
+async def index(request):
+    return FileResponse(STATIC / "index.html")
+
+
+def create_app(token: str, port: int) -> Starlette:
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    routes = [
+        Route("/", index),
+        Route("/api/overview", overview),
+        Route("/api/tasks", task_list, methods=["GET"]),
+        Route("/api/tasks", task_create, methods=["POST"]),
+        Route("/api/tasks/{task_id}", task_detail),
+        Route("/api/tasks/{task_id}/log", task_log),
+        Route("/api/tasks/{task_id}/cancel", task_cancel, methods=["POST"]),
+        Route("/api/config", config_get, methods=["GET"]),
+        Route("/api/config", config_put, methods=["PUT"]),
+        Route("/api/models", models_get),
+        Route("/api/secrets/{key}", secret_put, methods=["PUT"]),
+        Route("/api/secrets/{key}", secret_delete, methods=["DELETE"]),
+        Route("/api/steering", steering_get, methods=["GET"]),
+        Route("/api/steering", steering_put, methods=["PUT"]),
+        Mount("/static", StaticFiles(directory=STATIC)),
+    ]
+    return Starlette(routes=routes, middleware=[Middleware(Guard, token=token, allowed_hosts=hosts)])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="agent-hub 可视化平台")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--rotate-token", action="store_true", help="重新生成访问 token")
+    args = parser.parse_args()
+    token = load_or_create_token(rotate=args.rotate_token)
+    print(f"agent-hub web: http://127.0.0.1:{args.port}/#token={token}", flush=True)
+    uvicorn.run(create_app(token, args.port), host="127.0.0.1", port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

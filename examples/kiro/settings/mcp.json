@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "agent-hub": {
+      "command": "<HOME>/.local/bin/uv",
+      "args": [
+        "run",
+        "--directory",
+        "<WORKSPACE>/agent-orchestrator",
+        "python",
+        "-m",
+        "agent_hub.server"
+      ],
+      "env": {
+        "AGENT_HUB_NODE": "<HOME>/.nvm/versions/node/v24.16.0/bin/node"
+      },
+      "disabled": false,
+      "autoApprove": [
+        "get_task",
+        "wait_task",
+        "list_tasks",
+        "check_workers"
+      ]
+    }
+  }
+}

@@ -1,0 +1,344 @@
+"""配置层。每次调用 load_settings() 都重新读取，因此网页上的修改立即生效。
+
+优先级（后者覆盖前者）：
+  内置默认值 → 进程环境变量（AGENT_HUB_*）→ <home>/config.json（网页修改的就是这个文件）
+
+密钥（DEEPSEEK_API_KEY、BAILIAN_API_KEY）单独放在 env 文件（默认项目根目录的 .env.local，权限 600，已加入 .gitignore）。
+它只在启动 worker 时注入 worker 的环境，不写进 config.json、任务记录或日志。
+进程环境中已有同名变量时，以进程环境为准。
+"""
+from __future__ import annotations
+
+import json
+import re
+import os
+import shlex
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DSH_APP_BIN = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+KIRO_BIN = str(Path.home() / ".local/bin/kiro-cli")
+WB_APP_CLI = "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs"
+# 本仓库的上一级目录（workspace 根目录）
+DEFAULT_ROOT = Path(__file__).resolve().parents[2]
+PERMISSION_MODES = ("acceptEdits", "default", "plan", "dontAsk", "auto", "bypassPermissions")
+# 从 env 文件注入 worker 环境的变量。CODEBUDDY_INTERNET_ENVIRONMENT 不是密钥，
+# 但 WorkBuddy 用 API key 认证时必须和 key 一起设置（国内版为 internal），所以放在一起。
+SECRET_KEYS = ("DEEPSEEK_API_KEY", "BAILIAN_API_KEY", "CODEBUDDY_API_KEY", "CODEBUDDY_INTERNET_ENVIRONMENT")
+
+# 网页可以修改的字段：名称 → (类型, 说明)
+EDITABLE = {
+    "allowed_roots": ("paths", "worker 允许的工作目录"),
+    "kiro_cmd": ("cmd", "Kiro（kiro-cli）命令"),
+    "kiro_model": ("model", "Kiro 模型（留空用 Kiro 设置中的默认模型）"),
+    "dsh_cmd": ("cmd", "dsh 命令"),
+    "dsh_model": ("model", "dsh 模型（留空用 headless profile 默认）"),
+    "wb_cmd": ("cmd", "WorkBuddy（codebuddy）命令"),
+    "wb_permission_mode": ("choice", "WorkBuddy 权限模式"),
+    "wb_model": ("model", "WorkBuddy 模型（留空用账号默认）"),
+    "default_timeout_s": ("int", "默认超时（秒）"),
+    "max_timeout_s": ("int", "最大超时（秒）"),
+    "max_running": ("int", "dsh / WorkBuddy 同时运行任务上限"),
+    "max_kiro_running": ("int", "Kiro 主控任务同时运行上限"),
+}
+MODEL_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+INT_RANGES = {"default_timeout_s": (1, 86400), "max_timeout_s": (1, 86400), "max_running": (1, 32), "max_kiro_running": (1, 8)}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Settings:
+    home: Path
+    allowed_roots: tuple[Path, ...]
+    kiro_cmd: list[str] = field(default_factory=list)
+    kiro_model: str = ""
+    # Kiro 在这个目录运行，才能加载其中的 .kiro（agent、MCP 配置、编排规则）
+    kiro_workspace: Path = DEFAULT_ROOT
+    dsh_cmd: list[str] = field(default_factory=list)
+    dsh_model: str = ""
+    wb_cmd: list[str] = field(default_factory=list)
+    wb_permission_mode: str = "acceptEdits"
+    wb_model: str = ""
+    default_timeout_s: int = 1800
+    max_timeout_s: int = 7200
+    max_running: int = 4
+    max_kiro_running: int = 2
+    # 传给 worker 的额外环境变量（密钥），repr=False 防止被打印出来
+    extra_env: dict[str, str] = field(default_factory=dict, repr=False)
+
+
+def home_dir() -> Path:
+    return Path(os.environ.get("AGENT_HUB_HOME", Path.home() / ".agent-hub")).expanduser()
+
+
+def config_file() -> Path:
+    return home_dir() / "config.json"
+
+
+def env_file() -> Path:
+    default = Path(__file__).resolve().parents[1] / ".env.local"
+    return Path(os.environ.get("AGENT_HUB_ENV_FILE", default)).expanduser()
+
+
+def steering_file() -> Path:
+    default = DEFAULT_ROOT / ".kiro/steering/agent-orchestration.md"
+    return Path(os.environ.get("AGENT_HUB_STEERING_FILE", default)).expanduser()
+
+
+# ---------- env 文件（密钥） ----------
+
+def read_env_file(path: Path | None = None) -> dict[str, str]:
+    path = path or env_file()
+    result: dict[str, str] = {}
+    if not path.is_file():
+        return result
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip().removeprefix("export ").strip()
+        value = value.strip().strip("'\"")
+        if value:
+            result[key] = value
+    return result
+
+
+def set_secret(key: str, value: str | None) -> None:
+    """写入或删除 env 文件中的一个密钥，保留文件中的其他行和注释。"""
+    if key not in SECRET_KEYS:
+        raise ConfigError(f"不支持的密钥: {key}")
+    if value is not None:
+        value = value.strip()
+        if not value or any(c in value for c in "\r\n\"'"):
+            raise ConfigError("密钥不能为空，也不能包含换行或引号")
+    path = env_file()
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    kept = [ln for ln in lines if ln.strip().removeprefix("export ").split("=", 1)[0].strip() != key]
+    if value is not None:
+        kept.append(f"{key}={value}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(path, "\n".join(kept) + "\n")
+
+
+def secret_status() -> dict[str, str]:
+    """只返回来源，不返回内容。"""
+    file_env = read_env_file()
+    status = {}
+    for key in SECRET_KEYS:
+        if os.environ.get(key):
+            status[key] = "process_env"
+        elif key in file_env:
+            status[key] = "env_file"
+        else:
+            status[key] = "missing"
+    return status
+
+
+# ---------- config.json（非密钥配置） ----------
+
+def _default_dsh() -> list[str]:
+    if found := shutil.which("dsh"):
+        return [found]
+    return [DSH_APP_BIN]
+
+
+def _default_kiro() -> list[str]:
+    return [shutil.which("kiro-cli") or KIRO_BIN]
+
+
+def _default_workbuddy() -> list[str]:
+    if found := shutil.which("codebuddy"):
+        return [found]
+    node = os.environ.get("AGENT_HUB_NODE") or shutil.which("node") or "node"
+    return [node, WB_APP_CLI]
+
+
+def _env_layer() -> dict:
+    env = os.environ
+    layer: dict = {}
+    if env.get("AGENT_HUB_ALLOWED_ROOTS"):
+        layer["allowed_roots"] = [p for p in env["AGENT_HUB_ALLOWED_ROOTS"].split(":") if p]
+    if env.get("AGENT_HUB_KIRO_CMD"):
+        layer["kiro_cmd"] = env["AGENT_HUB_KIRO_CMD"]
+    if "AGENT_HUB_KIRO_MODEL" in env:
+        layer["kiro_model"] = env["AGENT_HUB_KIRO_MODEL"]
+    if env.get("AGENT_HUB_DSH_CMD"):
+        layer["dsh_cmd"] = env["AGENT_HUB_DSH_CMD"]
+    if env.get("AGENT_HUB_WB_CMD"):
+        layer["wb_cmd"] = env["AGENT_HUB_WB_CMD"]
+    if env.get("AGENT_HUB_WB_PERMISSION_MODE"):
+        layer["wb_permission_mode"] = env["AGENT_HUB_WB_PERMISSION_MODE"]
+    if "AGENT_HUB_DSH_MODEL" in env:
+        layer["dsh_model"] = env["AGENT_HUB_DSH_MODEL"]
+    if "AGENT_HUB_WB_MODEL" in env:
+        layer["wb_model"] = env["AGENT_HUB_WB_MODEL"]
+    for name, var in (("default_timeout_s", "AGENT_HUB_DEFAULT_TIMEOUT_S"),
+                      ("max_timeout_s", "AGENT_HUB_MAX_TIMEOUT_S"),
+                      ("max_running", "AGENT_HUB_MAX_RUNNING"),
+                      ("max_kiro_running", "AGENT_HUB_MAX_KIRO_RUNNING")):
+        if env.get(var):
+            layer[name] = env[var]
+    return layer
+
+
+def _defaults() -> dict:
+    return {
+        "allowed_roots": [str(DEFAULT_ROOT)],
+        "kiro_cmd": shlex.join(_default_kiro()),
+        "kiro_model": "",
+        "dsh_cmd": shlex.join(_default_dsh()),
+        "dsh_model": "",
+        "wb_cmd": shlex.join(_default_workbuddy()),
+        "wb_permission_mode": "acceptEdits",
+        "wb_model": "",
+        "default_timeout_s": 1800,
+        "max_timeout_s": 7200,
+        "max_running": 4,
+        "max_kiro_running": 2,
+    }
+
+
+def read_config_file() -> dict:
+    path = config_file()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"{path} 不是合法的 JSON: {exc}") from exc
+    return {k: v for k, v in data.items() if k in EDITABLE} if isinstance(data, dict) else {}
+
+
+def validate(values: dict) -> dict:
+    """校验并规范化可编辑字段，返回规范化后的值。出错时抛 ConfigError。"""
+    out: dict = {}
+    for name, value in values.items():
+        if name not in EDITABLE:
+            raise ConfigError(f"不可修改的字段: {name}")
+        kind = EDITABLE[name][0]
+        if kind == "paths":
+            items = value if isinstance(value, list) else str(value).split(":")
+            roots = []
+            for item in (str(i).strip() for i in items):
+                if not item:
+                    continue
+                p = Path(item).expanduser()
+                if not p.is_absolute():
+                    raise ConfigError(f"目录必须是绝对路径: {item}")
+                p = p.resolve()
+                if p == Path("/") or p == Path.home().resolve():
+                    raise ConfigError(f"范围过大，不允许把 {p} 设为工作根目录")
+                if not p.is_dir():
+                    raise ConfigError(f"目录不存在: {p}")
+                roots.append(str(p))
+            if not roots:
+                raise ConfigError("至少需要一个允许的工作目录")
+            out[name] = roots
+        elif kind == "cmd":
+            try:
+                parts = shlex.split(str(value))
+            except ValueError as exc:
+                raise ConfigError(f"{name} 解析失败: {exc}") from exc
+            if not parts:
+                raise ConfigError(f"{name} 不能为空")
+            missing = [p for p in parts if p.startswith("/") and not Path(p).exists()]
+            if missing:
+                raise ConfigError(f"{name} 中的路径不存在: {', '.join(missing)}")
+            out[name] = shlex.join(parts)
+        elif kind == "choice":
+            if value not in PERMISSION_MODES:
+                raise ConfigError(f"{name} 只能是: {', '.join(PERMISSION_MODES)}")
+            out[name] = value
+        elif kind == "model":
+            model = str(value).strip()
+            if model:
+                # dsh 的模型写成 provider/model；workbuddy 只写模型 ID
+                parts = model.split("/") if name == "dsh_model" else [model]
+                if name == "dsh_model" and len(parts) != 2:
+                    raise ConfigError(f"{name} 的格式是 provider/model，例如 bailian/qwen4-max")
+                if not all(MODEL_PART_RE.match(p) for p in parts):
+                    raise ConfigError(f"{name} 只能包含字母、数字和 . _ : -，每段不超过 64 个字符")
+            out[name] = model
+        elif kind == "int":
+            try:
+                number = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(f"{name} 必须是整数") from exc
+            lo, hi = INT_RANGES[name]
+            if not lo <= number <= hi:
+                raise ConfigError(f"{name} 必须在 {lo} 到 {hi} 之间")
+            out[name] = number
+    return out
+
+
+def effective_config() -> dict:
+    """每个可编辑字段的当前生效值和来源（default / env / config_file）。"""
+    layers = (("default", _defaults()), ("env", _env_layer()), ("config_file", read_config_file()))
+    result = {}
+    for name, (kind, label) in EDITABLE.items():
+        value, source = None, "default"
+        for src, layer in layers:
+            if name in layer:
+                value, source = layer[name], src
+        result[name] = {"value": value, "source": source, "label": label, "type": kind}
+    result["wb_permission_mode"]["choices"] = list(PERMISSION_MODES)
+    return result
+
+
+def save_config(updates: dict) -> dict:
+    """把 updates 合并进 config.json。值为 None 表示删除覆盖、恢复到环境变量或默认值。"""
+    current = read_config_file()
+    to_set = validate({k: v for k, v in updates.items() if v is not None})
+    for name in updates:
+        if name not in EDITABLE:
+            raise ConfigError(f"不可修改的字段: {name}")
+        if updates[name] is None:
+            current.pop(name, None)
+    current.update(to_set)
+    merged = {name: item["value"] for name, item in effective_config().items()}
+    merged.update(current)
+    if int(merged["default_timeout_s"]) > int(merged["max_timeout_s"]):
+        raise ConfigError("默认超时不能大于最大超时")
+    path = config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(path, json.dumps(current, ensure_ascii=False, indent=2) + "\n")
+    return effective_config()
+
+
+def load_settings() -> Settings:
+    values = {name: item["value"] for name, item in effective_config().items()}
+    file_env = read_env_file()
+    extra_env = {k: file_env[k] for k in SECRET_KEYS if k in file_env and not os.environ.get(k)}
+    roots = values["allowed_roots"]
+    if isinstance(roots, str):
+        roots = roots.split(":")
+    return Settings(
+        home=home_dir(),
+        allowed_roots=tuple(Path(p).expanduser().resolve() for p in roots if p),
+        kiro_cmd=shlex.split(values["kiro_cmd"]),
+        kiro_model=str(values["kiro_model"] or "").strip(),
+        dsh_cmd=shlex.split(values["dsh_cmd"]),
+        dsh_model=str(values["dsh_model"] or "").strip(),
+        wb_cmd=shlex.split(values["wb_cmd"]),
+        wb_permission_mode=str(values["wb_permission_mode"]),
+        wb_model=str(values["wb_model"] or "").strip(),
+        default_timeout_s=int(values["default_timeout_s"]),
+        max_timeout_s=int(values["max_timeout_s"]),
+        max_running=int(values["max_running"]),
+        max_kiro_running=int(values["max_kiro_running"]),
+        extra_env=extra_env,
+    )
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)

@@ -1,0 +1,396 @@
+"""任务管理核心逻辑：派发、查询、等待、取消、统计。MCP server 和网页共用这一份逻辑。
+
+每个任务一个目录：<home>/tasks/<task_id>/
+  meta.json     任务描述（worker、prompt、cwd、argv、超时、来源）
+  stdin.txt     需要走 stdin 的 prompt（可选）
+  runner.pid    后台 runner 进程号
+  stdout.log / stderr.log
+  result.json   结束后写入：status、exit_code、duration_s
+"""
+from __future__ import annotations
+
+import asyncio
+import fcntl
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from .config import Settings, secret_status
+from .workers import SUB_WORKERS, WORKERS, build_command, kiro_prompt, parse_output, strip_ansi
+
+TASK_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z]+-[0-9a-f]{6}$")
+MAX_WAIT_S = 50  # 单次 wait 的上限，避免超过 MCP 客户端的调用超时
+LOG_CHUNK = 64 * 1024
+STATUSES = ("running", "succeeded", "failed", "timeout", "cancelled", "lost")
+# Kiro 主控任务启动时把自己的 task_id 放进这个环境变量；它通过 MCP 派发的子任务据此记录 parent_id
+PARENT_ENV = "AGENT_HUB_PARENT_TASK"
+
+
+class HubError(Exception):
+    pass
+
+
+def tasks_dir(settings: Settings) -> Path:
+    path = settings.home / "tasks"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+@contextmanager
+def _lock(settings: Settings):
+    """跨进程互斥：MCP server 和网页同时派发时，并发上限检查不会被绕过。"""
+    with open(tasks_dir(settings) / ".lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def resolve_cwd(cwd: str, settings: Settings) -> Path:
+    path = Path(cwd).expanduser().resolve()
+    if not path.is_dir():
+        raise HubError(f"工作目录不存在: {path}")
+    if not any(path == root or path.is_relative_to(root) for root in settings.allowed_roots):
+        roots = ", ".join(str(r) for r in settings.allowed_roots)
+        raise HubError(f"工作目录 {path} 不在允许的范围内（允许: {roots}）")
+    return path
+
+
+def task_path(task_id: str, settings: Settings) -> Path:
+    if not TASK_ID_RE.match(task_id):
+        raise HubError(f"非法的 task_id: {task_id}")
+    path = tasks_dir(settings) / task_id
+    if not path.is_dir():
+        raise HubError(f"任务不存在: {task_id}")
+    return path
+
+
+def _pid_alive(pid_file: Path) -> bool:
+    try:
+        pid = int(pid_file.read_text())
+        os.kill(pid, 0)
+        return True
+    except (FileNotFoundError, ValueError, ProcessLookupError):
+        return False
+    except PermissionError:
+        return True
+
+
+def _status(task_dir: Path) -> dict:
+    result_file = task_dir / "result.json"
+    if result_file.exists():
+        try:
+            return json.loads(result_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            pass
+    pid_file = task_dir / "runner.pid"
+    if not pid_file.exists():
+        # runner 刚启动、还没写 pid；超过 30 秒仍没有则视为丢失
+        if time.time() - task_dir.stat().st_mtime < 30:
+            return {"status": "running"}
+    elif _pid_alive(pid_file):
+        return {"status": "running"}
+    return {"status": "lost", "error": "runner 进程已退出但没有写结果，可能被强制终止"}
+
+
+def _read_meta(task_dir: Path) -> dict:
+    return json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+
+
+def _tail(path: Path, chars: int) -> str:
+    if not path.exists():
+        return ""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return text if len(text) <= chars else "…(前面省略)…\n" + text[-chars:]
+
+
+def _worker_of(task_dir: Path) -> str:
+    # task_id 的格式是 <日期>-<时间>-<worker>-<随机>
+    parts = task_dir.name.split("-")
+    return parts[2] if len(parts) == 4 else ""
+
+
+def running_count(settings: Settings, kiro: bool | None = None) -> int:
+    """kiro=None 统计全部；True 只统计 Kiro 主控任务；False 只统计 dsh / workbuddy。"""
+    count = 0
+    for d in tasks_dir(settings).iterdir():
+        if not d.is_dir() or (kiro is not None and (_worker_of(d) == "kiro") != kiro):
+            continue
+        if _status(d)["status"] == "running":
+            count += 1
+    return count
+
+
+def delegate(
+    worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp"
+) -> dict:
+    allowed = SUB_WORKERS if source == "mcp" else WORKERS
+    if worker not in allowed:
+        raise HubError(f"未知 worker: {worker}，可选值: {', '.join(allowed)}")
+    if not prompt.strip():
+        raise HubError("prompt 不能为空")
+    workdir = resolve_cwd(cwd, settings)
+    timeout = timeout_s or settings.default_timeout_s
+    if not 1 <= timeout <= settings.max_timeout_s:
+        raise HubError(f"timeout_s 必须在 1 到 {settings.max_timeout_s} 之间")
+    is_kiro = worker == "kiro"
+    if is_kiro:
+        # Kiro 必须在 workspace 根目录运行才能加载 .kiro；用户选的项目目录写进 prompt
+        if not (settings.kiro_workspace / ".kiro/agents/orchestrator.json").is_file():
+            raise HubError(f"缺少主控 agent 配置: {settings.kiro_workspace}/.kiro/agents/orchestrator.json")
+        run_dir = settings.kiro_workspace
+        argv, stdin_text = build_command(worker, kiro_prompt(prompt, str(workdir)), settings)
+    else:
+        run_dir = workdir
+        argv, stdin_text = build_command(worker, prompt, settings)
+    parent_id = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
+    if parent_id and not TASK_ID_RE.match(parent_id):
+        parent_id = ""
+
+    with _lock(settings):
+        if is_kiro and running_count(settings, kiro=True) >= settings.max_kiro_running:
+            raise HubError(f"同时运行的 Kiro 主控任务已达上限 {settings.max_kiro_running}，请等待已有任务结束")
+        if not is_kiro and running_count(settings, kiro=False) >= settings.max_running:
+            raise HubError(f"同时运行的 dsh / WorkBuddy 任务已达上限 {settings.max_running}，请等待已有任务结束")
+        task_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{worker}-{secrets.token_hex(3)}"
+        task_dir = tasks_dir(settings) / task_id
+        task_dir.mkdir()
+        if stdin_text is not None:
+            (task_dir / "stdin.txt").write_text(stdin_text, encoding="utf-8")
+        meta = {
+            "id": task_id, "worker": worker, "prompt": prompt, "cwd": str(workdir), "argv": argv,
+            "timeout_s": timeout, "created_at": time.time(), "source": source,
+            "run_dir": str(run_dir), "parent_id": parent_id or None,
+        }
+        (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        # 密钥只通过环境变量传给 runner/worker，不写进任何文件
+        subprocess.Popen(
+            [sys.executable, "-m", "agent_hub.runner", str(task_dir)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True, cwd=str(Path(__file__).resolve().parents[1]),
+            env={**os.environ, **settings.extra_env, **({PARENT_ENV: task_id} if is_kiro else {})},
+        )
+    return {"task_id": task_id, "worker": worker, "cwd": str(workdir), "timeout_s": timeout, "status": "running"}
+
+
+def get(task_id: str, settings: Settings, tail_chars: int = 6000) -> dict:
+    task_dir = task_path(task_id, settings)
+    meta = _read_meta(task_dir)
+    info = {"task_id": task_id, "worker": meta["worker"], "cwd": meta["cwd"], **_status(task_dir)}
+    if meta.get("parent_id"):
+        info["parent_id"] = meta["parent_id"]
+    if info["status"] == "running":
+        info["elapsed_s"] = round(time.time() - meta["created_at"], 1)
+        info["stdout_tail"] = _tail(task_dir / "stdout.log", 1500)
+        return info
+    stdout_file = task_dir / "stdout.log"
+    stdout = stdout_file.read_text(encoding="utf-8", errors="replace") if stdout_file.exists() else ""
+    parsed = parse_output(meta["worker"], stdout)
+    text = parsed["text"]
+    info["output"] = text if len(text) <= tail_chars else "…(前面省略)…\n" + text[-tail_chars:]
+    info.update(parsed["extra"])
+    if info["status"] != "succeeded":
+        info["stderr_tail"] = _tail(task_dir / "stderr.log", 3000)
+    info["log_dir"] = str(task_dir)
+    return info
+
+
+def detail(task_id: str, settings: Settings) -> dict:
+    """网页详情页用：完整的 meta + 状态 + 解析后的输出。"""
+    task_dir = task_path(task_id, settings)
+    meta = _read_meta(task_dir)
+    info = get(task_id, settings, tail_chars=200_000)
+    children = [s for s in (_summary(d) for d in sorted(tasks_dir(settings).iterdir()) if d.is_dir())
+                if s and s.get("parent_id") == task_id] if meta["worker"] == "kiro" else []
+    return {**info, "prompt": meta["prompt"], "argv": meta["argv"], "timeout_s": meta["timeout_s"],
+            "created_at": meta["created_at"], "source": meta.get("source", "mcp"),
+            "run_dir": meta.get("run_dir", meta["cwd"]), "children": children}
+
+
+def read_log(task_id: str, stream: str, offset: int, settings: Settings) -> dict:
+    """从 offset 字节开始读取日志的新增部分，供网页增量刷新。"""
+    if stream not in ("stdout", "stderr"):
+        raise HubError("stream 只能是 stdout 或 stderr")
+    task_dir = task_path(task_id, settings)
+    path = task_dir / f"{stream}.log"
+    data = b""
+    size = path.stat().st_size if path.exists() else 0
+    offset = max(0, min(offset, size))
+    if size > offset:
+        with open(path, "rb") as fh:
+            fh.seek(offset)
+            data = fh.read(LOG_CHUNK)
+        # 不在 UTF-8 多字节字符中间截断：去掉末尾不完整的字节（最多 3 个），留到下次再读
+        for cut in range(4):
+            chunk = data[: len(data) - cut] if cut else data
+            try:
+                chunk.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            data = chunk
+            break
+    # 去掉终端颜色和光标控制码（Kiro 的输出是给终端看的）。控制码以 ESC 开头，
+    # 末尾不完整的一段留到下次再读，避免被拆成两半后显示成乱码。
+    esc = data.rfind(b"\x1b")
+    if esc != -1 and esc > len(data) - 32 and not re.search(rb"\x1b\[[0-9;?]*[A-Za-z]", data[esc:]):
+        data = data[:esc]
+    return {
+        "data": strip_ansi(data.decode("utf-8", errors="replace")), "offset": offset + len(data),
+        "size": size, "status": _status(task_dir)["status"],
+    }
+
+
+async def wait(task_id: str, wait_s: int, settings: Settings) -> dict:
+    deadline = time.monotonic() + max(0, min(wait_s, MAX_WAIT_S))
+    task_dir = task_path(task_id, settings)
+    while time.monotonic() < deadline and _status(task_dir)["status"] == "running":
+        await asyncio.sleep(1)
+    return get(task_id, settings)
+
+
+def cancel(task_id: str, settings: Settings) -> dict:
+    task_dir = task_path(task_id, settings)
+    if _status(task_dir)["status"] != "running":
+        return get(task_id, settings)
+    pid_file = task_dir / "runner.pid"
+    for _ in range(50):  # 刚派发的任务，runner 可能还没写出 pid
+        if pid_file.exists() and pid_file.read_text().strip():
+            break
+        time.sleep(0.1)
+    try:
+        os.kill(int(pid_file.read_text()), signal.SIGTERM)
+    except (FileNotFoundError, ValueError, ProcessLookupError):
+        pass
+    for _ in range(100):
+        if (task_dir / "result.json").exists():
+            break
+        time.sleep(0.2)
+    return get(task_id, settings)
+
+
+def _summary(task_dir: Path) -> dict | None:
+    try:
+        meta = _read_meta(task_dir)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+    status = _status(task_dir)
+    prompt = meta["prompt"].strip()
+    return {
+        "task_id": task_dir.name, "worker": meta["worker"], "status": status["status"],
+        "cwd": meta["cwd"], "prompt": (prompt.splitlines()[0] if prompt else "")[:80],
+        "created_at": meta["created_at"], "duration_s": status.get("duration_s"),
+        "source": meta.get("source", "mcp"), "parent_id": meta.get("parent_id"),
+    }
+
+
+def list_tasks(
+    settings: Settings, limit: int = 20, worker: str | None = None, status: str | None = None, q: str | None = None
+) -> list[dict]:
+    items = []
+    for d in sorted((d for d in tasks_dir(settings).iterdir() if d.is_dir()), reverse=True):
+        if worker and f"-{worker}-" not in d.name:
+            continue
+        item = _summary(d)
+        if item is None or (status and item["status"] != status):
+            continue
+        if q:
+            try:
+                if q.lower() not in _read_meta(d)["prompt"].lower():
+                    continue
+            except (FileNotFoundError, json.JSONDecodeError):
+                continue
+        items.append(item)
+        if len(items) >= limit:
+            break
+    return items
+
+
+def stats(settings: Settings, days: int = 7) -> dict:
+    """按 worker 和按天汇总：数量、状态分布、成功率、平均耗时、WorkBuddy 费用。"""
+    now = time.time()
+    since = now - days * 86400
+    per_worker = {w: {"total": 0, **{s: 0 for s in STATUSES}, "durations": [], "cost_usd": 0.0} for w in WORKERS}
+    day_keys = [time.strftime("%Y-%m-%d", time.localtime(now - i * 86400)) for i in reversed(range(days))]
+    per_day = {k: {w: 0 for w in WORKERS} for k in day_keys}
+    for d in tasks_dir(settings).iterdir():
+        if not d.is_dir():
+            continue
+        item = _summary(d)
+        if item is None or item["created_at"] < since or item["worker"] not in per_worker:
+            continue
+        w = per_worker[item["worker"]]
+        w["total"] += 1
+        w[item["status"]] = w.get(item["status"], 0) + 1
+        if item["duration_s"] is not None:
+            w["durations"].append(item["duration_s"])
+        if item["worker"] == "workbuddy" and item["status"] != "running":
+            try:
+                cost = get(item["task_id"], settings, tail_chars=0).get("total_cost_usd")
+                if isinstance(cost, (int, float)):
+                    w["cost_usd"] += cost
+            except HubError:
+                pass
+        day = time.strftime("%Y-%m-%d", time.localtime(item["created_at"]))
+        if day in per_day:
+            per_day[day][item["worker"]] += 1
+    result = {}
+    for name, w in per_worker.items():
+        durations = w.pop("durations")
+        finished = w["total"] - w["running"]
+        result[name] = {
+            **w,
+            "success_rate": round(w["succeeded"] / finished, 3) if finished else None,
+            "avg_duration_s": round(sum(durations) / len(durations), 1) if durations else None,
+            "cost_usd": round(w["cost_usd"], 4),
+        }
+    return {"days": days, "workers": result, "per_day": [{"date": k, **v} for k, v in per_day.items()]}
+
+
+def check_workers(settings: Settings) -> dict:
+    """检查各 worker 的可执行文件和凭据是否就绪（不调用模型）。"""
+    def exists(cmd: list[str]) -> bool:
+        return bool(cmd) and all(Path(p).exists() for p in cmd if p.startswith("/"))
+
+    secrets = secret_status()
+    key = secrets["DEEPSEEK_API_KEY"]
+    bailian = secrets["BAILIAN_API_KEY"]
+    kiro_agent = settings.kiro_workspace / ".kiro/agents/orchestrator.json"
+    return {
+        "kiro": {
+            "command": settings.kiro_cmd,
+            "found": exists(settings.kiro_cmd),
+            "agent_file": str(kiro_agent),
+            "agent_found": kiro_agent.is_file(),
+            "model": settings.kiro_model or "默认",
+            "running": running_count(settings, kiro=True),
+            "max_running": settings.max_kiro_running,
+            "note": "主控：拆解任务、自己做或派给 dsh / workbuddy、亲自验收。权限由 orchestrator.json 控制",
+        },
+        "dsh": {
+            "command": settings.dsh_cmd,
+            "found": exists(settings.dsh_cmd),
+            "DEEPSEEK_API_KEY": key,
+            "BAILIAN_API_KEY": bailian,
+            "note": "" if bailian != "missing" or key != "missing" else "headless 用哪个 provider 取决于 ~/.dsh/profiles/headless/cordis.patch.yml；对应的 key 缺失时任务会失败（MISSING_CREDENTIAL）",
+        },
+        "workbuddy": {
+            "command": settings.wb_cmd,
+            "found": exists(settings.wb_cmd),
+            "permission_mode": settings.wb_permission_mode,
+            "CODEBUDDY_API_KEY": secrets["CODEBUDDY_API_KEY"],
+            "CODEBUDDY_INTERNET_ENVIRONMENT": secrets["CODEBUDDY_INTERNET_ENVIRONMENT"],
+            "note": "found 只表示文件存在。认证方式：完整版 codebuddy 交互 /login，或 .env.local 中的 CODEBUDDY_API_KEY（国内版另需 CODEBUDDY_INTERNET_ENVIRONMENT=internal）",
+        },
+        "allowed_roots": [str(r) for r in settings.allowed_roots],
+        "home": str(settings.home),
+        "running": running_count(settings, kiro=False),
+        "max_running": settings.max_running,
+    }
