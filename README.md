@@ -133,6 +133,7 @@ uv run agent-hub-web            # 默认端口 8765，--port 可改
 
 - Kiro 在“Kiro 运行目录”（默认 workspace 根目录）运行。你选的目标项目目录会写进 prompt，派发子任务时用作 `cwd`。
 - 每次派发 Kiro 任务时，agent-hub 以 `.kiro/agents/orchestrator.json` 为基础，生成本任务专用的 `orchestrator-<task_id>.json`，按配置页的设置收紧权限。任务结束后删除这个文件，并在任务目录里保留一份 `agent.json` 副本。
+  - **目录填写格式**：“允许的工作目录”和“只读参考目录”都是每行一个绝对路径，多个目录按回车换行，不要用逗号分隔。保存时会检查目录是否存在。
   - **Kiro 可写范围**：默认“只能写目标项目目录”。也可以改成“所有允许的工作目录”。
   - **只读参考目录**：Kiro 可以用 read、grep、glob 读取，但写入会被拒绝，shell 命令中出现这个路径也会被拒绝（防止 `sed -i`、`cp` 绕过）。只读目录不能和允许的工作目录重叠，否则 worker 能在里面写文件。
 - 权限不使用 `--trust-all-tools`。以下行为在 headless 模式下实测过：

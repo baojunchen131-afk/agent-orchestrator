@@ -481,10 +481,10 @@ function renderConfig(box, cfg, reload, models) {
   const envSection = section("工作环境与权限", "决定 Kiro 和 worker 能在哪里工作。每个 Kiro 任务派发时会按这里的设置生成专用的权限配置。",
     field("kiro_workspace", h("input", { class: "mono", value: f.kiro_workspace.value }),
       "Kiro 在这里运行，加载其中 .kiro/ 下的 agent、MCP 配置和编排规则"),
-    field("allowed_roots", h("textarea", { rows: 3, class: "mono" }, lines(f.allowed_roots.value)),
-      "每行一个绝对路径。派发时的目标项目目录必须在这些目录内"),
-    field("read_only_roots", h("textarea", { rows: 3, class: "mono", placeholder: "/path/to/reference-project" }, lines(f.read_only_roots.value)),
-      "每行一个绝对路径。Kiro 可以读取这些目录作为参考，但不能修改。不能和允许的工作目录重叠"),
+    field("allowed_roots", h("textarea", { rows: 3, class: "mono", placeholder: "/path/to/workspace\n/path/to/another-project" }, lines(f.allowed_roots.value)),
+      "每行一个绝对路径，多个目录按回车换行，不要用逗号分隔。派发时的目标项目目录必须在这些目录内；不能是 / 或用户主目录"),
+    field("read_only_roots", h("textarea", { rows: 3, class: "mono", placeholder: "/path/to/reference-project\n/path/to/another-reference" }, lines(f.read_only_roots.value)),
+      "每行一个绝对路径，多个目录按回车换行，不要用逗号分隔。Kiro 可以读取这些目录作为参考，但不能修改；不能和允许的工作目录重叠（包括互为上下级）"),
     field("kiro_write_scope", select("kiro_write_scope", SCOPE_CN)),
     preview);
   ["allowed_roots", "read_only_roots", "kiro_write_scope"].forEach((n) => inputs[n].addEventListener("input", updatePreview));
