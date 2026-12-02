@@ -23,7 +23,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .config import Settings, secret_status
-from .workers import SUB_WORKERS, WORKERS, build_command, kiro_prompt, parse_output, strip_ansi
+from .workers import (SUB_WORKERS, WORKERS, build_command, kiro_prompt, parse_output, strip_ansi,
+                      task_agent_name, write_task_agent)
 
 TASK_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z]+-[0-9a-f]{6}$")
 MAX_WAIT_S = 50  # 单次 wait 的上限，避免超过 MCP 客户端的调用超时
@@ -147,7 +148,9 @@ def delegate(
         if not (settings.kiro_workspace / ".kiro/agents/orchestrator.json").is_file():
             raise HubError(f"缺少主控 agent 配置: {settings.kiro_workspace}/.kiro/agents/orchestrator.json")
         run_dir = settings.kiro_workspace
-        argv, stdin_text = build_command(worker, kiro_prompt(prompt, str(workdir)), settings)
+        if any(workdir == ro or workdir.is_relative_to(ro) for ro in settings.read_only_roots):
+            raise HubError(f"目标项目目录 {workdir} 在只读参考目录内，Kiro 不能修改它")
+        argv = stdin_text = None  # 需要 task_id 生成专用 agent，在锁内拼装
     else:
         run_dir = workdir
         argv, stdin_text = build_command(worker, prompt, settings)
@@ -163,12 +166,18 @@ def delegate(
         task_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{worker}-{secrets.token_hex(3)}"
         task_dir = tasks_dir(settings) / task_id
         task_dir.mkdir()
+        agent_file = None
+        if is_kiro:
+            agent_file = write_task_agent(settings, task_id, workdir)
+            argv, stdin_text = build_command(worker, kiro_prompt(prompt, str(workdir)), settings,
+                                             kiro_agent=task_agent_name(task_id))
         if stdin_text is not None:
             (task_dir / "stdin.txt").write_text(stdin_text, encoding="utf-8")
         meta = {
             "id": task_id, "worker": worker, "prompt": prompt, "cwd": str(workdir), "argv": argv,
             "timeout_s": timeout, "created_at": time.time(), "source": source,
             "run_dir": str(run_dir), "parent_id": parent_id or None,
+            "agent_file": str(agent_file) if agent_file else None,
         }
         (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         # 密钥只通过环境变量传给 runner/worker，不写进任何文件
@@ -372,6 +381,9 @@ def check_workers(settings: Settings) -> dict:
             "model": settings.kiro_model or "默认",
             "running": running_count(settings, kiro=True),
             "max_running": settings.max_kiro_running,
+            "workspace": str(settings.kiro_workspace),
+            "write_scope": settings.kiro_write_scope,
+            "read_only_roots": [str(r) for r in settings.read_only_roots],
             "note": "主控：拆解任务、自己做或派给 dsh / workbuddy、亲自验收。权限由 orchestrator.json 控制",
         },
         "dsh": {

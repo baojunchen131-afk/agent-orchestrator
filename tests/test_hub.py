@@ -186,7 +186,7 @@ async def test_kiro_runs_in_workspace_and_report_parsed(kiro_settings):
     assert info["output"].startswith("## 结论\n完成") and "\x1b" not in info["output"]
     d = hub.detail(t["task_id"], kiro_settings)
     assert d["run_dir"] == str(kiro_settings.kiro_workspace)
-    assert "--agent" in d["argv"] and "orchestrator" in d["argv"]
+    assert d["argv"][d["argv"].index("--agent") + 1] == f"orchestrator-{t['task_id']}"
     assert f"目标项目目录：{workdir(kiro_settings)}" in d["argv"][-1]
 
 
@@ -250,3 +250,48 @@ def test_timeout_uses_wall_clock(settings, monkeypatch):
     runner.run(task_dir)
     assert _json.loads((task_dir / "result.json").read_text())["status"] == "timeout"
     assert real_time() - t0 < 20
+
+
+def test_kiro_task_agent_scopes_write_and_read_only(kiro_settings, tmp_path):
+    import json as _json
+    from dataclasses import replace
+    ro = tmp_path / "ref"
+    ro.mkdir()
+    (kiro_settings.kiro_workspace / ".kiro/agents/orchestrator.json").write_text(_json.dumps({
+        "prompt": "base", "toolsSettings": {"write": {"deniedPaths": ["**/.env"]}, "shell": {"deniedCommands": ["rm"]}}}))
+    s = replace(kiro_settings, read_only_roots=(ro.resolve(),))
+    t = hub.delegate("kiro", "x", workdir(s), None, s, source="web")
+    meta = _json.loads((hub.task_path(t["task_id"], s) / "meta.json").read_text())
+    agent = _json.loads(Path(meta["agent_file"]).read_text())
+    assert agent["name"] == f"orchestrator-{t['task_id']}"
+    assert meta["argv"][meta["argv"].index("--agent") + 1] == agent["name"]
+    assert agent["toolsSettings"]["write"]["allowedPaths"] == [f"{workdir(s)}/**"]
+    assert f"{ro.resolve()}/**" in agent["toolsSettings"]["write"]["deniedPaths"] and "**/.env" in agent["toolsSettings"]["write"]["deniedPaths"]
+    assert "rm" in agent["toolsSettings"]["shell"]["deniedCommands"]
+    import re as _re
+    probe = f"sed -i s/a/b/ {ro.resolve()}/x.py"
+    assert any(_re.fullmatch(p, probe) for p in agent["toolsSettings"]["shell"]["deniedCommands"])
+    assert not any(_re.fullmatch(p, f"ls {workdir(s)}") for p in agent["toolsSettings"]["shell"]["deniedCommands"][1:])
+    info = await_finish(t["task_id"], s)
+    assert info["status"] == "succeeded"
+    assert not Path(meta["agent_file"]).exists()           # 运行目录里的临时 agent 已删除
+    assert (hub.task_path(t["task_id"], s) / "agent.json").exists()  # 任务目录保留副本
+
+
+def test_kiro_write_scope_allowed_and_ro_target_rejected(kiro_settings, tmp_path):
+    import json as _json
+    from dataclasses import replace
+    s = replace(kiro_settings, kiro_write_scope="allowed")
+    t = hub.delegate("kiro", "x", workdir(s), None, s, source="web")
+    meta = _json.loads((hub.task_path(t["task_id"], s) / "meta.json").read_text())
+    assert _json.loads(Path(meta["agent_file"]).read_text())["toolsSettings"]["write"]["allowedPaths"] == \
+        [f"{r}/**" for r in s.allowed_roots]
+    await_finish(t["task_id"], s)
+    s2 = replace(kiro_settings, read_only_roots=(Path(workdir(s)),))
+    with pytest.raises(hub.HubError, match="只读参考目录"):
+        hub.delegate("kiro", "x", workdir(s2), None, s2, source="web")
+
+
+def await_finish(task_id, settings):
+    import asyncio
+    return asyncio.run(finish(task_id, settings))

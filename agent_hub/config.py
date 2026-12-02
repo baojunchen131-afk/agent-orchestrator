@@ -22,6 +22,9 @@ KIRO_BIN = str(Path.home() / ".local/bin/kiro-cli")
 WB_APP_CLI = "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs"
 # 本仓库的上一级目录（workspace 根目录）
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
+# target：只能写派发时选的目标项目目录；allowed：可以写所有“允许的工作目录”
+WRITE_SCOPES = ("target", "allowed")
+CHOICES = {"wb_permission_mode": None, "kiro_write_scope": WRITE_SCOPES}
 PERMISSION_MODES = ("acceptEdits", "default", "plan", "dontAsk", "auto", "bypassPermissions")
 # 从 env 文件注入 worker 环境的变量。CODEBUDDY_INTERNET_ENVIRONMENT 不是密钥，
 # 但 WorkBuddy 用 API key 认证时必须和 key 一起设置（国内版为 internal），所以放在一起。
@@ -30,6 +33,9 @@ SECRET_KEYS = ("DEEPSEEK_API_KEY", "BAILIAN_API_KEY", "CODEBUDDY_API_KEY", "CODE
 # 网页可以修改的字段：名称 → (类型, 说明)
 EDITABLE = {
     "allowed_roots": ("paths", "worker 允许的工作目录"),
+    "kiro_workspace": ("dir", "Kiro 运行目录（需包含 .kiro/agents/orchestrator.json）"),
+    "kiro_write_scope": ("choice", "Kiro 可写范围"),
+    "read_only_roots": ("paths?", "只读参考目录"),
     "kiro_cmd": ("cmd", "Kiro（kiro-cli）命令"),
     "kiro_model": ("model", "Kiro 模型（留空用 Kiro 设置中的默认模型）"),
     "dsh_cmd": ("cmd", "dsh 命令"),
@@ -58,6 +64,8 @@ class Settings:
     kiro_model: str = ""
     # Kiro 在这个目录运行，才能加载其中的 .kiro（agent、MCP 配置、编排规则）
     kiro_workspace: Path = DEFAULT_ROOT
+    kiro_write_scope: str = "target"
+    read_only_roots: tuple[Path, ...] = ()
     dsh_cmd: list[str] = field(default_factory=list)
     dsh_model: str = ""
     wb_cmd: list[str] = field(default_factory=list)
@@ -163,6 +171,12 @@ def _env_layer() -> dict:
     layer: dict = {}
     if env.get("AGENT_HUB_ALLOWED_ROOTS"):
         layer["allowed_roots"] = [p for p in env["AGENT_HUB_ALLOWED_ROOTS"].split(":") if p]
+    if env.get("AGENT_HUB_KIRO_WORKSPACE"):
+        layer["kiro_workspace"] = env["AGENT_HUB_KIRO_WORKSPACE"]
+    if env.get("AGENT_HUB_KIRO_WRITE_SCOPE"):
+        layer["kiro_write_scope"] = env["AGENT_HUB_KIRO_WRITE_SCOPE"]
+    if "AGENT_HUB_READ_ONLY_ROOTS" in env:
+        layer["read_only_roots"] = [p for p in env["AGENT_HUB_READ_ONLY_ROOTS"].split(":") if p]
     if env.get("AGENT_HUB_KIRO_CMD"):
         layer["kiro_cmd"] = env["AGENT_HUB_KIRO_CMD"]
     if "AGENT_HUB_KIRO_MODEL" in env:
@@ -190,6 +204,9 @@ def _defaults() -> dict:
     return {
         "allowed_roots": [str(DEFAULT_ROOT)],
         "kiro_cmd": shlex.join(_default_kiro()),
+        "kiro_workspace": str(DEFAULT_ROOT),
+        "kiro_write_scope": "target",
+        "read_only_roots": [],
         "kiro_model": "",
         "dsh_cmd": shlex.join(_default_dsh()),
         "dsh_model": "",
@@ -221,7 +238,7 @@ def validate(values: dict) -> dict:
         if name not in EDITABLE:
             raise ConfigError(f"不可修改的字段: {name}")
         kind = EDITABLE[name][0]
-        if kind == "paths":
+        if kind in ("paths", "paths?"):
             items = value if isinstance(value, list) else str(value).split(":")
             roots = []
             for item in (str(i).strip() for i in items):
@@ -236,9 +253,17 @@ def validate(values: dict) -> dict:
                 if not p.is_dir():
                     raise ConfigError(f"目录不存在: {p}")
                 roots.append(str(p))
-            if not roots:
+            if not roots and kind == "paths":
                 raise ConfigError("至少需要一个允许的工作目录")
             out[name] = roots
+        elif kind == "dir":
+            p = Path(str(value).strip()).expanduser()
+            if not p.is_absolute():
+                raise ConfigError(f"{name} 必须是绝对路径")
+            p = p.resolve()
+            if not p.is_dir():
+                raise ConfigError(f"目录不存在: {p}")
+            out[name] = str(p)
         elif kind == "cmd":
             try:
                 parts = shlex.split(str(value))
@@ -251,8 +276,9 @@ def validate(values: dict) -> dict:
                 raise ConfigError(f"{name} 中的路径不存在: {', '.join(missing)}")
             out[name] = shlex.join(parts)
         elif kind == "choice":
-            if value not in PERMISSION_MODES:
-                raise ConfigError(f"{name} 只能是: {', '.join(PERMISSION_MODES)}")
+            options = CHOICES.get(name) or PERMISSION_MODES
+            if value not in options:
+                raise ConfigError(f"{name} 只能是: {', '.join(options)}")
             out[name] = value
         elif kind == "model":
             model = str(value).strip()
@@ -287,6 +313,7 @@ def effective_config() -> dict:
                 value, source = layer[name], src
         result[name] = {"value": value, "source": source, "label": label, "type": kind}
     result["wb_permission_mode"]["choices"] = list(PERMISSION_MODES)
+    result["kiro_write_scope"]["choices"] = list(WRITE_SCOPES)
     return result
 
 
@@ -304,10 +331,18 @@ def save_config(updates: dict) -> dict:
     merged.update(current)
     if int(merged["default_timeout_s"]) > int(merged["max_timeout_s"]):
         raise ConfigError("默认超时不能大于最大超时")
+    allowed = [Path(p).resolve() for p in _as_list(merged["allowed_roots"])]
+    for ro in (Path(p).resolve() for p in _as_list(merged["read_only_roots"])):
+        if any(ro == a or ro.is_relative_to(a) or a.is_relative_to(ro) for a in allowed):
+            raise ConfigError(f"只读目录 {ro} 和允许的工作目录重叠，worker 会在里面写文件；请从其中一边去掉")
     path = config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(path, json.dumps(current, ensure_ascii=False, indent=2) + "\n")
     return effective_config()
+
+
+def _as_list(v) -> list[str]:
+    return [p for p in (v if isinstance(v, list) else str(v or "").split(":")) if p]
 
 
 def load_settings() -> Settings:
@@ -321,6 +356,9 @@ def load_settings() -> Settings:
         home=home_dir(),
         allowed_roots=tuple(Path(p).expanduser().resolve() for p in roots if p),
         kiro_cmd=shlex.split(values["kiro_cmd"]),
+        kiro_workspace=Path(values["kiro_workspace"]).expanduser().resolve(),
+        kiro_write_scope=str(values["kiro_write_scope"]),
+        read_only_roots=tuple(Path(p).expanduser().resolve() for p in _as_list(values["read_only_roots"])),
         kiro_model=str(values["kiro_model"] or "").strip(),
         dsh_cmd=shlex.split(values["dsh_cmd"]),
         dsh_model=str(values["dsh_model"] or "").strip(),

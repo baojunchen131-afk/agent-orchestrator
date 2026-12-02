@@ -26,6 +26,44 @@ REPORT_FOOTER = """
 """
 
 
+def task_agent_name(task_id: str) -> str:
+    return f"{KIRO_AGENT}-{task_id}"
+
+
+def write_task_agent(settings: Settings, task_id: str, project_dir: Path) -> Path:
+    """基于 .kiro/agents/orchestrator.json 生成本任务专用的 agent，按配置收紧写入范围和只读目录。
+
+    文件写在 <kiro_workspace>/.kiro/agents/ 下（Kiro 只从这里加载工作区 agent），任务结束后由 runner 删除。
+    """
+    agents = settings.kiro_workspace / ".kiro/agents"
+    base = json.loads((agents / f"{KIRO_AGENT}.json").read_text(encoding="utf-8"))
+    tools = base.setdefault("toolsSettings", {})
+    write = tools.setdefault("write", {})
+    shell = tools.setdefault("shell", {})
+    if settings.kiro_write_scope == "target":
+        writable = [str(project_dir)]
+    else:
+        writable = [str(r) for r in settings.allowed_roots]
+    write["allowedPaths"] = [f"{p}/**" for p in writable]
+    denied = list(write.get("deniedPaths") or [])
+    denied_cmds = list(shell.get("deniedCommands") or [])
+    for ro in settings.read_only_roots:
+        denied.append(f"{ro}/**")
+        # shell 不受 write 的路径限制；凡是提到只读目录的命令一律拒绝，防止 sed -i / cp 之类绕过
+        denied_cmds.append(f".*{re.escape(str(ro))}.*")
+    write["deniedPaths"] = denied
+    shell["deniedCommands"] = denied_cmds
+    base["name"] = task_agent_name(task_id)
+    notes = [f"本任务可写目录：{', '.join(writable)}。其他目录只能读。"]
+    if settings.read_only_roots:
+        notes.append("只读参考目录（只能用 read / grep / glob / code 读取，shell 命令中出现这些路径会被拒绝，"
+                     "不能作为派发给 worker 的 cwd）：" + ", ".join(str(r) for r in settings.read_only_roots))
+    base["prompt"] = base.get("prompt", "") + "\n\n" + "\n".join(notes)
+    path = agents / f"{base['name']}.json"
+    path.write_text(json.dumps(base, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
 def kiro_prompt(task: str, project_dir: str) -> str:
     """Kiro 在 workspace 根目录运行（为了加载 .kiro），目标项目目录通过 prompt 告诉它。"""
     return (
@@ -47,12 +85,13 @@ def dsh_model_patch(settings: Settings) -> Path:
     return path
 
 
-def build_command(worker: str, prompt: str, settings: Settings) -> tuple[list[str], str | None]:
+def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str | None = None) -> tuple[list[str], str | None]:
     """返回 (argv, stdin 文本)。全部用 argv 列表执行，不经过 shell。"""
     if worker == "kiro":
         # 汇报格式写在 orchestrator agent 的 prompt 里，这里不再追加 REPORT_FOOTER。
         # 工具权限由 .kiro/agents/orchestrator.json 控制，不使用 --trust-all-tools。
-        argv = [*settings.kiro_cmd, "chat", "--no-interactive", "--agent", KIRO_AGENT, "--wrap", "never"]
+        agent = kiro_agent or KIRO_AGENT
+        argv = [*settings.kiro_cmd, "chat", "--no-interactive", "--agent", agent, "--wrap", "never"]
         if settings.kiro_model:
             argv += ["--model", settings.kiro_model]
         return [*argv, prompt], None

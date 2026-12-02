@@ -63,6 +63,8 @@ def run(task_dir: Path) -> int:
                 meta["argv"], cwd=meta.get("run_dir") or meta["cwd"], stdin=inp, stdout=out, stderr=err, start_new_session=True
             )
         except OSError as exc:
+            if meta.get("agent_file"):
+                Path(meta["agent_file"]).unlink(missing_ok=True)
             write_json(task_dir / "result.json", {
                 "status": "failed", "exit_code": None, "error": f"无法启动 worker: {exc}",
                 "duration_s": 0, "finished_at": time.time(),
@@ -101,6 +103,14 @@ def run(task_dir: Path) -> int:
     if status == "succeeded" and _auth_failed(task_dir):
         result["status"] = "failed"
         result["error"] = "worker 未登录或凭据无效（Authentication required），请先登录"
+    if meta.get("agent_file"):
+        # 本任务专用的 agent 配置只在运行期间需要；保留一份副本在任务目录里便于事后查看权限
+        agent = Path(meta["agent_file"])
+        try:
+            (task_dir / "agent.json").write_bytes(agent.read_bytes())
+            agent.unlink()
+        except OSError:
+            pass
     if meta.get("worker") == "kiro":
         # 主控结束（包括超时、取消）后，它派出的子任务不应继续无人看管地运行
         stopped = _stop_children(task_dir)

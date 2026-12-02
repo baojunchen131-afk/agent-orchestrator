@@ -54,6 +54,12 @@ function toast(msg, isError) {
 }
 
 const fmtTime = (ts) => (ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "-");
+const fmtShort = (ts) => {
+  if (!ts) return "-";
+  const d = new Date(ts * 1000), p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+const shortPath = (path) => { const parts = (path || "").split("/").filter(Boolean); return parts.length > 2 ? "…/" + parts.slice(-2).join("/") : path; };
 const fmtDur = (s) => {
   if (s === null || s === undefined) return "-";
   if (s < 60) return `${s}s`;
@@ -66,6 +72,12 @@ const badge = (s) => h("span", { class: `badge s-${s}` }, STATUS_CN[s] || s);
 const kv = (...items) => h("div", { class: "kv" },
   items.flat().filter((x) => x !== null && x !== undefined).map((x) => (x instanceof Node ? x : h("span", {}, x))));
 const SOURCE_CN = (t) => (t.source === "web" ? "网页" : t.source === "verify" ? "手动验证" : t.parent_id ? "Kiro 主控任务" : "Kiro (MCP)");
+const stat = (value, label) => h("div", { class: "stat" }, h("div", { class: "stat-v" }, value), h("div", { class: "stat-l" }, label));
+function pageHead(title, desc, ...actions) {
+  return h("div", { class: "page-head" },
+    h("div", {}, h("h2", {}, title), desc ? h("p", { class: "muted" }, desc) : null),
+    h("div", { class: "row" }, ...actions));
+}
 const workerTag = (w) => h("span", { class: `w-${w}` }, w);
 
 // ---------- 路由 ----------
@@ -95,7 +107,7 @@ window.addEventListener("hashchange", route);
 // ---------- 总览 ----------
 function viewOverview() {
   const box = h("div");
-  app.append(h("h2", {}, "总览"), box);
+  app.append(pageHead("总览", null, h("a", { class: "btn primary", href: "#/new" }, "派发任务")), box);
   const load = async () => {
     try { renderOverview(box, await api("/api/overview")); } catch (e) { box.replaceChildren(h("div", { class: "card bad" }, e.message)); }
   };
@@ -103,69 +115,65 @@ function viewOverview() {
   every(5000, load);
 }
 
+const ROLE = { kiro: "主控：拆解、派发、验收", dsh: "编码、测试、批量修改", workbuddy: "文档、报告、数据整理" };
+const KEY_CN = { process_env: "已配置", env_file: "已配置", missing: "未配置" };
+
 function renderOverview(box, data) {
-  const w = data.workers, st = data.stats;
-  const ok = (b) => h("span", { class: b ? "ok" : "bad" }, b ? "✓ 已找到" : "✗ 未找到");
-  const keyText = (v) => ({ process_env: "已配置（进程环境）", env_file: "已配置（env 文件）", missing: "未配置" }[v] || "未知");
-  const keySpan = (v) => h("span", { class: v === "missing" ? "warn" : "ok" }, keyText(v));
-
-  const workerCard = (name, info, extra) =>
-    h("div", { class: "card" },
-      h("h3", {}, workerTag(name)),
-      kv(
-        "命令", h("span", { class: "mono" }, info.command.join(" ")),
-        "可执行文件", ok(info.found),
-        ...extra),
-      info.note ? h("p", { class: "muted" }, info.note) : null);
-
-  const s = st.workers;
-  const statCard = (name) => {
-    const x = s[name];
-    return h("div", { class: "card" },
-      h("h3", {}, workerTag(name), ` 近 ${st.days} 天`),
-      h("div", { class: "row" },
-        h("div", {}, h("div", { class: "big" }, x.total), h("div", { class: "muted" }, "任务数")),
-        h("div", {}, h("div", { class: "big" }, x.success_rate === null ? "-" : `${Math.round(x.success_rate * 100)}%`), h("div", { class: "muted" }, "成功率")),
-        h("div", {}, h("div", { class: "big" }, fmtDur(x.avg_duration_s)), h("div", { class: "muted" }, "平均耗时")),
-        name === "workbuddy" ? h("div", {}, h("div", { class: "big" }, `$${x.cost_usd}`), h("div", { class: "muted" }, "费用")) : null),
-      h("p", { class: "muted" },
-        `成功 ${x.succeeded} · 失败 ${x.failed} · 超时 ${x.timeout} · 取消 ${x.cancelled} · 丢失 ${x.lost} · 运行中 ${x.running}`));
+  const w = data.workers, st = data.stats.workers;
+  const keyOk = (v) => v && v !== "missing";
+  // 每个 agent 是否就绪，以及不就绪的原因
+  const ready = {
+    kiro: !w.kiro.found ? "找不到 kiro-cli" : !w.kiro.agent_found ? "缺少 .kiro/agents/orchestrator.json" : null,
+    dsh: !w.dsh.found ? "找不到 dsh" : !keyOk(w.dsh.BAILIAN_API_KEY) && !keyOk(w.dsh.DEEPSEEK_API_KEY) ? "没有配置百炼或 DeepSeek key" : null,
+    workbuddy: !w.workbuddy.found ? "找不到 codebuddy" : null,
+  };
+  const facts = {
+    kiro: [["模型", w.kiro.model], ["运行中", `${w.kiro.running} / ${w.kiro.max_running}`]],
+    dsh: [["百炼 key", KEY_CN[w.dsh.BAILIAN_API_KEY]], ["DeepSeek key", KEY_CN[w.dsh.DEEPSEEK_API_KEY]]],
+    workbuddy: [["权限模式", w.workbuddy.permission_mode], ["运行中", `${w.running} / ${w.max_running}（与 dsh 合计）`]],
+  };
+  const agentCard = (name) => {
+    const x = st[name], problem = ready[name];
+    return h("div", { class: `card agent agent-${name}` },
+      h("div", { class: "agent-head" },
+        h("div", {}, h("div", { class: "agent-name" }, name === "kiro" ? "Kiro" : name === "dsh" ? "dsh" : "WorkBuddy"),
+          h("div", { class: "muted small" }, ROLE[name])),
+        h("span", { class: `pill ${problem ? "pill-bad" : "pill-ok"}` }, problem ? "需要处理" : "就绪")),
+      problem ? h("div", { class: "alert" }, problem, " · ", h("a", { href: "#/config" }, "去配置")) : null,
+      h("dl", { class: "facts" }, facts[name].flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, v)])),
+      h("div", { class: "stats" },
+        stat(x.total, "近 7 天任务"),
+        stat(x.success_rate === null ? "-" : `${Math.round(x.success_rate * 100)}%`, "成功率"),
+        stat(fmtDur(x.avg_duration_s), "平均耗时"),
+        x.running ? stat(x.running, "运行中") : null));
   };
 
-  const max = Math.max(1, ...st.per_day.map((d) => (d.kiro || 0) + d.dsh + d.workbuddy));
-  const bars = h("div", { class: "bars" }, st.per_day.map((d) =>
-    h("div", { class: "bar-col", title: `${d.date}  kiro ${d.kiro || 0} / dsh ${d.dsh} / workbuddy ${d.workbuddy}` },
-      h("div", { class: "bar-stack" },
-        h("div", { style: `height:${((d.kiro || 0) / max) * 100}%;background:var(--kiro)` }),
-        h("div", { style: `height:${(d.dsh / max) * 100}%;background:var(--dsh)` }),
-        h("div", { style: `height:${(d.workbuddy / max) * 100}%;background:var(--workbuddy)` })),
-      h("div", { class: "bar-label" }, d.date.slice(5)))));
+  const env = w.kiro;
+  const envCard = h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h3", {}, "工作环境"), h("a", { href: "#/config" }, "修改")),
+    h("dl", { class: "facts" },
+      h("dt", {}, "Kiro 运行目录"), h("dd", { class: "mono" }, env.workspace),
+      h("dt", {}, "允许的工作目录"), h("dd", { class: "mono" }, w.allowed_roots.join("\n")),
+      h("dt", {}, "只读参考目录"), h("dd", { class: "mono" }, env.read_only_roots.length ? env.read_only_roots.join("\n") : "无"),
+      h("dt", {}, "Kiro 可写"), h("dd", {}, SCOPE_CN[env.write_scope] || env.write_scope)));
+
+  const days = data.stats.per_day;
+  const max = Math.max(1, ...days.map((d) => (d.kiro || 0) + d.dsh + d.workbuddy));
+  const chart = h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h3", {}, "每日任务数"),
+      h("div", { class: "legend" }, ["kiro", "dsh", "workbuddy"].map((n) => h("span", {}, h("i", { class: `bg-${n}` }), n)))),
+    h("div", { class: "bars" }, days.map((d) => {
+      const total = (d.kiro || 0) + d.dsh + d.workbuddy;
+      return h("div", { class: "bar-col", title: `${d.date}  kiro ${d.kiro || 0} / dsh ${d.dsh} / workbuddy ${d.workbuddy}` },
+        h("div", { class: "bar-num" }, total || ""),
+        h("div", { class: "bar-stack" },
+          ["kiro", "dsh", "workbuddy"].map((n) => h("div", { class: `bg-${n}`, style: `height:${((d[n] || 0) / max) * 100}%` }))),
+        h("div", { class: "bar-label" }, d.date.slice(5)));
+    })));
 
   box.replaceChildren(
-    h("div", { class: "grid" },
-      h("div", { class: "card" },
-        h("h3", {}, "运行状态"),
-        h("div", { class: "big" }, `${w.running} / ${w.max_running}`),
-        h("div", { class: "muted" }, "dsh / WorkBuddy 正在运行 / 上限（Kiro 主控单独计数）"),
-        h("p", {}, h("span", { class: "muted" }, "允许的目录："), h("span", { class: "mono" }, w.allowed_roots.join(", ")))),
-      workerCard("kiro", w.kiro, [
-        "主控 agent", h("span", { class: w.kiro.agent_found ? "ok" : "bad" }, w.kiro.agent_found ? "✓ orchestrator" : "✗ 缺少 orchestrator.json"),
-        "模型", h("span", { class: "mono" }, w.kiro.model),
-        "运行中", `${w.kiro.running} / ${w.kiro.max_running}`]),
-      workerCard("dsh", w.dsh, [
-        "百炼 key", keySpan(w.dsh.BAILIAN_API_KEY),
-        "DeepSeek key", keySpan(w.dsh.DEEPSEEK_API_KEY)]),
-      workerCard("workbuddy", w.workbuddy, [
-        "权限模式", h("span", { class: "mono" }, w.workbuddy.permission_mode),
-        "CodeBuddy key", w.workbuddy.CODEBUDDY_API_KEY === "missing"
-          ? h("span", { class: "muted" }, "未配置（使用 /login 登录时不需要）") : keySpan(w.workbuddy.CODEBUDDY_API_KEY)])),
-    h("div", { class: "grid" }, statCard("kiro"), statCard("dsh"), statCard("workbuddy")),
-    h("div", { class: "card" },
-      h("h3", {}, `每日任务数（近 ${st.days} 天）`),
-      h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:var(--kiro)" }), "kiro"),
-        h("span", {}, h("i", { style: "background:var(--dsh)" }), "dsh"),
-        h("span", {}, h("i", { style: "background:var(--workbuddy)" }), "workbuddy")),
-      bars));
+    h("div", { class: "grid grid-3" }, agentCard("kiro"), agentCard("dsh"), agentCard("workbuddy")),
+    h("div", { class: "grid grid-2" }, chart, envCard));
 }
 
 // ---------- 任务列表 ----------
@@ -173,7 +181,7 @@ function viewTasks() {
   const worker = h("select", {}, h("option", { value: "" }, "全部 worker"), h("option", { value: "kiro" }, "kiro"), h("option", { value: "dsh" }, "dsh"), h("option", { value: "workbuddy" }, "workbuddy"));
   const status = h("select", {}, h("option", { value: "" }, "全部状态"),
     Object.entries(STATUS_CN).map(([k, v]) => h("option", { value: k }, v)));
-  const q = h("input", { placeholder: "搜索任务内容", size: 30 });
+  const q = h("input", { class: "search", placeholder: "搜索任务内容", type: "search" });
   const tbody = h("tbody");
   const load = async () => {
     const params = new URLSearchParams({ worker: worker.value, status: status.value, q: q.value, limit: "200" });
@@ -185,19 +193,19 @@ function viewTasks() {
           h("td", {}, badge(t.status)),
           h("td", {}, workerTag(t.worker)),
           h("td", {}, t.parent_id ? "↳ " : "", t.prompt),
-          h("td", { class: "mono muted" }, t.cwd),
-          h("td", { class: "muted" }, SOURCE_CN(t)),
-          h("td", { class: "muted" }, fmtTime(t.created_at)),
-          h("td", {}, fmtDur(t.duration_s)))) : [h("tr", {}, h("td", { colspan: 7, class: "muted" }, "没有任务"))]));
+          h("td", { class: "mono muted small", title: t.cwd }, shortPath(t.cwd)),
+          h("td", { class: "muted nowrap" }, SOURCE_CN(t)),
+          h("td", { class: "muted nowrap", title: fmtTime(t.created_at) }, fmtShort(t.created_at)),
+          h("td", { class: "nowrap" }, fmtDur(t.duration_s)))) : [h("tr", {}, h("td", { colspan: 7, class: "muted" }, "没有任务"))]));
     } catch (e) { toast(e.message, true); }
   };
   [worker, status].forEach((el) => el.addEventListener("change", load));
   let debounce;
   q.addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(load, 300); });
   app.append(
-    h("div", { class: "row" }, h("h2", {}, "任务"), h("span", { class: "spacer" }), worker, status, q,
-      h("button", { class: "primary", onclick: () => (location.hash = "#/new") }, "派发任务")),
-    h("table", {}, h("thead", {}, h("tr", {}, ["状态", "worker", "任务", "工作目录", "来源", "创建时间", "耗时"].map((x) => h("th", {}, x)))), tbody));
+    pageHead("任务", null, h("a", { class: "btn primary", href: "#/new" }, "派发任务")),
+    h("div", { class: "toolbar" }, q, worker, status),
+    h("div", { class: "card flush" }, h("table", {}, h("thead", {}, h("tr", {}, ["状态", "worker", "任务", "目录", "来源", "创建时间", "耗时"].map((x) => h("th", { class: "nowrap" }, x)))), tbody)));
   load();
   every(3000, load);
 }
@@ -209,7 +217,7 @@ function viewTask(taskId) {
   const resultCard = h("div", { class: "card", hidden: true });
   const childCard = h("div", { class: "card", hidden: true });
   let offsets = { stdout: 0, stderr: 0 }, lastStatus = null;
-  app.append(h("p", {}, h("a", { href: "#/tasks" }, "← 返回任务列表")), head, body);
+  app.append(h("p", { class: "back" }, h("a", { href: "#/tasks" }, "← 任务列表")), head, body);
 
   const renderHead = (t) => {
     const cancelBtn = t.status === "running"
@@ -222,7 +230,11 @@ function viewTask(taskId) {
     const rerunBtn = t.status !== "running"
       ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: t.worker, prompt: t.prompt, cwd: t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
     head.replaceChildren(
-      h("div", { class: "row" }, h("h2", { class: "mono" }, taskId), badge(t.status), h("span", { class: "spacer" }), rerunBtn, cancelBtn),
+      h("div", { class: "page-head" },
+        h("div", {}, h("div", { class: "row" }, workerTag(t.worker), badge(t.status)),
+          h("h2", { class: "task-title" }, (t.prompt || "").split("\n")[0].slice(0, 80) || taskId),
+          h("p", { class: "muted mono small" }, taskId)),
+        h("div", { class: "row" }, rerunBtn, cancelBtn)),
       h("div", { class: "card" }, kv(
         "worker", workerTag(t.worker),
         "来源", SOURCE_CN(t),
@@ -257,10 +269,10 @@ function viewTask(taskId) {
       }
       resultCard.hidden = t.output === undefined;
       if (t.output !== undefined) {
-        resultCard.replaceChildren(h("h3", {}, t.worker === "kiro" ? "Kiro 汇报" : "最终输出"),
+        resultCard.replaceChildren(...[h("h3", {}, t.worker === "kiro" ? "Kiro 汇报" : "最终输出"),
           t.worker === "kiro" && t.report_found === false
             ? h("p", { class: "warn" }, "没有找到“## 结论”开头的汇报，下面是 Kiro 的完整输出。") : null,
-          h("pre", {}, t.output || "(空)"));
+          h("pre", {}, t.output || "(空)")].filter(Boolean));
       }
       childCard.hidden = t.worker !== "kiro";
       if (t.worker === "kiro") {
@@ -307,10 +319,12 @@ async function viewNew() {
   let draft = {};
   try { draft = JSON.parse(sessionStorage.getItem("agentHubDraft") || "{}"); } catch (_) { /* ignore */ }
   sessionStorage.removeItem("agentHubDraft");
-  let roots = [], defTimeout = 1800, maxTimeout = 7200;
+  let roots = [], defTimeout = 1800, maxTimeout = 7200, scope = "target", readOnly = [];
   try {
     const cfg = await api("/api/config");
     roots = cfg.fields.allowed_roots.value;
+    scope = cfg.fields.kiro_write_scope.value;
+    readOnly = cfg.fields.read_only_roots.value || [];
     defTimeout = cfg.fields.default_timeout_s.value;
     maxTimeout = cfg.fields.max_timeout_s.value;
   } catch (e) { toast(e.message, true); }
@@ -331,7 +345,7 @@ async function viewNew() {
     other: "worker 看不到其他上下文，请写清目标、相关文件、约束和验收标准；不会有人验收",
   };
   const prompt = h("textarea", { rows: 14, class: "mono" }, draft.prompt || "");
-  const promptHint = h("small", {});
+  const promptHint = h("span", {});
   const cwdLabel = h("span", {});
   const sync = () => {
     const k = worker.value === "kiro" ? "kiro" : "other";
@@ -340,6 +354,19 @@ async function viewNew() {
     cwdLabel.textContent = worker.value === "kiro" ? "目标项目目录" : "工作目录";
   };
   worker.addEventListener("change", sync);
+  // 用分段按钮代替下拉框：选项少，平铺更直观
+  const OPTS = [["kiro", "Kiro 主控", "拆解、派发、验收（推荐）"], ["dsh", "dsh", "直接派发：编码、测试"], ["workbuddy", "WorkBuddy", "直接派发：文档、报告"]];
+  const seg = h("div", { class: "seg" }, OPTS.map(([v, title, desc]) =>
+    h("button", { type: "button", "data-v": v, onclick: () => { worker.value = v; worker.dispatchEvent(new Event("change")); } },
+      h("b", {}, title), h("span", {}, desc))));
+  const scopeNote = h("div", { class: "hint" });
+  const syncSeg = () => {
+    seg.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.v === worker.value));
+    scopeNote.replaceChildren(worker.value === "kiro"
+      ? `Kiro ${scope === "target" ? "只能修改这个目录" : "可以修改所有允许的工作目录"}${readOnly.length ? `；只读参考：${readOnly.join("、")}` : ""}`
+      : "直接派给 worker 不会经过验收。worker 看不到其他上下文，请写清目标、相关文件、约束和验收标准");
+  };
+  worker.addEventListener("change", syncSeg);
   const submit = h("button", { class: "primary", onclick: async () => {
     submit.disabled = true;
     try {
@@ -349,15 +376,18 @@ async function viewNew() {
     } catch (e) { toast(e.message, true); submit.disabled = false; }
   } }, "派发");
 
-  root.append(h("h2", {}, "派发任务"),
-    h("div", { class: "card" },
+  root.append(pageHead("派发任务"),
+    h("div", { class: "card form" },
       h("datalist", { id: "roots" }, roots.map((r) => h("option", { value: r }))),
-      h("label", { class: "field" }, h("span", {}, "交给谁"), worker),
-      h("label", { class: "field" }, h("span", {}, cwdLabel, h("small", {}, `必须在允许的目录之内：${roots.join(", ")}`)), cwd),
-      h("label", { class: "field" }, h("span", {}, "超时（秒）", h("small", {}, `上限 ${maxTimeout}`)), timeout),
-      h("label", { class: "field" }, h("span", {}, "任务内容", promptHint), prompt),
-      submit));
+      h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "交给谁")), seg),
+      h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, cwdLabel)), cwd,
+        h("div", { class: "hint" }, `必须在允许的工作目录内：${roots.join("、")}`)),
+      h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "任务内容")), prompt, h("div", { class: "hint" }, promptHint)),
+      h("details", { class: "adv" }, h("summary", {}, "更多选项"),
+        h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "超时（秒）")), timeout, h("div", { class: "hint" }, `上限 ${maxTimeout}`))),
+      h("div", { class: "form-foot" }, scopeNote, h("span", { class: "spacer" }), submit)));
   sync();
+  syncSeg();
 }
 
 // ---------- 配置 ----------
@@ -365,8 +395,7 @@ const SRC_CN = { default: "默认值", env: "环境变量", config_file: "网页
 
 async function viewConfig() {
   const box = h("div");
-  app.append(h("h2", {}, "配置"),
-    h("p", { class: "muted" }, "保存后立即生效：MCP server 和本页面每次调用都会重新读取配置。已经在运行的任务不受影响。"), box);
+  app.append(pageHead("配置", "保存后立即生效，已经在运行的任务不受影响。"), box);
   const load = async () => {
     try {
       const [cfg, models] = await Promise.all([
@@ -391,86 +420,133 @@ function modelSelect(current, info, defaultLabel) {
   return sel;
 }
 
+const SCOPE_CN = { target: "只能写目标项目目录（推荐）", allowed: "可以写所有允许的工作目录" };
+
 function renderConfig(box, cfg, reload, models) {
   const f = cfg.fields, inputs = {};
+  const lines = (v) => (v || []).join("\n");
   const field = (name, input, hint) => {
     inputs[name] = input;
     const reset = f[name].source === "config_file"
-      ? h("button", { onclick: async () => {
-          try { await api("/api/config", { method: "PUT", body: { [name]: null } }); toast("已恢复"); reload(); } catch (e) { toast(e.message, true); }
+      ? h("button", { class: "link", title: "删除网页上的覆盖，恢复到环境变量或默认值", onclick: async (ev) => {
+          ev.preventDefault();
+          try { await api("/api/config", { method: "PUT", body: { [name]: null } }); toast("已恢复默认"); reload(); } catch (e) { toast(e.message, true); }
         } }, "恢复默认") : null;
-    return h("label", { class: "field" },
-      h("span", {}, f[name].label, h("span", { class: "src" }, SRC_CN[f[name].source]), hint ? h("small", {}, hint) : null),
-      h("div", { class: "row" }, input, reset));
+    return h("div", { class: "field" },
+      h("div", { class: "field-head" }, h("label", {}, f[name].label), h("span", { class: `src src-${f[name].source}` }, SRC_CN[f[name].source]), reset),
+      input,
+      hint ? h("div", { class: "hint" }, hint) : null);
   };
-  const mode = h("select", {}, f.wb_permission_mode.choices.map((c) => h("option", { value: c }, c)));
-  mode.value = f.wb_permission_mode.value;
+  const select = (name, labels) => {
+    const el = h("select", {}, f[name].choices.map((c) => h("option", { value: c }, labels ? labels[c] || c : c)));
+    el.value = f[name].value;
+    return el;
+  };
+  const section = (title, desc, ...children) =>
+    h("section", { class: "card" }, h("h3", {}, title), desc ? h("p", { class: "muted section-desc" }, desc) : null, ...children);
+  const splitLines = (el) => el.value.split("\n").map((x) => x.trim()).filter(Boolean);
+
   const save = h("button", { class: "primary", onclick: async () => {
     const body = {
-      allowed_roots: inputs.allowed_roots.value.split("\n").map((s) => s.trim()).filter(Boolean),
-      dsh_cmd: inputs.dsh_cmd.value, wb_cmd: inputs.wb_cmd.value, wb_permission_mode: inputs.wb_permission_mode.value,
-      wb_model: inputs.wb_model.value, dsh_model: inputs.dsh_model.value,
+      kiro_workspace: inputs.kiro_workspace.value.trim(),
+      allowed_roots: splitLines(inputs.allowed_roots),
+      read_only_roots: splitLines(inputs.read_only_roots),
+      kiro_write_scope: inputs.kiro_write_scope.value,
       kiro_cmd: inputs.kiro_cmd.value, kiro_model: inputs.kiro_model.value,
-      max_kiro_running: Number(inputs.max_kiro_running.value),
+      dsh_cmd: inputs.dsh_cmd.value, dsh_model: inputs.dsh_model.value,
+      wb_cmd: inputs.wb_cmd.value, wb_model: inputs.wb_model.value, wb_permission_mode: inputs.wb_permission_mode.value,
       default_timeout_s: Number(inputs.default_timeout_s.value), max_timeout_s: Number(inputs.max_timeout_s.value),
-      max_running: Number(inputs.max_running.value),
+      max_running: Number(inputs.max_running.value), max_kiro_running: Number(inputs.max_kiro_running.value),
     };
     if (body.wb_permission_mode === "bypassPermissions" && f.wb_permission_mode.value !== "bypassPermissions" &&
         !confirm("bypassPermissions 会让 WorkBuddy 不经确认执行命令和修改文件。确定吗？")) return;
+    if (body.kiro_write_scope === "allowed" && f.kiro_write_scope.value !== "allowed" &&
+        !confirm("Kiro 将可以修改所有允许的工作目录，而不只是派发时选的目标目录。确定吗？")) return;
     save.disabled = true;
     try { await api("/api/config", { method: "PUT", body }); toast("已保存，立即生效"); reload(); }
     catch (e) { toast(e.message, true); save.disabled = false; }
-  } }, "保存");
+  } }, "保存配置");
 
-  const keyCard = (name, title, hint) => {
+  // 权限预览：把三项设置翻译成一句话，避免用户自己推导
+  const preview = h("div", { class: "preview" });
+  const updatePreview = () => {
+    const allowed = splitLines(inputs.allowed_roots), ro = splitLines(inputs.read_only_roots);
+    preview.replaceChildren(
+      h("div", {}, h("b", {}, "Kiro 可写："), inputs.kiro_write_scope.value === "target" ? "派发时选的目标项目目录" : allowed.join("、") || "（无）"),
+      h("div", {}, h("b", {}, "dsh / WorkBuddy 可运行："), allowed.join("、") || "（无）"),
+      h("div", {}, h("b", {}, "只读（可读不可改，shell 不能访问）："), ro.join("、") || "（无）"),
+      h("div", {}, h("b", {}, "始终拒绝："), "rm -rf、sudo、git push、git reset --hard、全局安装、读写 .env"));
+  };
+
+  const envSection = section("工作环境与权限", "决定 Kiro 和 worker 能在哪里工作。每个 Kiro 任务派发时会按这里的设置生成专用的权限配置。",
+    field("kiro_workspace", h("input", { class: "mono", value: f.kiro_workspace.value }),
+      "Kiro 在这里运行，加载其中 .kiro/ 下的 agent、MCP 配置和编排规则"),
+    field("allowed_roots", h("textarea", { rows: 3, class: "mono" }, lines(f.allowed_roots.value)),
+      "每行一个绝对路径。派发时的目标项目目录必须在这些目录内"),
+    field("read_only_roots", h("textarea", { rows: 3, class: "mono", placeholder: "/path/to/reference-project" }, lines(f.read_only_roots.value)),
+      "每行一个绝对路径。Kiro 可以读取这些目录作为参考，但不能修改。不能和允许的工作目录重叠"),
+    field("kiro_write_scope", select("kiro_write_scope", SCOPE_CN)),
+    preview);
+  ["allowed_roots", "read_only_roots", "kiro_write_scope"].forEach((n) => inputs[n].addEventListener("input", updatePreview));
+  inputs.kiro_write_scope.addEventListener("change", updatePreview);
+  updatePreview();
+
+  const kiroSection = section("Kiro 主控", null,
+    h("div", { class: "cols" },
+      field("kiro_model", modelSelect(f.kiro_model.value, models.kiro, "默认（Kiro 设置中的默认模型）"),
+        models.kiro.error || "括号里是计费倍率"),
+      field("max_kiro_running", h("input", { type: "number", min: 1, max: 8, value: f.max_kiro_running.value }))),
+    field("kiro_cmd", h("input", { class: "mono", value: f.kiro_cmd.value })));
+
+  const workerSection = section("Worker", null,
+    h("h4", {}, "dsh"),
+    h("div", { class: "cols" },
+      field("dsh_model", modelSelect(f.dsh_model.value, models.dsh, `默认（${models.dsh.default || "headless profile"}）`),
+        models.dsh.error || "选择后按任务叠加 --patch，不修改 cordis.patch.yml"),
+      field("dsh_cmd", h("input", { class: "mono", value: f.dsh_cmd.value }))),
+    h("h4", {}, "WorkBuddy"),
+    h("div", { class: "cols" },
+      field("wb_model", modelSelect(f.wb_model.value, models.workbuddy, "默认（账号默认模型）"),
+        models.workbuddy.error || "体验版能用哪些、是否计费以账号页面为准"),
+      field("wb_permission_mode", select("wb_permission_mode"), "acceptEdits：允许改文件；bypassPermissions：跳过所有确认（高风险）")),
+    field("wb_cmd", h("input", { class: "mono", value: f.wb_cmd.value })));
+
+  const limitSection = section("运行限制", null,
+    h("div", { class: "cols cols-3" },
+      field("default_timeout_s", h("input", { type: "number", min: 1, value: f.default_timeout_s.value })),
+      field("max_timeout_s", h("input", { type: "number", min: 1, value: f.max_timeout_s.value })),
+      field("max_running", h("input", { type: "number", min: 1, max: 32, value: f.max_running.value }))));
+
+  const KEYS = [
+    ["BAILIAN_API_KEY", "百炼", "dsh 通过百炼调用模型"],
+    ["DEEPSEEK_API_KEY", "DeepSeek", "dsh 使用 DeepSeek 官方接口时"],
+    ["CODEBUDDY_API_KEY", "CodeBuddy", "WorkBuddy 不用 /login 时（可选）"],
+  ];
+  const keyRow = ([name, title, use]) => {
     const k = cfg.secrets[name];
-    const keyInput = h("input", { type: "password", placeholder: "sk-...", size: 40, autocomplete: "off" });
-    return h("div", { class: "card" },
-      h("h3", {}, title),
-      h("p", {}, "状态：", h("span", { class: k === "missing" ? "warn" : "ok" },
-        { process_env: "已配置（来自进程环境，网页无法覆盖）", env_file: "已配置（env 文件）", missing: "未配置" }[k] || "未知")),
-      h("p", { class: "muted" }, `${hint} 保存位置：${cfg.files.env}（权限 600）。只能写入或删除，页面不会显示已保存的内容。`),
-      h("div", { class: "row" }, keyInput,
-        h("button", { class: "primary", onclick: async () => {
+    const keyInput = h("input", { type: "password", placeholder: "粘贴新的 key", autocomplete: "off" });
+    return h("tr", {},
+      h("td", {}, h("b", {}, title), h("div", { class: "muted mono small" }, name)),
+      h("td", { class: "muted" }, use),
+      h("td", {}, h("span", { class: `pill ${k === "missing" ? "pill-warn" : "pill-ok"}` },
+        { process_env: "已配置（进程环境）", env_file: "已配置", missing: "未配置" }[k] || "未知")),
+      h("td", {}, h("div", { class: "row nowrap" }, keyInput,
+        h("button", { onclick: async () => {
           if (!keyInput.value.trim()) return toast("请输入 key", true);
           try { await api(`/api/secrets/${name}`, { method: "PUT", body: { value: keyInput.value } }); keyInput.value = ""; toast("已保存"); reload(); }
           catch (e) { toast(e.message, true); }
-        } }, "保存 key"),
+        } }, "保存"),
         k === "env_file" ? h("button", { class: "danger", onclick: async () => {
           if (!confirm(`确定删除已保存的 ${name}？`)) return;
           try { await api(`/api/secrets/${name}`, { method: "DELETE" }); toast("已删除"); reload(); } catch (e) { toast(e.message, true); }
-        } }, "删除") : null));
+        } }, "删除") : null)));
   };
-  const keyCards = [
-    keyCard("BAILIAN_API_KEY", "百炼 API key（dsh 使用）", "headless 当前通过百炼调用模型时需要。"),
-    keyCard("DEEPSEEK_API_KEY", "DeepSeek API key（dsh 使用）", "只有 headless 改用 deepseek-official 时才需要。"),
-    keyCard("CODEBUDDY_API_KEY", "CodeBuddy API key（WorkBuddy 使用，可选）", "已用 codebuddy /login 登录时不需要。"),
-  ];
+  const keySection = section("密钥", `保存在 ${cfg.files.env}（权限 600，不提交到 git）。只能写入或删除，页面不会显示已保存的内容。单独保存，不需要点下方的“保存配置”。`,
+    h("table", { class: "plain" }, h("tbody", {}, KEYS.map(keyRow))));
 
-  box.replaceChildren(
-    h("div", { class: "card" },
-      field("allowed_roots", h("textarea", { rows: 3, class: "mono" }, f.allowed_roots.value.join("\n")), "每行一个绝对路径；worker 只能在这些目录之内工作"),
-      h("h3", {}, "Kiro 主控"),
-      field("kiro_cmd", h("input", { class: "full mono", value: f.kiro_cmd.value })),
-      field("kiro_model", modelSelect(f.kiro_model.value, models.kiro, "默认（Kiro 设置中的默认模型）"),
-        models.kiro.error || "列表来自 kiro-cli chat --list-models；括号里是计费倍率"),
-      h("h3", {}, "Worker"),
-      field("dsh_cmd", h("input", { class: "full mono", value: f.dsh_cmd.value })),
-      field("dsh_model", modelSelect(f.dsh_model.value, models.dsh,
-          `默认（headless profile：${models.dsh.default || "未知"}）`),
-        models.dsh.error || "列表来自 ~/.dsh/profiles/headless 的 provider 配置；选择后按任务叠加 --patch，不修改 cordis.patch.yml"),
-      field("wb_cmd", h("input", { class: "full mono", value: f.wb_cmd.value })),
-      field("wb_model", modelSelect(f.wb_model.value, models.workbuddy, "默认（账号默认模型，体验版为 hy4flash-free）"),
-        models.workbuddy.error || "列表来自已登录账号（codebuddy --help）；体验版能用哪些、是否计费以账号页面为准"),
-      field("wb_permission_mode", mode, "acceptEdits：允许改文件；bypassPermissions：跳过所有确认（高风险）"),
-      h("div", { class: "row" },
-        field("default_timeout_s", h("input", { type: "number", min: 1, value: f.default_timeout_s.value })),
-        field("max_timeout_s", h("input", { type: "number", min: 1, value: f.max_timeout_s.value })),
-        field("max_running", h("input", { type: "number", min: 1, max: 32, value: f.max_running.value })),
-        field("max_kiro_running", h("input", { type: "number", min: 1, max: 8, value: f.max_kiro_running.value }))),
-      h("p", { class: "muted" }, `保存位置：${cfg.files.config}`),
-      save),
-    ...keyCards);
+  box.replaceChildren(envSection, kiroSection, workerSection, limitSection,
+    h("div", { class: "savebar" }, h("span", { class: "muted" }, `配置文件：${cfg.files.config}`), h("span", { class: "spacer" }), save),
+    keySection);
 }
 
 // ---------- 编排规则 ----------
@@ -490,7 +566,7 @@ async function viewSteering() {
     catch (e) { toast(e.message, true); }
   } }, "保存");
   const revert = h("button", { onclick: () => { area.value = original; } }, "撤销修改");
-  root.append(h("div", { class: "row" }, h("h2", {}, "编排规则"), h("span", { class: "spacer" }), revert, save), info, area);
+  root.append(pageHead("编排规则", null, revert, save), info, h("div", { class: "card" }, area));
 }
 
 route();

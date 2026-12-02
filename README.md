@@ -117,7 +117,7 @@ uv run agent-hub-web            # 默认端口 8765，--port 可改
 | 任务 | 按 worker 和状态筛选、搜索任务内容；Kiro 派出的子任务会缩进显示 |
 | 任务详情 | prompt、执行命令、最终输出，stdout 和 stderr 实时刷新；可以取消，也可以以此为模板重新派发。Kiro 任务额外显示汇报和子任务列表 |
 | 派发 | 默认交给 Kiro 主控，填目标项目目录和任务；也可以直接派给 dsh 或 workbuddy（这种方式没人验收） |
-| 配置 | 允许的目录；各 worker 的命令和模型（下拉选择）；WorkBuddy 权限模式；超时；并发上限；密钥 |
+| 配置 | 工作环境与权限（Kiro 运行目录、允许的工作目录、只读参考目录、Kiro 可写范围，带权限预览）；各 worker 的命令和模型（下拉选择）；超时和并发上限；密钥 |
 | 编排规则 | 编辑 `.kiro/steering/agent-orchestration.md` |
 
 **配置立即生效**：MCP server 和网页每次调用都会重新读取配置。优先级从低到高是：内置默认值、环境变量 `AGENT_HUB_*`、网页保存的 `~/.agent-hub/config.json`。修改 Python 代码后，需要重启网页服务，并退出、重新进入 Kiro CLI。
@@ -131,13 +131,16 @@ uv run agent-hub-web            # 默认端口 8765，--port 可改
 
 ## Kiro 主控任务
 
-- Kiro 在 workspace 根目录运行。你选的目标项目目录会写进 prompt，派发子任务时用作 `cwd`。
-- 权限由 `orchestrator.json` 控制，不使用 `--trust-all-tools`。以下行为在 headless 模式下实测过：
-  - 在 workspace 内写文件、执行普通 shell 命令、调用 agent-hub 工具：自动放行。
-  - 在 workspace 外写文件：被拒绝，因为没有人能确认。
+- Kiro 在“Kiro 运行目录”（默认 workspace 根目录）运行。你选的目标项目目录会写进 prompt，派发子任务时用作 `cwd`。
+- 每次派发 Kiro 任务时，agent-hub 以 `.kiro/agents/orchestrator.json` 为基础，生成本任务专用的 `orchestrator-<task_id>.json`，按配置页的设置收紧权限。任务结束后删除这个文件，并在任务目录里保留一份 `agent.json` 副本。
+  - **Kiro 可写范围**：默认“只能写目标项目目录”。也可以改成“所有允许的工作目录”。
+  - **只读参考目录**：Kiro 可以用 read、grep、glob 读取，但写入会被拒绝，shell 命令中出现这个路径也会被拒绝（防止 `sed -i`、`cp` 绕过）。只读目录不能和允许的工作目录重叠，否则 worker 能在里面写文件。
+- 权限不使用 `--trust-all-tools`。以下行为在 headless 模式下实测过：
+  - 在可写范围内写文件、执行普通 shell 命令、调用 agent-hub 工具：自动放行。
+  - 在可写范围外写文件：被拒绝，因为没有人能确认。
+  - shell 访问只读参考目录：被拒绝。
   - `rm -rf`：被拒绝。`sudo`、`git push`、`git reset --hard`、全局安装软件、读写 `.env` 也配了同样的拒绝规则。
   - 不要把 `write` 加进 `allowedTools`。否则它会覆盖 `allowedPaths`，workspace 外的写入也会被放行。
-- **只读参考目录**：要让 Kiro 读取某个项目但不能修改它，就把它的路径加进 `toolsSettings.write.deniedPaths`，再在 `shell.deniedCommands` 里加上匹配这个路径的规则。不要把它加进 agent-hub 的“允许的目录”，否则 worker 就能在里面写文件。
 - Kiro 中途不能向你提问。需求不清楚时，它会停下来，把问题写在汇报的“需要用户决定的事项”里。
 - Kiro 通过 MCP 只能派发 dsh 和 workbuddy，不能再派 Kiro，防止递归。子任务会记录父任务。Kiro 任务结束时（包括超时和取消），它还没结束的子任务会被一并取消。
 - 并发分开计数：Kiro 主控任务上限是 `max_kiro_running`（默认 2），dsh 和 workbuddy 的上限是 `max_running`（默认 4）。
