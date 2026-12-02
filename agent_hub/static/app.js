@@ -452,7 +452,7 @@ function renderConfig(box, cfg, reload, models) {
       allowed_roots: splitLines(inputs.allowed_roots),
       read_only_roots: splitLines(inputs.read_only_roots),
       kiro_write_scope: inputs.kiro_write_scope.value,
-      kiro_cmd: inputs.kiro_cmd.value, kiro_model: inputs.kiro_model.value,
+      kiro_cmd: inputs.kiro_cmd.value, kiro_model: inputs.kiro_model.value, kiro_proxy: inputs.kiro_proxy.value.trim(),
       dsh_cmd: inputs.dsh_cmd.value, dsh_model: inputs.dsh_model.value,
       wb_cmd: inputs.wb_cmd.value, wb_model: inputs.wb_model.value, wb_permission_mode: inputs.wb_permission_mode.value,
       default_timeout_s: Number(inputs.default_timeout_s.value), max_timeout_s: Number(inputs.max_timeout_s.value),
@@ -496,7 +496,10 @@ function renderConfig(box, cfg, reload, models) {
       field("kiro_model", modelSelect(f.kiro_model.value, models.kiro, "默认（Kiro 设置中的默认模型）"),
         models.kiro.error || "括号里是计费倍率"),
       field("max_kiro_running", h("input", { type: "number", min: 1, max: 8, value: f.max_kiro_running.value }))),
-    field("kiro_cmd", h("input", { class: "mono", value: f.kiro_cmd.value })));
+    h("div", { class: "cols" },
+      field("kiro_proxy", h("input", { class: "mono", value: f.kiro_proxy.value || "", placeholder: "http://127.0.0.1:7897" }),
+        "只给 Kiro 使用（启动 Kiro 任务、读取模型列表）。不走代理时 Kiro 不提供 Claude、GPT 模型。dsh 和 WorkBuddy 始终直连"),
+      field("kiro_cmd", h("input", { class: "mono", value: f.kiro_cmd.value }))));
 
   const workerSection = section("Worker", null,
     h("h4", {}, "dsh"),

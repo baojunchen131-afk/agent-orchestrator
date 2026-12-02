@@ -18,7 +18,7 @@ import time
 
 import yaml
 
-from .config import Settings
+from .config import Settings, kiro_env, merge_env
 
 CACHE_TTL_S = 600
 _cache: dict[tuple, tuple[float, dict]] = {}
@@ -34,7 +34,7 @@ _Loader.add_multi_constructor("", lambda loader, suffix, node: loader.construct_
 
 def _run(argv: list[str], env: dict[str, str]) -> str:
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
-                          env={**os.environ, **env})
+                          env=merge_env(dict(os.environ), env))
     return proc.stdout + "\n" + proc.stderr
 
 
@@ -97,7 +97,7 @@ def available_models(settings: Settings, refresh: bool = False) -> dict:
     wb = _cached(("workbuddy", *settings.wb_cmd),
                  lambda: parse_wb_help(_run([*settings.wb_cmd, "--help"], settings.extra_env)),
                  refresh)
-    kiro = _cached(("kiro", *settings.kiro_cmd),
-                   lambda: parse_kiro_models(_run([*settings.kiro_cmd, "chat", "--list-models", "-f", "json"], {})),
+    kiro = _cached(("kiro", settings.kiro_proxy, *settings.kiro_cmd),
+                   lambda: parse_kiro_models(_run([*settings.kiro_cmd, "chat", "--list-models", "-f", "json"], kiro_env(settings))),
                    refresh)
     return {"kiro": kiro, "dsh": dsh, "workbuddy": wb}

@@ -103,6 +103,8 @@ codebuddy        # 输入 /login 登录，然后退出
 
 `kiro-cli` 需要先登录。模型在网页配置页的“Kiro 模型”下拉框里选（列表来自 `kiro-cli chat --list-models`，括号里是计费倍率）。
 
+Kiro 提供哪些模型取决于网络出口：不走代理时只有 grok、kimi、deepseek、minimax、glm、qwen 等，没有 Claude 和 GPT。需要时在配置页填“Kiro 代理地址”（如 `http://127.0.0.1:7897`，只支持 http/https）。agent-hub 只在启动 Kiro 和读取 Kiro 模型列表时使用它；Kiro 再派给 dsh / WorkBuddy 的子任务会去掉这个代理，保持直连。
+
 ## 网页
 
 ```bash

@@ -38,6 +38,7 @@ EDITABLE = {
     "read_only_roots": ("paths?", "只读参考目录"),
     "kiro_cmd": ("cmd", "Kiro（kiro-cli）命令"),
     "kiro_model": ("model", "Kiro 模型（留空用 Kiro 设置中的默认模型）"),
+    "kiro_proxy": ("url", "Kiro 代理地址（留空不使用代理）"),
     "dsh_cmd": ("cmd", "dsh 命令"),
     "dsh_model": ("model", "dsh 模型（留空用 headless profile 默认）"),
     "wb_cmd": ("cmd", "WorkBuddy（codebuddy）命令"),
@@ -62,6 +63,7 @@ class Settings:
     allowed_roots: tuple[Path, ...]
     kiro_cmd: list[str] = field(default_factory=list)
     kiro_model: str = ""
+    kiro_proxy: str = ""
     # Kiro 在这个目录运行，才能加载其中的 .kiro（agent、MCP 配置、编排规则）
     kiro_workspace: Path = DEFAULT_ROOT
     kiro_write_scope: str = "target"
@@ -179,6 +181,8 @@ def _env_layer() -> dict:
         layer["read_only_roots"] = [p for p in env["AGENT_HUB_READ_ONLY_ROOTS"].split(":") if p]
     if env.get("AGENT_HUB_KIRO_CMD"):
         layer["kiro_cmd"] = env["AGENT_HUB_KIRO_CMD"]
+    if "AGENT_HUB_KIRO_PROXY" in env:
+        layer["kiro_proxy"] = env["AGENT_HUB_KIRO_PROXY"]
     if "AGENT_HUB_KIRO_MODEL" in env:
         layer["kiro_model"] = env["AGENT_HUB_KIRO_MODEL"]
     if env.get("AGENT_HUB_DSH_CMD"):
@@ -208,6 +212,7 @@ def _defaults() -> dict:
         "kiro_write_scope": "target",
         "read_only_roots": [],
         "kiro_model": "",
+        "kiro_proxy": "",
         "dsh_cmd": shlex.join(_default_dsh()),
         "dsh_model": "",
         "wb_cmd": shlex.join(_default_workbuddy()),
@@ -256,6 +261,11 @@ def validate(values: dict) -> dict:
             if not roots and kind == "paths":
                 raise ConfigError("至少需要一个允许的工作目录")
             out[name] = roots
+        elif kind == "url":
+            url = str(value or "").strip()
+            if url and not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d{1,5})?/?", url):
+                raise ConfigError(f"{name} 格式应为 http://主机:端口，例如 http://127.0.0.1:7897（不支持 socks5）")
+            out[name] = url.rstrip("/")
         elif kind == "dir":
             p = Path(str(value).strip()).expanduser()
             if not p.is_absolute():
@@ -341,6 +351,33 @@ def save_config(updates: dict) -> dict:
     return effective_config()
 
 
+PROXY_VARS = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
+# 标记代理是 agent-hub 为 Kiro 注入的：Kiro 拉起的 MCP server 会继承它，再派给 dsh / workbuddy 时据此去掉
+PROXY_MARK = "AGENT_HUB_PROXY_INJECTED"
+
+
+def kiro_env(settings: "Settings") -> dict[str, str]:
+    """启动 Kiro 时额外设置的环境变量。只设 http/https 代理（dsh 不支持 socks），并清掉 all_proxy。"""
+    if not settings.kiro_proxy:
+        return {}
+    p = settings.kiro_proxy
+    return {"http_proxy": p, "https_proxy": p, "HTTP_PROXY": p, "HTTPS_PROXY": p, "all_proxy": "", "ALL_PROXY": "",
+            PROXY_MARK: "1"}
+
+
+def merge_env(base: dict[str, str], extra: dict[str, str]) -> dict[str, str]:
+    """合并环境变量；extra 中值为空字符串的键表示删除。"""
+    out = {**base, **extra}
+    return {k: v for k, v in out.items() if not (k in extra and extra[k] == "")}
+
+
+def worker_env(base: dict[str, str]) -> dict[str, str]:
+    """dsh / workbuddy 的环境：如果代理是 agent-hub 为 Kiro 注入的，去掉它，让 worker 直连。"""
+    if base.get(PROXY_MARK) != "1":
+        return base
+    return {k: v for k, v in base.items() if k not in PROXY_VARS and k != PROXY_MARK}
+
+
 def _as_list(v) -> list[str]:
     return [p for p in (v if isinstance(v, list) else str(v or "").split(":")) if p]
 
@@ -360,6 +397,7 @@ def load_settings() -> Settings:
         kiro_write_scope=str(values["kiro_write_scope"]),
         read_only_roots=tuple(Path(p).expanduser().resolve() for p in _as_list(values["read_only_roots"])),
         kiro_model=str(values["kiro_model"] or "").strip(),
+        kiro_proxy=str(values["kiro_proxy"] or "").strip(),
         dsh_cmd=shlex.split(values["dsh_cmd"]),
         dsh_model=str(values["dsh_model"] or "").strip(),
         wb_cmd=shlex.split(values["wb_cmd"]),

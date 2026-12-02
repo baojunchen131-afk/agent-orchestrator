@@ -295,3 +295,25 @@ def test_kiro_write_scope_allowed_and_ro_target_rejected(kiro_settings, tmp_path
 def await_finish(task_id, settings):
     import asyncio
     return asyncio.run(finish(task_id, settings))
+
+
+def test_proxy_only_for_kiro(kiro_settings, monkeypatch):
+    import json as _json
+    from dataclasses import replace
+    from agent_hub import config
+    s = replace(kiro_settings, kiro_proxy="http://127.0.0.1:7897")
+    env = config.merge_env({"all_proxy": "socks5://x", "PATH": "/bin"}, config.kiro_env(s))
+    assert env["https_proxy"] == "http://127.0.0.1:7897" and "all_proxy" not in env and env["PATH"] == "/bin"
+    # Kiro 拉起的 MCP server 继承了注入的代理，再派给 worker 时要去掉
+    assert "https_proxy" not in config.worker_env(env) and "PATH" in config.worker_env(env)
+    # 用户自己环境里的代理（没有注入标记）不动
+    assert config.worker_env({"https_proxy": "http://own"}) == {"https_proxy": "http://own"}
+    assert config.kiro_env(kiro_settings) == {}
+
+
+def test_kiro_proxy_validation(settings):
+    from agent_hub import config
+    assert config.validate({"kiro_proxy": "http://127.0.0.1:7897/"}) == {"kiro_proxy": "http://127.0.0.1:7897"}
+    assert config.validate({"kiro_proxy": ""}) == {"kiro_proxy": ""}
+    with pytest.raises(config.ConfigError, match="socks5"):
+        config.validate({"kiro_proxy": "socks5://127.0.0.1:7897"})

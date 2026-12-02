@@ -22,7 +22,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .config import Settings, secret_status
+from .config import Settings, kiro_env, merge_env, secret_status, worker_env
 from .workers import (SUB_WORKERS, WORKERS, build_command, kiro_prompt, parse_output, strip_ansi,
                       task_agent_name, write_task_agent)
 
@@ -185,7 +185,8 @@ def delegate(
             [sys.executable, "-m", "agent_hub.runner", str(task_dir)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True, cwd=str(Path(__file__).resolve().parents[1]),
-            env={**os.environ, **settings.extra_env, **({PARENT_ENV: task_id} if is_kiro else {})},
+            env=(merge_env({**os.environ, **settings.extra_env, PARENT_ENV: task_id}, kiro_env(settings)) if is_kiro
+                 else worker_env({**os.environ, **settings.extra_env})),
         )
     return {"task_id": task_id, "worker": worker, "cwd": str(workdir), "timeout_s": timeout, "status": "running"}
 
