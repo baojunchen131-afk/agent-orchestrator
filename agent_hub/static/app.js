@@ -237,6 +237,7 @@ function viewTask(taskId) {
         h("div", { class: "row" }, rerunBtn, cancelBtn)),
       h("div", { class: "card" }, kv(
         "worker", workerTag(t.worker),
+        "模型", h("span", { class: "mono" }, t.model || "默认"),
         "来源", SOURCE_CN(t),
         ...(t.parent_id ? ["主控任务", h("a", { href: `#/tasks/${encodeURIComponent(t.parent_id)}`, class: "mono" }, t.parent_id)] : []),
         t.worker === "kiro" ? "目标项目" : "工作目录", h("span", { class: "mono" }, t.cwd),
@@ -279,9 +280,10 @@ function viewTask(taskId) {
         const kids = t.children || [];
         childCard.replaceChildren(h("h3", {}, `派发的子任务（${kids.length}）`),
           kids.length ? h("table", {},
-            h("thead", {}, h("tr", {}, ["状态", "worker", "任务", "耗时"].map((x) => h("th", {}, x)))),
+            h("thead", {}, h("tr", {}, ["状态", "worker", "模型", "任务", "耗时"].map((x) => h("th", { class: "nowrap" }, x)))),
             h("tbody", {}, kids.map((c) => h("tr", { class: "clickable", onclick: () => (location.hash = `#/tasks/${encodeURIComponent(c.task_id)}`) },
-              h("td", {}, badge(c.status)), h("td", {}, workerTag(c.worker)), h("td", {}, c.prompt), h("td", {}, fmtDur(c.duration_s))))))
+              h("td", {}, badge(c.status)), h("td", {}, workerTag(c.worker)), h("td", { class: "mono small nowrap" }, c.model || "默认"),
+              h("td", {}, c.prompt), h("td", { class: "nowrap" }, fmtDur(c.duration_s))))))
             : h("p", { class: "muted" }, t.status === "running" ? "暂无。Kiro 派发子任务后会显示在这里。" : "Kiro 没有派发子任务（自己完成）。"));
       }
       lastStatus = t.status;

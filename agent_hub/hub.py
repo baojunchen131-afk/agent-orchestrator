@@ -20,9 +20,11 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
-from .config import Settings, kiro_env, merge_env, secret_status, worker_env
+from . import models
+from .config import Settings, kiro_env, merge_env, secret_status, validate, worker_env
 from .workers import (SUB_WORKERS, WORKERS, build_command, kiro_prompt, parse_output, strip_ansi,
                       task_agent_name, write_task_agent)
 
@@ -130,8 +132,30 @@ def running_count(settings: Settings, kiro: bool | None = None) -> int:
     return count
 
 
+def resolve_model(worker: str, model: str | None, settings: Settings) -> tuple[Settings, str]:
+    """按任务指定 dsh / workbuddy 的模型。返回 (本任务使用的 settings, 实际模型名；空表示默认)。
+
+    指定的模型必须在 models.available_models 返回的可选列表里；列表读取失败时只校验格式。
+    """
+    field = {"dsh": "dsh_model", "workbuddy": "wb_model"}.get(worker)
+    model = (model or "").strip()
+    if not model:
+        return settings, (getattr(settings, field) if field else settings.kiro_model) or ""
+    if not field:
+        raise HubError("只有 dsh 和 workbuddy 支持按任务指定模型")
+    info = models.available_models(settings)[worker]
+    if info.get("choices") and model not in info["choices"]:
+        raise HubError(f"{worker} 不支持模型 {model}，可选值: {', '.join(info['choices'])}（不传 model 则用默认）")
+    try:
+        validate({field: model})
+    except ValueError as exc:
+        raise HubError(str(exc)) from exc
+    return replace(settings, **{field: model}), model
+
+
 def delegate(
-    worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp"
+    worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp",
+    model: str | None = None,
 ) -> dict:
     allowed = SUB_WORKERS if source == "mcp" else WORKERS
     if worker not in allowed:
@@ -143,6 +167,9 @@ def delegate(
     if not 1 <= timeout <= settings.max_timeout_s:
         raise HubError(f"timeout_s 必须在 1 到 {settings.max_timeout_s} 之间")
     is_kiro = worker == "kiro"
+    used_model = settings.kiro_model if is_kiro else ""
+    if is_kiro and model:
+        raise HubError("Kiro 的模型在配置页设置，不支持按任务指定")
     if is_kiro:
         # Kiro 必须在 workspace 根目录运行才能加载 .kiro；用户选的项目目录写进 prompt
         if not (settings.kiro_workspace / ".kiro/agents/orchestrator.json").is_file():
@@ -153,6 +180,7 @@ def delegate(
         argv = stdin_text = None  # 需要 task_id 生成专用 agent，在锁内拼装
     else:
         run_dir = workdir
+        settings, used_model = resolve_model(worker, model, settings)
         argv, stdin_text = build_command(worker, prompt, settings)
     parent_id = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
     if parent_id and not TASK_ID_RE.match(parent_id):
@@ -175,7 +203,7 @@ def delegate(
             (task_dir / "stdin.txt").write_text(stdin_text, encoding="utf-8")
         meta = {
             "id": task_id, "worker": worker, "prompt": prompt, "cwd": str(workdir), "argv": argv,
-            "timeout_s": timeout, "created_at": time.time(), "source": source,
+            "timeout_s": timeout, "created_at": time.time(), "source": source, "model": used_model,
             "run_dir": str(run_dir), "parent_id": parent_id or None,
             "agent_file": str(agent_file) if agent_file else None,
         }
@@ -188,13 +216,14 @@ def delegate(
             env=(merge_env({**os.environ, **settings.extra_env, PARENT_ENV: task_id}, kiro_env(settings)) if is_kiro
                  else worker_env({**os.environ, **settings.extra_env})),
         )
-    return {"task_id": task_id, "worker": worker, "cwd": str(workdir), "timeout_s": timeout, "status": "running"}
+    return {"task_id": task_id, "worker": worker, "cwd": str(workdir), "timeout_s": timeout,
+            "model": used_model or "默认", "status": "running"}
 
 
 def get(task_id: str, settings: Settings, tail_chars: int = 6000) -> dict:
     task_dir = task_path(task_id, settings)
     meta = _read_meta(task_dir)
-    info = {"task_id": task_id, "worker": meta["worker"], "cwd": meta["cwd"], **_status(task_dir)}
+    info = {"task_id": task_id, "worker": meta["worker"], "cwd": meta["cwd"], "model": meta.get("model") or "", **_status(task_dir)}
     if meta.get("parent_id"):
         info["parent_id"] = meta["parent_id"]
     if info["status"] == "running":
@@ -297,7 +326,7 @@ def _summary(task_dir: Path) -> dict | None:
         "task_id": task_dir.name, "worker": meta["worker"], "status": status["status"],
         "cwd": meta["cwd"], "prompt": (prompt.splitlines()[0] if prompt else "")[:80],
         "created_at": meta["created_at"], "duration_s": status.get("duration_s"),
-        "source": meta.get("source", "mcp"), "parent_id": meta.get("parent_id"),
+        "source": meta.get("source", "mcp"), "parent_id": meta.get("parent_id"), "model": meta.get("model") or "",
     }
 
 

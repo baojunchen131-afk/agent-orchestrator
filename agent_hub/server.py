@@ -12,7 +12,7 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 
-from . import hub
+from . import hub, models
 from .config import ConfigError, load_settings
 
 mcp = MCPServer("agent-hub")
@@ -32,7 +32,8 @@ def _safe(fn, *args, **kwargs) -> str:
 
 @mcp.tool()
 def delegate_task(
-    worker: Literal["dsh", "workbuddy"], prompt: str, cwd: str, timeout_s: int | None = None
+    worker: Literal["dsh", "workbuddy"], prompt: str, cwd: str, timeout_s: int | None = None,
+    model: str | None = None,
 ) -> str:
     """把一个任务派发给 worker agent，在后台执行，立即返回 task_id。
 
@@ -47,8 +48,24 @@ def delegate_task(
         prompt: 完整的任务描述
         cwd: worker 的工作目录（绝对路径），必须在允许的根目录之内
         timeout_s: 超时秒数，默认 1800
+        model: 可选。本任务使用的模型，必须是 list_models 返回的可选值之一；不传则用配置页的默认模型。
+            dsh 的格式是 provider/model（如 bailian/deepseek-v4.1-flash），workbuddy 只写模型 ID。
     """
-    return _safe(hub.delegate, worker, prompt, cwd, timeout_s, source="mcp")
+    return _safe(hub.delegate, worker, prompt, cwd, timeout_s, source="mcp", model=model)
+
+
+@mcp.tool()
+def list_models() -> str:
+    """列出 dsh 和 workbuddy 可选的模型，以及各自的默认模型（不调用模型）。
+
+    派发前用它确认 delegate_task 的 model 参数能填哪些值。
+    """
+    def run(settings):
+        data = models.available_models(settings)
+        return {w: {"default": getattr(settings, f) or data[w].get("default") or "账号或 profile 默认",
+                    "choices": data[w].get("choices", []), "error": data[w].get("error")}
+                for w, f in (("dsh", "dsh_model"), ("workbuddy", "wb_model"))}
+    return _safe(run)
 
 
 @mcp.tool()

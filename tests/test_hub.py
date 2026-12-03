@@ -110,7 +110,7 @@ async def test_mcp_server_lists_tools(tmp_path):
     )
     async with Client(params) as client:
         names = {t.name for t in (await client.list_tools()).tools}
-        assert names == {"delegate_task", "wait_task", "get_task", "cancel_task", "list_tasks", "check_workers"}
+        assert names == {"delegate_task", "wait_task", "get_task", "cancel_task", "list_tasks", "check_workers", "list_models"}
         r = await client.call_tool("delegate_task", {"worker": "dsh", "prompt": "x", "cwd": "/"})
         assert "不在允许的范围内" in r.content[0].text
 
@@ -317,3 +317,25 @@ def test_kiro_proxy_validation(settings):
     assert config.validate({"kiro_proxy": ""}) == {"kiro_proxy": ""}
     with pytest.raises(config.ConfigError, match="socks5"):
         config.validate({"kiro_proxy": "socks5://127.0.0.1:7897"})
+
+
+def test_delegate_with_model(settings, monkeypatch):
+    import json as _json
+    from dataclasses import replace
+    from agent_hub import models
+    settings = replace(settings, max_running=10)
+    monkeypatch.setattr(models, "available_models", lambda s, refresh=False: {
+        "dsh": {"choices": ["bailian/fast", "bailian/pro"]}, "workbuddy": {"choices": ["glm-5.4"]}, "kiro": {"choices": []}})
+    t = hub.delegate("dsh", "x", workdir(settings), None, settings, model="bailian/fast")
+    meta = _json.loads((hub.task_path(t["task_id"], settings) / "meta.json").read_text())
+    assert meta["model"] == "bailian/fast" and t["model"] == "bailian/fast"
+    patch = Path(meta["argv"][meta["argv"].index("--patch") + 1])
+    assert _json.loads(patch.read_text())[0]["config"]["model"] == "fast"
+    w = hub.delegate("workbuddy", "x", workdir(settings), None, settings, model="glm-5.4")
+    wmeta = _json.loads((hub.task_path(w["task_id"], settings) / "meta.json").read_text())
+    assert wmeta["argv"][-2:] == ["--model", "glm-5.4"]
+    with pytest.raises(hub.HubError, match="不支持模型"):
+        hub.delegate("dsh", "x", workdir(settings), None, settings, model="bailian/nope")
+    d = hub.delegate("dsh", "x", workdir(settings), None, settings)  # 不传 model 用默认，不带 --patch
+    dmeta = _json.loads((hub.task_path(d["task_id"], settings) / "meta.json").read_text())
+    assert "--patch" not in dmeta["argv"] and dmeta["model"] == ""

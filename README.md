@@ -85,7 +85,7 @@ cp env.example .env.local && chmod 600 .env.local
 
 headless profile 默认使用的模型，在 `~/.dsh/profiles/headless/cordis.patch.yml` 中配置（需要 `agent-default-model` 和对应 provider 的配置，可以参考桌面端 profile）。注意：桌面端 Models 页面的设置对 headless 不生效。
 
-网页配置页的“dsh 模型”下拉框可以临时换模型。agent-hub 会为每个任务叠加一层 `--patch`，不会修改 `cordis.patch.yml`。
+网页配置页的“dsh 模型”下拉框设置默认模型；Kiro 派发子任务时也可以按任务指定模型（编排规则里写了选择原则：简单任务用 flash，复杂任务用默认或 pro）。任务详情会显示每个任务实际用的模型。agent-hub 会为每个任务叠加一层 `--patch`，不会修改 `cordis.patch.yml`。
 
 ### WorkBuddy
 
@@ -153,7 +153,8 @@ uv run agent-hub-web            # 默认端口 8765，--port 可改
 
 | 工具 | 说明 |
 |---|---|
-| `delegate_task(worker, prompt, cwd, timeout_s?)` | 派发任务给 dsh 或 workbuddy，返回 `task_id` |
+| `delegate_task(worker, prompt, cwd, timeout_s?, model?)` | 派发任务给 dsh 或 workbuddy，返回 `task_id`。`model` 可按任务指定模型，必须是 `list_models` 里的值 |
+| `list_models()` | 列出 dsh 和 workbuddy 可选的模型和默认模型 |
 | `wait_task(task_id, wait_s=45)` | 最多等待 50 秒，任务结束就返回结果 |
 | `get_task(task_id)` | 立即返回状态或结果 |
 | `cancel_task(task_id)` | 终止 worker 的进程组 |
@@ -172,6 +173,8 @@ uv run pytest -q
 ```
 
 ## 已知限制
+
+- 百炼对部分模型的最大输出 token 有上限，例如 `deepseek-v4.1-flash` 不能超过 393216。`cordis.patch.yml` 里 `maxTokens` 设得太大，dsh 会报 400 `invalid_parameter_error`。
 
 - dsh 还处于 developer preview，命令行参数可能随版本变化。当前适配的版本是 0.2.2-rc.5。
 - WorkBuddy 的 `acceptEdits` 模式在非交互运行时，需要确认的 shell 命令预计会被拒绝，这一点未实测。
