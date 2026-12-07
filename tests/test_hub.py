@@ -339,3 +339,62 @@ def test_delegate_with_model(settings, monkeypatch):
     d = hub.delegate("dsh", "x", workdir(settings), None, settings)  # 不传 model 用默认，不带 --patch
     dmeta = _json.loads((hub.task_path(d["task_id"], settings) / "meta.json").read_text())
     assert "--patch" not in dmeta["argv"] and dmeta["model"] == ""
+
+
+def _git_repo(path):
+    import subprocess as sp
+    for args in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
+        sp.run(["git", "-C", str(path), *args], check=True)
+    (Path(path) / "old.py").write_text("y = 2\n")
+    sp.run(["git", "-C", str(path), "add", "-A"], check=True)
+    sp.run(["git", "-C", str(path), "commit", "-qm", "init"], check=True)
+
+
+def _review_settings(kiro_settings, monkeypatch):
+    from dataclasses import replace
+    s = replace(kiro_settings, claude_cmd=[sys.executable, str(Path(__file__).with_name("fake_claude.py"))],
+                review_mode="changed", max_running=4)
+    # runner 进程里通过 load_settings() 读配置；用环境变量把假命令和目录传进去
+    monkeypatch.setenv("AGENT_HUB_HOME", str(s.home))
+    monkeypatch.setenv("AGENT_HUB_CLAUDE_CMD", " ".join(s.claude_cmd))
+    monkeypatch.setenv("AGENT_HUB_ALLOWED_ROOTS", workdir(s))
+    monkeypatch.setenv("AGENT_HUB_REVIEW_MODE", "changed")
+    monkeypatch.setenv("AGENT_HUB_ENV_FILE", "/nonexistent")
+    return s
+
+
+@pytest.mark.parametrize("bug, verdict", [(False, "pass"), (True, "fail")])
+async def test_kiro_change_triggers_independent_review(kiro_settings, monkeypatch, bug, verdict):
+    import json as _json
+    s = _review_settings(kiro_settings, monkeypatch)
+    _git_repo(workdir(s))
+    prompt = "WRITE 加一个文件" + (" BUGGY" if bug else "")
+    t = hub.delegate("kiro", prompt, workdir(s), None, s, source="web")
+    info = await finish(t["task_id"], s)
+    assert info["status"] == "succeeded" and info.get("review_id"), info
+    assert info["review_files"] == ["new_file.py"]
+    r = await finish(info["review_id"], s)
+    assert r["status"] == "succeeded" and r["verdict"]["verdict"] == verdict and r["models"] == ["qwen3.7-plus"]
+    prompt_sent = (hub.task_path(info["review_id"], s) / "stdin.txt").read_text()
+    assert "new_file.py" in prompt_sent and "## 结论" not in prompt_sent  # 看不到 Kiro 的汇报
+    assert hub.detail(t["task_id"], s)["review"]["verdict"]["verdict"] == verdict
+
+
+async def test_review_skipped_without_git_or_changes(kiro_settings, monkeypatch):
+    s = _review_settings(kiro_settings, monkeypatch)
+    t = hub.delegate("kiro", "WRITE x", workdir(s), None, s, source="web")
+    assert "git" in (await finish(t["task_id"], s))["review_skipped"]
+    _git_repo(workdir(s))
+    t2 = hub.delegate("kiro", "只读", workdir(s), None, s, source="web")
+    assert (await finish(t2["task_id"], s))["review_skipped"] == "没有代码改动"
+
+
+def test_claude_only_from_review_and_verdict_rules(settings):
+    from agent_hub.workers import parse_verdict
+    with pytest.raises(hub.HubError, match="未知 worker"):
+        hub.delegate("claude", "x", workdir(settings), None, settings, source="web")
+    with pytest.raises(hub.HubError, match="未知 worker"):
+        hub.delegate("claude", "x", workdir(settings), None, settings, source="mcp")
+    v = parse_verdict('x\n```json\n{"verdict": "pass", "issues": [{"severity": "high", "problem": "p"}]}\n```')
+    assert v["verdict"] == "fail"  # 有 high 问题不能算通过
+    assert parse_verdict("没有 json") is None

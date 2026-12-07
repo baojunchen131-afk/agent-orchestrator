@@ -24,7 +24,9 @@ WB_APP_CLI = "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/c
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 # target：只能写派发时选的目标项目目录；allowed：可以写所有“允许的工作目录”
 WRITE_SCOPES = ("target", "allowed")
-CHOICES = {"wb_permission_mode": None, "kiro_write_scope": WRITE_SCOPES}
+# off：不审查；changed：Kiro 任务成功且目标目录（git 仓库）有改动时，自动启动独立审查
+REVIEW_MODES = ("changed", "off")
+CHOICES = {"wb_permission_mode": None, "kiro_write_scope": WRITE_SCOPES, "review_mode": REVIEW_MODES}
 PERMISSION_MODES = ("acceptEdits", "default", "plan", "dontAsk", "auto", "bypassPermissions")
 # 从 env 文件注入 worker 环境的变量。CODEBUDDY_INTERNET_ENVIRONMENT 不是密钥，
 # 但 WorkBuddy 用 API key 认证时必须和 key 一起设置（国内版为 internal），所以放在一起。
@@ -42,6 +44,9 @@ EDITABLE = {
     "dsh_cmd": ("cmd", "dsh 命令"),
     "dsh_model": ("model", "dsh 模型（留空用 headless profile 默认）"),
     "wb_cmd": ("cmd", "WorkBuddy（codebuddy）命令"),
+    "review_mode": ("choice", "独立审查"),
+    "claude_cmd": ("cmd", "审查员命令（Claude Code）"),
+    "review_timeout_s": ("int", "审查超时（秒）"),
     "wb_permission_mode": ("choice", "WorkBuddy 权限模式"),
     "wb_model": ("model", "WorkBuddy 模型（留空用账号默认）"),
     "default_timeout_s": ("int", "默认超时（秒）"),
@@ -50,7 +55,7 @@ EDITABLE = {
     "max_kiro_running": ("int", "Kiro 主控任务同时运行上限"),
 }
 MODEL_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
-INT_RANGES = {"default_timeout_s": (1, 86400), "max_timeout_s": (1, 86400), "max_running": (1, 32), "max_kiro_running": (1, 8)}
+INT_RANGES = {"default_timeout_s": (1, 86400), "max_timeout_s": (1, 86400), "max_running": (1, 32), "max_kiro_running": (1, 8), "review_timeout_s": (60, 7200)}
 
 
 class ConfigError(ValueError):
@@ -73,6 +78,9 @@ class Settings:
     wb_cmd: list[str] = field(default_factory=list)
     wb_permission_mode: str = "acceptEdits"
     wb_model: str = ""
+    review_mode: str = "changed"
+    claude_cmd: list[str] = field(default_factory=list)
+    review_timeout_s: int = 900
     default_timeout_s: int = 1800
     max_timeout_s: int = 7200
     max_running: int = 4
@@ -161,6 +169,10 @@ def _default_kiro() -> list[str]:
     return [shutil.which("kiro-cli") or KIRO_BIN]
 
 
+def _default_claude() -> list[str]:
+    return [shutil.which("claude-bailian") or str(Path.home() / ".local/bin/claude-bailian")]
+
+
 def _default_workbuddy() -> list[str]:
     if found := shutil.which("codebuddy"):
         return [found]
@@ -187,6 +199,10 @@ def _env_layer() -> dict:
         layer["kiro_model"] = env["AGENT_HUB_KIRO_MODEL"]
     if env.get("AGENT_HUB_DSH_CMD"):
         layer["dsh_cmd"] = env["AGENT_HUB_DSH_CMD"]
+    if env.get("AGENT_HUB_CLAUDE_CMD"):
+        layer["claude_cmd"] = env["AGENT_HUB_CLAUDE_CMD"]
+    if env.get("AGENT_HUB_REVIEW_MODE"):
+        layer["review_mode"] = env["AGENT_HUB_REVIEW_MODE"]
     if env.get("AGENT_HUB_WB_CMD"):
         layer["wb_cmd"] = env["AGENT_HUB_WB_CMD"]
     if env.get("AGENT_HUB_WB_PERMISSION_MODE"):
@@ -218,6 +234,9 @@ def _defaults() -> dict:
         "wb_cmd": shlex.join(_default_workbuddy()),
         "wb_permission_mode": "acceptEdits",
         "wb_model": "",
+        "review_mode": "changed",
+        "claude_cmd": shlex.join(_default_claude()),
+        "review_timeout_s": 900,
         "default_timeout_s": 1800,
         "max_timeout_s": 7200,
         "max_running": 4,
@@ -324,6 +343,7 @@ def effective_config() -> dict:
         result[name] = {"value": value, "source": source, "label": label, "type": kind}
     result["wb_permission_mode"]["choices"] = list(PERMISSION_MODES)
     result["kiro_write_scope"]["choices"] = list(WRITE_SCOPES)
+    result["review_mode"]["choices"] = list(REVIEW_MODES)
     return result
 
 
@@ -403,6 +423,9 @@ def load_settings() -> Settings:
         wb_cmd=shlex.split(values["wb_cmd"]),
         wb_permission_mode=str(values["wb_permission_mode"]),
         wb_model=str(values["wb_model"] or "").strip(),
+        review_mode=str(values["review_mode"]),
+        claude_cmd=shlex.split(values["claude_cmd"]),
+        review_timeout_s=int(values["review_timeout_s"]),
         default_timeout_s=int(values["default_timeout_s"]),
         max_timeout_s=int(values["max_timeout_s"]),
         max_running=int(values["max_running"]),

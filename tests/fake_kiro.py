@@ -19,6 +19,9 @@ if "SPAWN" in prompt:
     child = hub.delegate("dsh", "SLEEP", str(work), None, settings, source="mcp")
     print("spawned", child["task_id"], flush=True)
     time.sleep(60)
+if "WRITE" in prompt:
+    target = prompt.split("目标项目目录：", 1)[1].split("\n", 1)[0].strip()
+    Path(target, "new_file.py").write_text("x = 1  # " + ("BUGGY" if "BUGGY" in prompt else "ok") + "\n")
 print("\x1b[32m> 正在处理\x1b[0m")
 print(f"cwd={os.getcwd()}")
 print("## 结论\n完成\n## 子任务\n自己：" + prompt.splitlines()[0])

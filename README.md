@@ -149,6 +149,17 @@ uv run agent-hub-web            # 默认端口 8765，--port 可改
 - 并发分开计数：Kiro 主控任务上限是 `max_kiro_running`（默认 2），dsh 和 workbuddy 的上限是 `max_running`（默认 4）。
 - 超时按实际经过的时间计算，包含 Mac 睡眠的时间。
 
+## 独立审查
+
+Kiro 任务成功、目标目录是 git 仓库且有代码改动时，agent-hub 会自动启动一个审查任务（worker `claude`），由另一个模型家族在新的上下文里审查结果。这样做是为了减少“自己审自己”的偏差：同一个模型给自己的产出打分会偏高（见 NeurIPS 2024《LLM Evaluators Recognize and Favor Their Own Generations》）。
+
+- 审查员默认是 `claude-bailian`（Claude Code 工具，模型走百炼，例如 `qwen3.7-plus`）。命令可在配置页“独立审查”里改。建议 Kiro 和审查员用不同家族的模型。
+- 审查员只看到原始任务、目标目录、相对派发时基线的 git diff 和新增文件列表，看不到 Kiro 的推理和汇报。派发前就已存在的改动、`__pycache__` 等运行产物不送审。
+- 审查员只读：只开放 Read / Grep / Glob，以及 `git diff/log/show/status`、`ls` 和常见测试命令（pytest、unittest、npm test、go test、cargo test），`--permission-mode dontAsk` 下其他命令直接拒绝（已实测 `touch` 被拒）。
+- 审查员要输出结构化结论：`pass` 或 `fail`，每个问题附严重程度、文件行号和证据。有 high / medium 问题时一律算 `fail`。
+- 任务详情页显示审查结论和问题列表。未通过时可以点“按审查意见继续修改”，把问题带进新的 Kiro 任务，Kiro 会先复现、再修复真实的问题（审查员也可能误报）。
+- 审查失败或跳过不会改变 Kiro 任务本身的状态，原因写在详情页。配置页可以关闭审查。
+
 ## MCP 工具
 
 | 工具 | 说明 |

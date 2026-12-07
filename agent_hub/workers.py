@@ -8,11 +8,21 @@ from typing import Literal
 
 from .config import Settings
 
-Worker = Literal["kiro", "dsh", "workbuddy"]
-WORKERS: tuple[str, ...] = ("kiro", "dsh", "workbuddy")
+Worker = Literal["kiro", "dsh", "workbuddy", "claude"]
+# claude：独立审查员（Claude Code，默认 claude-bailian），只由 agent-hub 在 Kiro 任务结束后启动
+WORKERS: tuple[str, ...] = ("kiro", "dsh", "workbuddy", "claude")
 # 主控 agent 通过 MCP 只能派发这些 worker（不能再派给 kiro，防止递归）
 SUB_WORKERS: tuple[str, ...] = ("dsh", "workbuddy")
 KIRO_AGENT = "orchestrator"
+# 审查员只读：只开放读取工具和不会改文件的 git 命令，以及常见的测试命令（运行项目自己的测试）
+REVIEW_TOOLS = "Read,Grep,Glob,Bash"
+REVIEW_ALLOWED = [
+    "Read", "Grep", "Glob",
+    "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)", "Bash(ls:*)",
+    "Bash(pytest:*)", "Bash(python3 -m pytest:*)", "Bash(python3 -m unittest:*)", "Bash(uv run pytest:*)",
+    "Bash(npm test:*)", "Bash(go test:*)", "Bash(cargo test:*)",
+]
+VERDICT_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.S)
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 REPORT_FOOTER = """
@@ -95,6 +105,11 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
         if settings.kiro_model:
             argv += ["--model", settings.kiro_model]
         return [*argv, prompt], None
+    if worker == "claude":
+        # dontAsk：没有预先放行的工具调用直接拒绝；prompt 走 stdin
+        argv = [*settings.claude_cmd, "-p", "--output-format", "json", "--tools", REVIEW_TOOLS,
+                "--permission-mode", "dontAsk", "--allowedTools", *REVIEW_ALLOWED]
+        return argv, prompt
     full_prompt = prompt.rstrip() + REPORT_FOOTER
     if worker == "dsh":
         # dsh headless：执行一个任务，最终回答打印到 stdout 后退出；退出码 0 表示成功。
@@ -127,6 +142,24 @@ def _wb_result(data) -> dict | None:
     return None
 
 
+def parse_verdict(text: str) -> dict | None:
+    """取审查输出里最后一个 ```json 代码块，规范成 {verdict, summary, issues}。"""
+    blocks = VERDICT_RE.findall(text or "")
+    if not blocks:
+        return None
+    try:
+        data = json.loads(blocks[-1])
+    except json.JSONDecodeError:
+        return None
+    issues = [i for i in data.get("issues") or [] if isinstance(i, dict)]
+    verdict = str(data.get("verdict", "")).lower()
+    # 有 high / medium 问题就不能算通过，防止审查员自相矛盾
+    if any(str(i.get("severity", "")).lower() in ("high", "medium") for i in issues):
+        verdict = "fail"
+    return {"verdict": verdict if verdict in ("pass", "fail") else "unknown",
+            "summary": str(data.get("summary", "")), "issues": issues}
+
+
 def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text).replace("\r", "")
 
@@ -141,6 +174,16 @@ def parse_output(worker: str, stdout: str) -> dict:
             report = text[idx:]
             return {"text": report.strip(), "extra": {"report_found": True}}
         return {"text": text, "extra": {"report_found": False}}
+    if worker == "claude":
+        try:
+            data = json.loads(stdout)
+        except json.JSONDecodeError:
+            return {"text": stdout, "extra": {}}
+        parsed = _wb_result(data) or {"text": stdout, "extra": {}}
+        if isinstance(data, dict) and data.get("modelUsage"):
+            parsed["extra"]["models"] = list(data["modelUsage"])
+        parsed["extra"]["verdict"] = parse_verdict(parsed["text"])
+        return parsed
     if worker == "workbuddy":
         try:
             parsed = _wb_result(json.loads(stdout))

@@ -71,7 +71,7 @@ const badge = (s) => h("span", { class: `badge s-${s}` }, STATUS_CN[s] || s);
 // 键值网格：每一项都包成元素，否则相邻的纯文本会合并成一个格子，造成错位
 const kv = (...items) => h("div", { class: "kv" },
   items.flat().filter((x) => x !== null && x !== undefined).map((x) => (x instanceof Node ? x : h("span", {}, x))));
-const SOURCE_CN = (t) => (t.source === "web" ? "网页" : t.source === "verify" ? "手动验证" : t.parent_id ? "Kiro 主控任务" : "Kiro (MCP)");
+const SOURCE_CN = (t) => (t.source === "web" ? "网页" : t.source === "verify" ? "手动验证" : t.source === "review" ? "独立审查" : t.parent_id ? "Kiro 主控任务" : "Kiro (MCP)");
 const stat = (value, label) => h("div", { class: "stat" }, h("div", { class: "stat-v" }, value), h("div", { class: "stat-l" }, label));
 function pageHead(title, desc, ...actions) {
   return h("div", { class: "page-head" },
@@ -178,7 +178,7 @@ function renderOverview(box, data) {
 
 // ---------- 任务列表 ----------
 function viewTasks() {
-  const worker = h("select", {}, h("option", { value: "" }, "全部 worker"), h("option", { value: "kiro" }, "kiro"), h("option", { value: "dsh" }, "dsh"), h("option", { value: "workbuddy" }, "workbuddy"));
+  const worker = h("select", {}, h("option", { value: "" }, "全部 worker"), h("option", { value: "kiro" }, "kiro"), h("option", { value: "dsh" }, "dsh"), h("option", { value: "workbuddy" }, "workbuddy"), h("option", { value: "claude" }, "claude（审查）"));
   const status = h("select", {}, h("option", { value: "" }, "全部状态"),
     Object.entries(STATUS_CN).map(([k, v]) => h("option", { value: k }, v)));
   const q = h("input", { class: "search", placeholder: "搜索任务内容", type: "search" });
@@ -216,6 +216,7 @@ function viewTask(taskId) {
   const out = h("pre", {}, ""), err = h("pre", {}, "");
   const resultCard = h("div", { class: "card", hidden: true });
   const childCard = h("div", { class: "card", hidden: true });
+  const reviewCard = h("div", { class: "card", hidden: true });
   let offsets = { stdout: 0, stderr: 0 }, lastStatus = null;
   app.append(h("p", { class: "back" }, h("a", { href: "#/tasks" }, "← 任务列表")), head, body);
 
@@ -249,9 +250,11 @@ function viewTask(taskId) {
         ...(t.total_cost_usd !== undefined ? ["费用", `$${t.total_cost_usd}`] : []),
         ...(t.num_turns !== undefined ? ["轮数", t.num_turns] : []),
         ...(t.error ? ["错误", h("span", { class: "bad" }, t.error)] : []),
+        ...(t.review_of ? ["审查的任务", h("a", { href: `#/tasks/${encodeURIComponent(t.review_of)}`, class: "mono" }, t.review_of)] : []),
+        ...(t.models?.length ? ["实际模型", h("span", { class: "mono" }, t.models.join(", "))] : []),
         ...(t.cancelled_children?.length ? ["级联取消", h("span", { class: "warn mono" }, t.cancelled_children.join(", "))] : []),
         ...(t.log_dir ? ["日志目录", h("span", { class: "mono" }, t.log_dir)] : []),
-        "命令", h("span", { class: "mono" }, t.worker !== "workbuddy"
+        "命令", h("span", { class: "mono" }, !["workbuddy", "claude"].includes(t.worker)
           ? t.argv.slice(0, -1).join(" ") + " <prompt>"
           : t.argv.join(" ") + "   (prompt 通过 stdin 传入)"))));
   };
@@ -264,6 +267,7 @@ function viewTask(taskId) {
         body.append(
           h("div", { class: "card" }, h("h3", {}, "任务内容（prompt）"), h("pre", {}, t.prompt)),
           resultCard,
+          reviewCard,
           childCard,
           h("div", { class: "card" }, h("h3", {}, t.worker === "kiro" ? "Kiro 执行过程（实时）" : "stdout（实时）"), out),
           h("div", { class: "card" }, h("h3", {}, "stderr"), err));
@@ -275,6 +279,7 @@ function viewTask(taskId) {
             ? h("p", { class: "warn" }, "没有找到“## 结论”开头的汇报，下面是 Kiro 的完整输出。") : null,
           h("pre", {}, t.output || "(空)")].filter(Boolean));
       }
+      renderReview(reviewCard, t);
       childCard.hidden = t.worker !== "kiro";
       if (t.worker === "kiro") {
         const kids = t.children || [];
@@ -312,6 +317,40 @@ function viewTask(taskId) {
   };
   loadDetail().then(tick);
   every(1500, () => { if (lastStatus === "running") tick(); });
+}
+
+// 审查结果：Kiro 任务显示审查状态和问题列表；审查任务本身显示结论
+function renderReview(card, t) {
+  if (t.worker !== "kiro" && t.worker !== "claude") { card.hidden = true; return; }
+  const v = t.worker === "claude" ? t.verdict : t.review?.verdict;
+  const reviewTask = t.worker === "claude" ? null : t.review;
+  if (t.worker === "kiro" && !reviewTask && !t.review_skipped) { card.hidden = true; return; }
+  card.hidden = false;
+  const head = h("div", { class: "card-head" }, h("h3", {}, "独立审查"),
+    reviewTask ? h("a", { href: `#/tasks/${encodeURIComponent(reviewTask.task_id)}` }, "查看审查任务") : null);
+  if (t.review_skipped) { card.replaceChildren(head, h("p", { class: "muted" }, "未审查：", t.review_skipped)); return; }
+  if (!v) {
+    const st = reviewTask ? reviewTask.status : t.status;
+    card.replaceChildren(head, h("p", { class: "muted" }, st === "running" ? "审查中…" : "审查没有给出结构化结论，请查看审查任务的输出。"));
+    return;
+  }
+  const sev = { high: "pill-bad", medium: "pill-warn", low: "" };
+  const fixBtn = t.worker === "kiro" && v.verdict === "fail" ? h("button", { class: "primary", onclick: () => {
+    const issues = v.issues.map((i, n) => `${n + 1}. [${i.severity}] ${i.file || ""}${i.line ? ":" + i.line : ""} ${i.problem}\n   证据：${i.evidence || ""}`).join("\n");
+    sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: "kiro", cwd: t.cwd, timeout_s: t.timeout_s,
+      prompt: `${t.prompt}\n\n---\n上一轮（任务 ${t.task_id}）完成后，独立审查发现以下问题。先逐条复现确认是否真实存在，再修复真实的问题，不属实的说明理由：\n${issues}` }));
+    location.hash = "#/new";
+  } }, "按审查意见继续修改") : null;
+  card.replaceChildren(...[head,
+    h("div", { class: "row" }, h("span", { class: `pill ${v.verdict === "pass" ? "pill-ok" : "pill-bad"}` }, VERDICT_CN[v.verdict] || v.verdict),
+      reviewTask?.models?.length ? h("span", { class: "muted small mono" }, reviewTask.models.join(", ")) : null),
+    v.summary ? h("p", {}, v.summary) : null,
+    v.issues.length ? h("table", { class: "plain" }, h("tbody", {}, v.issues.map((i) => h("tr", {},
+      h("td", {}, h("span", { class: `pill ${sev[i.severity] || ""}` }, i.severity || "-")),
+      h("td", {}, h("div", {}, i.problem), h("div", { class: "muted mono small" }, [i.file, i.line].filter(Boolean).join(":")),
+        i.evidence ? h("pre", { class: "evidence" }, i.evidence) : null))))) : h("p", { class: "muted" }, "没有发现问题。"),
+    fixBtn ? h("div", { class: "form-foot" }, h("span", { class: "muted small" }, "审查员也可能误报，Kiro 会先复现再修改"), h("span", { class: "spacer" }), fixBtn) : null,
+  ].filter(Boolean));
 }
 
 // ---------- 派发 ----------
@@ -422,6 +461,8 @@ function modelSelect(current, info, defaultLabel) {
   return sel;
 }
 
+const REVIEW_CN = { changed: "有代码改动时审查（推荐）", off: "关闭" };
+const VERDICT_CN = { pass: "审查通过", fail: "审查未通过", unknown: "审查结论不明" };
 const SCOPE_CN = { target: "只能写目标项目目录（推荐）", allowed: "可以写所有允许的工作目录" };
 
 function renderConfig(box, cfg, reload, models) {
@@ -457,6 +498,7 @@ function renderConfig(box, cfg, reload, models) {
       kiro_cmd: inputs.kiro_cmd.value, kiro_model: inputs.kiro_model.value, kiro_proxy: inputs.kiro_proxy.value.trim(),
       dsh_cmd: inputs.dsh_cmd.value, dsh_model: inputs.dsh_model.value,
       wb_cmd: inputs.wb_cmd.value, wb_model: inputs.wb_model.value, wb_permission_mode: inputs.wb_permission_mode.value,
+      review_mode: inputs.review_mode.value, claude_cmd: inputs.claude_cmd.value, review_timeout_s: Number(inputs.review_timeout_s.value),
       default_timeout_s: Number(inputs.default_timeout_s.value), max_timeout_s: Number(inputs.max_timeout_s.value),
       max_running: Number(inputs.max_running.value), max_kiro_running: Number(inputs.max_kiro_running.value),
     };
@@ -516,6 +558,13 @@ function renderConfig(box, cfg, reload, models) {
       field("wb_permission_mode", select("wb_permission_mode"), "acceptEdits：允许改文件；bypassPermissions：跳过所有确认（高风险）")),
     field("wb_cmd", h("input", { class: "mono", value: f.wb_cmd.value })));
 
+  const reviewSection = section("独立审查", "Kiro 任务成功且目标目录（git 仓库）有改动时，自动用另一个模型在新的上下文里只读审查 diff。审查员看不到 Kiro 的汇报，目标是找出不通过的证据。",
+    h("div", { class: "cols" },
+      field("review_mode", select("review_mode", REVIEW_CN)),
+      field("review_timeout_s", h("input", { type: "number", min: 60, max: 7200, value: f.review_timeout_s.value }))),
+    field("claude_cmd", h("input", { class: "mono", value: f.claude_cmd.value }),
+      "默认 claude-bailian（Claude Code 工具 + 百炼上的模型）。建议和 Kiro 用不同家族的模型，否则审查员偏向同家族的输出"));
+
   const limitSection = section("运行限制", null,
     h("div", { class: "cols cols-3" },
       field("default_timeout_s", h("input", { type: "number", min: 1, value: f.default_timeout_s.value })),
@@ -549,7 +598,7 @@ function renderConfig(box, cfg, reload, models) {
   const keySection = section("密钥", `保存在 ${cfg.files.env}（权限 600，不提交到 git）。只能写入或删除，页面不会显示已保存的内容。单独保存，不需要点下方的“保存配置”。`,
     h("table", { class: "plain" }, h("tbody", {}, KEYS.map(keyRow))));
 
-  box.replaceChildren(envSection, kiroSection, workerSection, limitSection,
+  box.replaceChildren(envSection, kiroSection, workerSection, reviewSection, limitSection,
     h("div", { class: "savebar" }, h("span", { class: "muted" }, `配置文件：${cfg.files.config}`), h("span", { class: "spacer" }), save),
     keySection);
 }

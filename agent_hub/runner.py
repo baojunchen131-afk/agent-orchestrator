@@ -111,6 +111,14 @@ def run(task_dir: Path) -> int:
             agent.unlink()
         except OSError:
             pass
+    if meta.get("worker") == "kiro" and status == "succeeded":
+        # 独立审查：用另一个模型家族、新的上下文看 diff；失败只记录原因，不影响 Kiro 任务本身的状态
+        try:
+            from agent_hub import hub
+            from agent_hub.config import load_settings
+            result.update(hub.start_review(task_dir.name, load_settings()))
+        except Exception as exc:  # noqa: BLE001  审查出错不能让结果写不出来
+            result["review_skipped"] = f"启动审查出错: {exc}"
     if meta.get("worker") == "kiro":
         # 主控结束（包括超时、取消）后，它派出的子任务不应继续无人看管地运行
         stopped = _stop_children(task_dir)

@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from . import models
+from . import models, review
 from .config import Settings, kiro_env, merge_env, secret_status, validate, worker_env
 from .workers import (SUB_WORKERS, WORKERS, build_command, kiro_prompt, parse_output, strip_ansi,
                       task_agent_name, write_task_agent)
@@ -140,7 +140,7 @@ def resolve_model(worker: str, model: str | None, settings: Settings) -> tuple[S
     field = {"dsh": "dsh_model", "workbuddy": "wb_model"}.get(worker)
     model = (model or "").strip()
     if not model:
-        return settings, (getattr(settings, field) if field else settings.kiro_model) or ""
+        return settings, (getattr(settings, field) if field else "") or ""
     if not field:
         raise HubError("只有 dsh 和 workbuddy 支持按任务指定模型")
     info = models.available_models(settings)[worker]
@@ -155,9 +155,11 @@ def resolve_model(worker: str, model: str | None, settings: Settings) -> tuple[S
 
 def delegate(
     worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp",
-    model: str | None = None,
+    model: str | None = None, review_of: str | None = None,
 ) -> dict:
-    allowed = SUB_WORKERS if source == "mcp" else WORKERS
+    allowed = SUB_WORKERS if source == "mcp" else tuple(w for w in WORKERS if w != "claude")
+    if worker == "claude" and source == "review":
+        allowed = ("claude",)
     if worker not in allowed:
         raise HubError(f"未知 worker: {worker}，可选值: {', '.join(allowed)}")
     if not prompt.strip():
@@ -178,9 +180,13 @@ def delegate(
         if any(workdir == ro or workdir.is_relative_to(ro) for ro in settings.read_only_roots):
             raise HubError(f"目标项目目录 {workdir} 在只读参考目录内，Kiro 不能修改它")
         argv = stdin_text = None  # 需要 task_id 生成专用 agent，在锁内拼装
+        git_base = review.baseline(workdir)  # 结束后用来生成审查用的 diff
     else:
+        git_base = None
         run_dir = workdir
         settings, used_model = resolve_model(worker, model, settings)
+        if worker == "claude":
+            timeout = min(timeout_s or settings.review_timeout_s, settings.max_timeout_s)
         argv, stdin_text = build_command(worker, prompt, settings)
     parent_id = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
     if parent_id and not TASK_ID_RE.match(parent_id):
@@ -206,6 +212,7 @@ def delegate(
             "timeout_s": timeout, "created_at": time.time(), "source": source, "model": used_model,
             "run_dir": str(run_dir), "parent_id": parent_id or None,
             "agent_file": str(agent_file) if agent_file else None,
+            "git_base": git_base, "review_of": review_of,
         }
         (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         # 密钥只通过环境变量传给 runner/worker，不写进任何文件
@@ -214,10 +221,45 @@ def delegate(
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True, cwd=str(Path(__file__).resolve().parents[1]),
             env=(merge_env({**os.environ, **settings.extra_env, PARENT_ENV: task_id}, kiro_env(settings)) if is_kiro
+                 else _claude_path_env(worker_env({**os.environ, **settings.extra_env})) if worker == "claude"
                  else worker_env({**os.environ, **settings.extra_env})),
         )
     return {"task_id": task_id, "worker": worker, "cwd": str(workdir), "timeout_s": timeout,
             "model": used_model or "默认", "status": "running"}
+
+
+def _claude_path_env(base: dict[str, str]) -> dict[str, str]:
+    """claude-bailian 是 `exec claude` 的脚本；claude 装在 nvm 目录下，网页服务的 PATH 不一定包含它。"""
+    import glob
+    import shutil
+    dirs = [os.path.dirname(p) for p in [shutil.which("claude", path=base.get("PATH"))] if p]
+    dirs += sorted(os.path.dirname(p) for p in glob.glob(os.path.expanduser("~/.nvm/versions/node/*/bin/claude")))
+    path = os.pathsep.join(dict.fromkeys([*dirs, *base.get("PATH", "").split(os.pathsep)]))
+    return {**base, "PATH": path}
+
+
+def start_review(kiro_task_id: str, settings: Settings) -> dict:
+    """Kiro 任务结束后调用（runner 里）。返回 {review_id} 或 {review_skipped: 原因}。"""
+    if settings.review_mode == "off":
+        return {"review_skipped": "独立审查已关闭"}
+    task_dir = task_path(kiro_task_id, settings)
+    meta = _read_meta(task_dir)
+    base = meta.get("git_base")
+    if not base:
+        return {"review_skipped": "目标目录不是 git 仓库，无法生成 diff"}
+    cwd = Path(meta["cwd"])
+    try:
+        changes = review.collect_changes(cwd, base)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"review_skipped": f"读取 git 改动失败: {exc}"}
+    if not changes["files"]:
+        return {"review_skipped": "没有代码改动"}
+    try:
+        t = delegate("claude", review.build_prompt(meta["prompt"], cwd, base, changes), str(cwd), None, settings,
+                     source="review", review_of=kiro_task_id)
+    except HubError as exc:
+        return {"review_skipped": f"无法启动审查: {exc}"}
+    return {"review_id": t["task_id"], "review_files": changes["files"]}
 
 
 def get(task_id: str, settings: Settings, tail_chars: int = 6000) -> dict:
@@ -251,7 +293,18 @@ def detail(task_id: str, settings: Settings) -> dict:
                 if s and s.get("parent_id") == task_id] if meta["worker"] == "kiro" else []
     return {**info, "prompt": meta["prompt"], "argv": meta["argv"], "timeout_s": meta["timeout_s"],
             "created_at": meta["created_at"], "source": meta.get("source", "mcp"),
-            "run_dir": meta.get("run_dir", meta["cwd"]), "children": children}
+            "run_dir": meta.get("run_dir", meta["cwd"]), "children": children,
+            "review_of": meta.get("review_of"), "review": _review_info(info.get("review_id"), settings)}
+
+
+def _review_info(review_id: str | None, settings: Settings) -> dict | None:
+    if not review_id:
+        return None
+    try:
+        r = get(review_id, settings, tail_chars=0)
+    except HubError:
+        return None
+    return {"task_id": review_id, "status": r["status"], "verdict": r.get("verdict"), "models": r.get("models")}
 
 
 def read_log(task_id: str, stream: str, offset: int, settings: Settings) -> dict:
@@ -327,6 +380,7 @@ def _summary(task_dir: Path) -> dict | None:
         "cwd": meta["cwd"], "prompt": (prompt.splitlines()[0] if prompt else "")[:80],
         "created_at": meta["created_at"], "duration_s": status.get("duration_s"),
         "source": meta.get("source", "mcp"), "parent_id": meta.get("parent_id"), "model": meta.get("model") or "",
+        "review_of": meta.get("review_of"),
     }
 
 
@@ -415,6 +469,12 @@ def check_workers(settings: Settings) -> dict:
             "write_scope": settings.kiro_write_scope,
             "read_only_roots": [str(r) for r in settings.read_only_roots],
             "note": "主控：拆解任务、自己做或派给 dsh / workbuddy、亲自验收。权限由 orchestrator.json 控制",
+        },
+        "claude": {
+            "command": settings.claude_cmd,
+            "found": exists(settings.claude_cmd),
+            "review_mode": settings.review_mode,
+            "note": "独立审查员：Kiro 任务有代码改动时，用另一个模型在新上下文里只读审查 diff",
         },
         "dsh": {
             "command": settings.dsh_cmd,
