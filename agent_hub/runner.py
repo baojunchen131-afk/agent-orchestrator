@@ -114,6 +114,16 @@ def run(task_dir: Path) -> int:
         "status": status, "exit_code": exit_code,
         "duration_s": round(time.time() - started, 1), "finished_at": time.time(),
     }
+    if meta.get("worker") in ("workbuddy", "claude"):
+        # 记下 worker 自己的会话 id（列表页显示、以后可用于续接）
+        try:
+            from agent_hub.workers import parse_output
+            out_text = (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace")
+            sid = parse_output(meta["worker"], out_text)["extra"].get("session_id")
+            if sid:
+                result["session_id"] = str(sid)
+        except OSError:
+            pass
     if meta.get("worker") == "kiro":
         session_id = session_id or _find_kiro_session(meta)
         if session_id:

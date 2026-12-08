@@ -162,3 +162,6 @@ td:nth-child(4) { max-width: 220px; }
 
 .w-claude { color: var(--claude); background: #fff4ed; }
 pre.evidence { margin-top: 6px; max-height: 180px; font-size: 12px; }
+
+.id-cell { cursor: copy; white-space: nowrap; color: var(--muted); border-bottom: 1px dashed var(--line-strong); }
+.id-cell:hover { color: var(--accent); }

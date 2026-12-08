@@ -78,6 +78,14 @@ function pageHead(title, desc, ...actions) {
     h("div", {}, h("h2", {}, title), desc ? h("p", { class: "muted" }, desc) : null),
     h("div", { class: "row" }, ...actions));
 }
+// ID 单元格：显示缩写，悬停看完整值，点击复制完整值（不触发整行跳转）
+function idCell(full, short) {
+  return h("span", { class: "id-cell mono small", title: `${full}\n点击复制`, onclick: async (ev) => {
+    ev.stopPropagation();
+    try { await navigator.clipboard.writeText(full); toast("已复制：" + full); }
+    catch (_) { toast(full); }
+  } }, short);
+}
 const workerTag = (w) => h("span", { class: `w-${w}` }, w);
 
 // ---------- 路由 ----------
@@ -181,7 +189,7 @@ function viewTasks() {
   const worker = h("select", {}, h("option", { value: "" }, "全部 worker"), h("option", { value: "kiro" }, "kiro"), h("option", { value: "dsh" }, "dsh"), h("option", { value: "workbuddy" }, "workbuddy"), h("option", { value: "claude" }, "claude（审查）"));
   const status = h("select", {}, h("option", { value: "" }, "全部状态"),
     Object.entries(STATUS_CN).map(([k, v]) => h("option", { value: k }, v)));
-  const q = h("input", { class: "search", placeholder: "搜索任务内容", type: "search" });
+  const q = h("input", { class: "search", placeholder: "搜索任务内容、任务 ID 或会话 ID", type: "search" });
   const tbody = h("tbody");
   const load = async () => {
     const params = new URLSearchParams({ worker: worker.value, status: status.value, q: q.value, limit: "200" });
@@ -193,10 +201,12 @@ function viewTasks() {
           h("td", {}, badge(t.status)),
           h("td", {}, workerTag(t.worker)),
           h("td", {}, t.parent_id ? "↳ " : "", t.prompt),
+          h("td", {}, idCell(t.task_id, t.task_id.replace(/^\d{8}-/, ""))),
+          h("td", {}, t.session_id ? idCell(t.session_id, t.session_id.slice(0, 8)) : h("span", { class: "muted" }, "-")),
           h("td", { class: "mono muted small", title: t.cwd }, shortPath(t.cwd)),
           h("td", { class: "muted nowrap" }, SOURCE_CN(t)),
           h("td", { class: "muted nowrap", title: fmtTime(t.created_at) }, fmtShort(t.created_at)),
-          h("td", { class: "nowrap" }, fmtDur(t.duration_s)))) : [h("tr", {}, h("td", { colspan: 7, class: "muted" }, "没有任务"))]));
+          h("td", { class: "nowrap" }, fmtDur(t.duration_s)))) : [h("tr", {}, h("td", { colspan: 9, class: "muted" }, "没有任务"))]));
     } catch (e) { toast(e.message, true); }
   };
   [worker, status].forEach((el) => el.addEventListener("change", load));
@@ -205,7 +215,7 @@ function viewTasks() {
   app.append(
     pageHead("任务", null, h("a", { class: "btn primary", href: "#/new" }, "派发任务")),
     h("div", { class: "toolbar" }, q, worker, status),
-    h("div", { class: "card flush" }, h("table", {}, h("thead", {}, h("tr", {}, ["状态", "worker", "任务", "目录", "来源", "创建时间", "耗时"].map((x) => h("th", { class: "nowrap" }, x)))), tbody)));
+    h("div", { class: "card flush" }, h("table", {}, h("thead", {}, h("tr", {}, ["状态", "worker", "任务", "任务 ID", "会话 ID", "目录", "来源", "创建时间", "耗时"].map((x) => h("th", { class: "nowrap" }, x)))), tbody)));
   load();
   every(3000, load);
 }
@@ -256,6 +266,7 @@ function viewTask(taskId) {
       h("div", { class: "card" }, kv(
         "worker", workerTag(t.worker),
         "模型", h("span", { class: "mono" }, t.model || "默认"),
+        ...((t.kiro_session_id || t.session_id) ? ["会话 ID", idCell(t.kiro_session_id || t.session_id, t.kiro_session_id || t.session_id)] : []),
         "来源", SOURCE_CN(t),
         ...(t.parent_id ? ["主控任务", h("a", { href: `#/tasks/${encodeURIComponent(t.parent_id)}`, class: "mono" }, t.parent_id)] : []),
         t.worker === "kiro" ? "目标项目" : "工作目录", h("span", { class: "mono" }, t.cwd),

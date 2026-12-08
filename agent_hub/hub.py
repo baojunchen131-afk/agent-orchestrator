@@ -444,13 +444,25 @@ def _summary(task_dir: Path) -> dict | None:
         return None
     status = _status(task_dir)
     prompt = meta["prompt"].strip()
+    session_id = status.get("kiro_session_id") or meta.get("kiro_session_id") or status.get("session_id")
+    if not session_id and meta["worker"] in ("workbuddy", "claude") and status["status"] != "running":
+        session_id = _output_session(task_dir, meta["worker"])  # 兼容 runner 记录会话 id 之前的任务
     return {
+        "session_id": session_id or "",
         "task_id": task_dir.name, "worker": meta["worker"], "status": status["status"],
         "cwd": meta["cwd"], "prompt": (prompt.splitlines()[0] if prompt else "")[:80],
         "created_at": meta["created_at"], "duration_s": status.get("duration_s"),
         "source": meta.get("source", "mcp"), "parent_id": meta.get("parent_id"), "model": meta.get("model") or "",
         "review_of": meta.get("review_of"),
     }
+
+
+def _output_session(task_dir: Path, worker: str) -> str:
+    try:
+        stdout = (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return str(parse_output(worker, stdout)["extra"].get("session_id") or "")
 
 
 def list_tasks(
@@ -464,10 +476,12 @@ def list_tasks(
         if item is None or (status and item["status"] != status):
             continue
         if q:
+            # 按任务内容、任务 id、会话 id 搜索
             try:
-                if q.lower() not in _read_meta(d)["prompt"].lower():
-                    continue
+                haystack = " ".join([_read_meta(d)["prompt"], item["task_id"], item["session_id"]]).lower()
             except (FileNotFoundError, json.JSONDecodeError):
+                continue
+            if q.lower() not in haystack:
                 continue
         items.append(item)
         if len(items) >= limit:
