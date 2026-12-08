@@ -434,3 +434,39 @@ def test_continue_rejects_non_kiro_and_missing_session(settings):
     time.sleep(1.5)
     with pytest.raises(hub.HubError, match="只有 Kiro"):
         hub.continue_task(t["task_id"], "", None, settings)
+
+
+def test_protected_dirs_rejected_as_workdir(settings, kiro_settings):
+    from dataclasses import replace
+    from agent_hub.config import HUB_ROOT
+    s = replace(settings, allowed_roots=(HUB_ROOT.parent,), kiro_workspace=HUB_ROOT.parent)
+    for target in (HUB_ROOT.parent, HUB_ROOT, HUB_ROOT / "agent_hub"):
+        for worker in ("dsh", "workbuddy"):
+            with pytest.raises(hub.HubError, match="Kiro 运行目录|受保护目录"):
+                hub.delegate(worker, "x", str(target), None, s)
+    # Kiro 运行目录下的 .kiro 也受保护
+    ws = kiro_settings.kiro_workspace
+    s2 = replace(kiro_settings, allowed_roots=(ws,))
+    with pytest.raises(hub.HubError, match="受保护目录"):
+        hub.delegate("kiro", "x", str(ws / ".kiro"), None, s2, source="web")
+    with pytest.raises(hub.HubError, match="Kiro 运行目录"):
+        hub.delegate("kiro", "x", str(ws), None, s2, source="web")
+
+
+def test_task_agent_denies_protected_dirs(kiro_settings):
+    import json as _json
+    import re as _re
+    from agent_hub.config import HUB_ROOT
+    t = hub.delegate("kiro", "x", workdir(kiro_settings), None, kiro_settings, source="web")
+    meta = _json.loads((hub.task_path(t["task_id"], kiro_settings) / "meta.json").read_text())
+    agent = _json.loads(Path(meta["agent_file"]).read_text())
+    denied = agent["toolsSettings"]["write"]["deniedPaths"]
+    assert f"{HUB_ROOT}/**" in denied and f"{kiro_settings.kiro_workspace / '.kiro'}/**" in denied
+    cmds = agent["toolsSettings"]["shell"]["deniedCommands"]
+    assert any(_re.fullmatch(p, f"sed -i s/a/b/ {HUB_ROOT}/agent_hub/workers.py") for p in cmds)
+    if str(HUB_ROOT).startswith(str(Path.home())):
+        rel = str(HUB_ROOT)[len(str(Path.home())) + 1:]
+        assert any(_re.fullmatch(p, f"echo x > ~/{rel}/a") for p in cmds)
+    assert not any(_re.fullmatch(p, f"ls {workdir(kiro_settings)}") for p in cmds)
+    asyncio_finish = __import__("asyncio").run(finish(t["task_id"], kiro_settings))
+    assert asyncio_finish["status"] == "succeeded"

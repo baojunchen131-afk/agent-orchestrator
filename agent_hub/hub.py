@@ -24,7 +24,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import models, review
-from .config import Settings, kiro_env, merge_env, secret_status, validate, worker_env
+from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
 from .workers import (SUB_WORKERS, WORKERS, build_command, kiro_continue_prompt, kiro_prompt, kiro_resume_argv,
                       parse_output, strip_ansi, task_agent_name, write_task_agent)
 
@@ -64,7 +64,20 @@ def resolve_cwd(cwd: str, settings: Settings) -> Path:
     if not any(path == root or path.is_relative_to(root) for root in settings.allowed_roots):
         roots = ", ".join(str(r) for r in settings.allowed_roots)
         raise HubError(f"工作目录 {path} 不在允许的范围内（允许: {roots}）")
+    check_not_protected(path, settings)
     return path
+
+
+def check_not_protected(path: Path, settings: Settings) -> None:
+    """工作目录不能是 Kiro 运行目录本身，也不能和受保护目录（agent-hub 自身、.kiro）重叠。
+
+    “上级目录”也不行：worker 在 cwd 内可写，cwd 是 workspace 根目录时就能改 agent-hub。
+    """
+    if path == settings.kiro_workspace:
+        raise HubError(f"不能把 Kiro 运行目录 {path} 作为工作目录（其中包含 agent-hub 和 .kiro 配置），请选择具体的项目目录")
+    for p in protected_dirs(settings):
+        if path == p or path.is_relative_to(p) or p.is_relative_to(path):
+            raise HubError(f"工作目录 {path} 包含或位于受保护目录 {p} 内（agent-hub 自身或 Kiro 配置），agent 不能修改它")
 
 
 def task_path(task_id: str, settings: Settings) -> Path:

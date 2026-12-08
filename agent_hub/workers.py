@@ -57,10 +57,21 @@ def write_task_agent(settings: Settings, task_id: str, project_dir: Path, agent_
     write["allowedPaths"] = [f"{p}/**" for p in writable]
     denied = list(write.get("deniedPaths") or [])
     denied_cmds = list(shell.get("deniedCommands") or [])
-    for ro in settings.read_only_roots:
-        denied.append(f"{ro}/**")
-        # shell 不受 write 的路径限制；凡是提到只读目录的命令一律拒绝，防止 sed -i / cp 之类绕过
-        denied_cmds.append(f".*{re.escape(str(ro))}.*")
+    from .config import protected_dirs
+    home = str(Path.home())
+    for ro in [*settings.read_only_roots, *protected_dirs(settings)]:
+        if f"{ro}/**" not in denied:
+            denied.append(f"{ro}/**")
+        # shell 不受 write 的路径限制；凡是提到这些目录的命令一律拒绝，防止 sed -i / cp 之类绕过。
+        # 同时覆盖 ~/ 和 $HOME/ 写法。这只是正则，换写法（cd 相对路径等）仍能绕过，真正的隔离要靠系统沙箱。
+        forms = {str(ro)}
+        if str(ro).startswith(home + "/"):
+            rel = str(ro)[len(home) + 1:]
+            forms |= {f"~/{rel}", f"$HOME/{rel}", f"${{HOME}}/{rel}"}
+        for form in sorted(forms):
+            pat = f".*{re.escape(form)}.*"
+            if pat not in denied_cmds:
+                denied_cmds.append(pat)
     write["deniedPaths"] = denied
     shell["deniedCommands"] = denied_cmds
     # 继续任务时沿用原任务的 agent 名：Kiro 续接会话时要找到同名 agent，否则会退回默认 agent

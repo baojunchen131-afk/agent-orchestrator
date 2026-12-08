@@ -20,6 +20,8 @@ from pathlib import Path
 DSH_APP_BIN = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
 KIRO_BIN = str(Path.home() / ".local/bin/kiro-cli")
 WB_APP_CLI = "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs"
+# agent-hub 自己的项目目录。Kiro 和 worker 不能修改它，否则可以改掉限制自己的代码
+HUB_ROOT = Path(__file__).resolve().parents[1]
 # 本仓库的上一级目录（workspace 根目录）
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 # target：只能写派发时选的目标项目目录；allowed：可以写所有“允许的工作目录”
@@ -396,6 +398,11 @@ def worker_env(base: dict[str, str]) -> dict[str, str]:
     if base.get(PROXY_MARK) != "1":
         return base
     return {k: v for k, v in base.items() if k not in PROXY_VARS and k != PROXY_MARK}
+
+
+def protected_dirs(settings: "Settings") -> list[Path]:
+    """任何 agent 都不能写的目录：agent-hub 自身，以及 Kiro 运行目录下的 .kiro（agent、MCP 配置、编排规则）。"""
+    return [HUB_ROOT, settings.kiro_workspace / ".kiro"]
 
 
 def _as_list(v) -> list[str]:
