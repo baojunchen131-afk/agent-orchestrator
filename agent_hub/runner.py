@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 
 KILL_GRACE_S = 10
+MAX_RESUMES = 2          # Kiro 网络中断后自动续跑的次数
+MIN_RESUME_LEFT_S = 60   # 离超时不到这么多秒就不再续跑
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -73,21 +75,34 @@ def run(task_dir: Path) -> int:
 
         if cancelled:  # 取消信号在 worker 启动前到达
             stop_group(proc)
-        # 用墙上时间判断截止：proc.wait(timeout) 基于 monotonic 时钟，macOS 睡眠期间不计时，
-        # 长任务会远超设定的超时。每次最多等 5 秒，醒来后立即按实际时间判断。
         deadline = started + meta["timeout_s"]
-        timed_out = False
-        while True:
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                stop_group(proc)
-                exit_code, timed_out = proc.returncode, True
+        exit_code, timed_out = _wait(proc, deadline)
+        resumes: list[dict] = []
+        session_id = meta.get("kiro_session_id")
+        # Kiro 因网络错误退出时，续接原会话继续跑（子任务不取消，续跑后的 Kiro 接着等它们）
+        while (meta.get("worker") == "kiro" and not cancelled and not timed_out and exit_code != 0
+               and len(resumes) < MAX_RESUMES and deadline - time.time() > MIN_RESUME_LEFT_S):
+            reason = _transient_error(task_dir, err.tell())
+            if not reason:
                 break
+            session_id = session_id or _find_kiro_session(meta)
+            if not session_id:
+                break
+            resumes.append({"at": time.time(), "reason": reason, "exit_code": exit_code})
+            note = f"\n\n===== agent-hub：Kiro 网络中断（{reason}），第 {len(resumes)} 次续接会话 {session_id} =====\n\n"
+            out.write(note.encode()); out.flush(); err.write(note.encode()); err.flush()
+            time.sleep(float(os.environ.get("AGENT_HUB_RESUME_DELAY_S", "10")) * len(resumes))
+            from agent_hub.workers import kiro_continue_prompt, kiro_resume_argv
+            argv = kiro_resume_argv(_strip_resume(meta["argv"]), session_id,
+                                    kiro_continue_prompt("", meta["cwd"], interrupted=True))
             try:
-                exit_code = proc.wait(timeout=min(remaining, 5))
+                proc = subprocess.Popen(argv, cwd=meta.get("run_dir") or meta["cwd"], stdin=subprocess.DEVNULL,
+                                        stdout=out, stderr=err, start_new_session=True)
+            except OSError:
                 break
-            except subprocess.TimeoutExpired:
-                continue
+            if cancelled:
+                stop_group(proc)
+            exit_code, timed_out = _wait(proc, deadline)
 
     if cancelled:
         status = "cancelled"
@@ -99,6 +114,21 @@ def run(task_dir: Path) -> int:
         "status": status, "exit_code": exit_code,
         "duration_s": round(time.time() - started, 1), "finished_at": time.time(),
     }
+    if meta.get("worker") == "kiro":
+        session_id = session_id or _find_kiro_session(meta)
+        if session_id:
+            result["kiro_session_id"] = session_id
+        if resumes:
+            result["resumes"] = resumes
+        if status == "failed" and _startup_offline(task_dir):
+            # 启动时连不上服务，模型列表拿不到，CLI 会报“模型不存在”，容易误判成配置问题
+            result["error"] = ("Kiro 启动时连不上服务（取不到 MCP 设置和模型列表），多半是网络或代理问题。"
+                               "检查配置页的“Kiro 代理地址”是否可用，然后重新派发")
+        elif status == "failed":
+            reason = _transient_error(task_dir, 0)
+            if reason:
+                result["error"] = f"Kiro 网络中断：{reason}" + (f"（已自动续跑 {len(resumes)} 次）" if resumes else "")
+                result["resumable"] = bool(session_id)
     # 未登录时 worker 可能以退出码 0 结束但没有产出，此时按失败处理
     if status == "succeeded" and _auth_failed(task_dir):
         result["status"] = "failed"
@@ -119,13 +149,81 @@ def run(task_dir: Path) -> int:
             result.update(hub.start_review(task_dir.name, load_settings()))
         except Exception as exc:  # noqa: BLE001  审查出错不能让结果写不出来
             result["review_skipped"] = f"启动审查出错: {exc}"
-    if meta.get("worker") == "kiro":
-        # 主控结束（包括超时、取消）后，它派出的子任务不应继续无人看管地运行
+    if meta.get("worker") == "kiro" and not result.get("resumable"):
+        # 主控结束（包括超时、取消）后，它派出的子任务不应继续无人看管地运行。
+        # 网络中断且可以继续时保留子任务，用户点“继续”后 Kiro 接着等它们。
         stopped = _stop_children(task_dir)
         if stopped:
             result["cancelled_children"] = stopped
     write_json(task_dir / "result.json", result)
     return 0
+
+
+def _wait(proc: subprocess.Popen, deadline: float) -> tuple[int | None, bool]:
+    """用墙上时间判断截止：proc.wait(timeout) 基于 monotonic 时钟，macOS 睡眠期间不计时。"""
+    while True:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            stop_group(proc)
+            return proc.returncode, True
+        try:
+            return proc.wait(timeout=min(remaining, 5)), False
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def _transient_error(task_dir: Path, _size: int) -> str:
+    """stderr 最后一段里是否有网络类错误；返回匹配到的原文片段。"""
+    from agent_hub.workers import KIRO_TRANSIENT_RE, strip_ansi
+    try:
+        with open(task_dir / "stderr.log", "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 8000))
+            tail = strip_ansi(fh.read().decode("utf-8", errors="replace"))
+    except OSError:
+        return ""
+    tail = tail.rsplit("===== agent-hub：", 1)[-1]  # 只看最近一次运行
+    m = KIRO_TRANSIENT_RE.search(tail)
+    return m.group(0) if m else ""
+
+
+def _startup_offline(task_dir: Path) -> bool:
+    try:
+        err = (task_dir / "stderr.log").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "Failed to retrieve MCP settings" in err and "Available models: auto" in err
+
+
+def _strip_resume(argv: list[str]) -> list[str]:
+    if "--resume-id" in argv:
+        i = argv.index("--resume-id")
+        argv = argv[:i] + argv[i + 2:]
+    return argv
+
+
+def _find_kiro_session(meta: dict) -> str | None:
+    """按会话标题里的 “agent-hub 任务 <task_id>” 找到本任务的 Kiro 会话（会话按运行目录存储）。"""
+    from agent_hub.workers import SESSION_TAG
+    argv = _strip_resume(meta["argv"])
+    tag = f"{SESSION_TAG} {meta.get('agent_root') or meta['id']}"
+    try:
+        out = subprocess.run([*argv[:argv.index("chat") + 1], "--list-sessions", "-f", "json"],
+                             cwd=meta.get("run_dir") or meta["cwd"], capture_output=True, text=True, timeout=30,
+                             stdin=subprocess.DEVNULL).stdout
+        groups = json.loads(out[out.find("["):]) if "[" in out else []
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    sessions = [s for g in (groups if isinstance(groups, list) else []) for s in g.get("sessions") or []]
+    for s in sessions:
+        if tag in (s.get("title") or ""):
+            return s.get("sessionId")
+    # 兼容加标记之前的任务：标题以“目标项目目录：<cwd>”开头且包含任务开头的文字；取最近的一个
+    head = " ".join(meta.get("prompt", "").split())[:15]
+    prefix = f"目标项目目录：{meta['cwd']} "
+    cands = [s for s in sessions if (s.get("title") or "").startswith(prefix) and head and head in (s.get("title") or "")]
+    cands.sort(key=lambda s: s.get("updatedAt") or "", reverse=True)
+    return cands[0].get("sessionId") if cands else None
 
 
 def _stop_children(task_dir: Path) -> list[str]:

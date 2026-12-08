@@ -40,7 +40,7 @@ def task_agent_name(task_id: str) -> str:
     return f"{KIRO_AGENT}-{task_id}"
 
 
-def write_task_agent(settings: Settings, task_id: str, project_dir: Path) -> Path:
+def write_task_agent(settings: Settings, task_id: str, project_dir: Path, agent_task_id: str | None = None) -> Path:
     """基于 .kiro/agents/orchestrator.json 生成本任务专用的 agent，按配置收紧写入范围和只读目录。
 
     文件写在 <kiro_workspace>/.kiro/agents/ 下（Kiro 只从这里加载工作区 agent），任务结束后由 runner 删除。
@@ -63,7 +63,8 @@ def write_task_agent(settings: Settings, task_id: str, project_dir: Path) -> Pat
         denied_cmds.append(f".*{re.escape(str(ro))}.*")
     write["deniedPaths"] = denied
     shell["deniedCommands"] = denied_cmds
-    base["name"] = task_agent_name(task_id)
+    # 继续任务时沿用原任务的 agent 名：Kiro 续接会话时要找到同名 agent，否则会退回默认 agent
+    base["name"] = task_agent_name(agent_task_id or task_id)
     notes = [f"本任务可写目录：{', '.join(writable)}。其他目录只能读。"]
     if settings.read_only_roots:
         notes.append("只读参考目录（只能用 read / grep / glob / code 读取，shell 命令中出现这些路径会被拒绝，"
@@ -74,14 +75,42 @@ def write_task_agent(settings: Settings, task_id: str, project_dir: Path) -> Pat
     return path
 
 
-def kiro_prompt(task: str, project_dir: str) -> str:
-    """Kiro 在 workspace 根目录运行（为了加载 .kiro），目标项目目录通过 prompt 告诉它。"""
+# Kiro 网络类错误：可以续接原会话重试
+KIRO_TRANSIENT_RE = re.compile(
+    r"dispatch failure|error sending request|having trouble responding|connection (reset|refused|closed)"
+    r"|ServiceUnavailable|InternalServerException|ThrottlingException|too many requests", re.I)
+SESSION_TAG = "agent-hub 任务"
+
+
+def kiro_prompt(task: str, project_dir: str, task_id: str = "") -> str:
+    """Kiro 在 workspace 根目录运行（为了加载 .kiro），目标项目目录通过 prompt 告诉它。
+
+    开头带上 task_id：Kiro 会话的标题取自第一条消息，runner 据此找到本任务对应的会话，用于续跑。
+    """
+    tag = f"【{SESSION_TAG} {task_id}】\n" if task_id else ""
     return (
-        f"目标项目目录：{project_dir}\n"
+        f"{tag}目标项目目录：{project_dir}\n"
         "（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；"
         "只修改目标项目目录内的文件。）\n\n"
         f"用户任务：\n{task.strip()}\n"
     )
+
+
+def kiro_continue_prompt(extra: str, project_dir: str, interrupted: bool = False) -> str:
+    head = ("上一轮因为网络中断退出了。请从中断的地方继续完成原任务，不要从头重做。"
+            if interrupted else "继续这个会话里的任务。")
+    return (
+        f"{head}\n目标项目目录仍是：{project_dir}\n"
+        "之前派发的子任务如果还在运行，用 wait_task 继续等待它们的结果；已经结束的用 get_task 查看。"
+        "完成后按原来的格式汇报（## 结论 开头）。\n"
+        + (f"\n补充要求：\n{extra.strip()}\n" if extra.strip() else "")
+    )
+
+
+def kiro_resume_argv(argv: list[str], session_id: str, prompt: str) -> list[str]:
+    """在原来的 kiro 命令上插入 --resume-id，并替换最后的 prompt。"""
+    i = argv.index("chat") + 1
+    return [*argv[:i], "--resume-id", session_id, *argv[i:-1], prompt]
 
 
 def dsh_model_patch(settings: Settings) -> Path:

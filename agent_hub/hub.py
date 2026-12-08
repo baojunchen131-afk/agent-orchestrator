@@ -25,8 +25,8 @@ from pathlib import Path
 
 from . import models, review
 from .config import Settings, kiro_env, merge_env, secret_status, validate, worker_env
-from .workers import (SUB_WORKERS, WORKERS, build_command, kiro_prompt, parse_output, strip_ansi,
-                      task_agent_name, write_task_agent)
+from .workers import (SUB_WORKERS, WORKERS, build_command, kiro_continue_prompt, kiro_prompt, kiro_resume_argv,
+                      parse_output, strip_ansi, task_agent_name, write_task_agent)
 
 TASK_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z]+-[0-9a-f]{6}$")
 MAX_WAIT_S = 50  # 单次 wait 的上限，避免超过 MCP 客户端的调用超时
@@ -155,7 +155,7 @@ def resolve_model(worker: str, model: str | None, settings: Settings) -> tuple[S
 
 def delegate(
     worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp",
-    model: str | None = None, review_of: str | None = None,
+    model: str | None = None, review_of: str | None = None, continue_info: dict | None = None,
 ) -> dict:
     allowed = SUB_WORKERS if source == "mcp" else tuple(w for w in WORKERS if w != "claude")
     if worker == "claude" and source == "review":
@@ -180,7 +180,8 @@ def delegate(
         if any(workdir == ro or workdir.is_relative_to(ro) for ro in settings.read_only_roots):
             raise HubError(f"目标项目目录 {workdir} 在只读参考目录内，Kiro 不能修改它")
         argv = stdin_text = None  # 需要 task_id 生成专用 agent，在锁内拼装
-        git_base = review.baseline(workdir)  # 结束后用来生成审查用的 diff
+        # 结束后用来生成审查用的 diff；继续任务沿用原任务的基线，审查覆盖所有轮次的改动
+        git_base = (continue_info or {}).get("git_base") or review.baseline(workdir)
     else:
         git_base = None
         run_dir = workdir
@@ -202,9 +203,15 @@ def delegate(
         task_dir.mkdir()
         agent_file = None
         if is_kiro:
-            agent_file = write_task_agent(settings, task_id, workdir)
-            argv, stdin_text = build_command(worker, kiro_prompt(prompt, str(workdir)), settings,
-                                             kiro_agent=task_agent_name(task_id))
+            agent_root = (continue_info or {}).get("agent_root") or task_id
+            agent_file = write_task_agent(settings, task_id, workdir, agent_task_id=agent_root)
+            if continue_info:
+                argv, stdin_text = build_command(worker, "", settings, kiro_agent=task_agent_name(agent_root))
+                argv = kiro_resume_argv(argv, continue_info["session_id"],
+                                        kiro_continue_prompt(prompt, str(workdir)))
+            else:
+                argv, stdin_text = build_command(worker, kiro_prompt(prompt, str(workdir), task_id), settings,
+                                                 kiro_agent=task_agent_name(task_id))
         if stdin_text is not None:
             (task_dir / "stdin.txt").write_text(stdin_text, encoding="utf-8")
         meta = {
@@ -213,6 +220,10 @@ def delegate(
             "run_dir": str(run_dir), "parent_id": parent_id or None,
             "agent_file": str(agent_file) if agent_file else None,
             "git_base": git_base, "review_of": review_of,
+            "continue_of": (continue_info or {}).get("task_id"),
+            "original_prompt": (continue_info or {}).get("original_prompt"),
+            "agent_root": (continue_info or {}).get("agent_root") or (task_id if is_kiro else None),
+            "kiro_session_id": (continue_info or {}).get("session_id"),
         }
         (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         # 密钥只通过环境变量传给 runner/worker，不写进任何文件
@@ -238,6 +249,36 @@ def _claude_path_env(base: dict[str, str]) -> dict[str, str]:
     return {**base, "PATH": path}
 
 
+def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Settings) -> dict:
+    """在原 Kiro 会话上继续：新建一个任务，用 --resume-id 接着原来的上下文跑。"""
+    task_dir = task_path(task_id, settings)
+    meta = _read_meta(task_dir)
+    if meta["worker"] != "kiro":
+        raise HubError("只有 Kiro 任务可以继续")
+    if _status(task_dir)["status"] == "running":
+        raise HubError("任务还在运行，结束后才能继续")
+    session_id = _status(task_dir).get("kiro_session_id") or meta.get("kiro_session_id")
+    if not session_id:
+        from .runner import _find_kiro_session
+        session_id = _find_kiro_session(meta)
+    if not session_id:
+        raise HubError("没有找到这个任务的 Kiro 会话，无法继续；请用“以此为模板重新派发”")
+    root = meta.get("agent_root") or task_id
+    for d in tasks_dir(settings).iterdir():
+        if d.is_dir() and d.name != task_id and _worker_of(d) == "kiro" and _status(d)["status"] == "running":
+            try:
+                if (_read_meta(d).get("agent_root") or d.name) == root:
+                    raise HubError(f"同一会话的任务 {d.name} 正在运行，请等它结束")
+            except (FileNotFoundError, json.JSONDecodeError):
+                continue
+    return delegate("kiro", extra or "继续完成上一轮未完成的工作。", meta["cwd"], timeout_s or meta["timeout_s"],
+                    settings, source="web",
+                    continue_info={"task_id": task_id, "session_id": session_id, "agent_root": root,
+                                   "git_base": meta.get("git_base"),
+                                   "original_prompt": (meta.get("original_prompt") or meta["prompt"])
+                                   + (f"\n\n补充要求：\n{extra.strip()}" if extra.strip() else "")})
+
+
 def start_review(kiro_task_id: str, settings: Settings) -> dict:
     """Kiro 任务结束后调用（runner 里）。返回 {review_id} 或 {review_skipped: 原因}。"""
     if settings.review_mode == "off":
@@ -255,7 +296,8 @@ def start_review(kiro_task_id: str, settings: Settings) -> dict:
     if not changes["files"]:
         return {"review_skipped": "没有代码改动"}
     try:
-        t = delegate("claude", review.build_prompt(meta["prompt"], cwd, base, changes), str(cwd), None, settings,
+        t = delegate("claude", review.build_prompt(meta.get("original_prompt") or meta["prompt"], cwd, base, changes),
+                     str(cwd), None, settings,
                      source="review", review_of=kiro_task_id)
     except HubError as exc:
         return {"review_skipped": f"无法启动审查: {exc}"}
@@ -294,7 +336,21 @@ def detail(task_id: str, settings: Settings) -> dict:
     return {**info, "prompt": meta["prompt"], "argv": meta["argv"], "timeout_s": meta["timeout_s"],
             "created_at": meta["created_at"], "source": meta.get("source", "mcp"),
             "run_dir": meta.get("run_dir", meta["cwd"]), "children": children,
-            "review_of": meta.get("review_of"), "review": _review_info(info.get("review_id"), settings)}
+            "review_of": meta.get("review_of"), "review": _review_info(info.get("review_id"), settings),
+            "continue_of": meta.get("continue_of"),
+            "continued_by": [d.name for d in sorted(tasks_dir(settings).iterdir())
+                             if d.is_dir() and _worker_of(d) == "kiro" and d.name > task_id
+                             and _safe_meta(d).get("continue_of") == task_id] if meta["worker"] == "kiro" else [],
+            "can_continue": meta["worker"] == "kiro" and info["status"] not in ("running", "succeeded")
+                            or bool(meta["worker"] == "kiro" and info["status"] == "succeeded"
+                                    and (info.get("kiro_session_id") or meta.get("kiro_session_id")))}
+
+
+def _safe_meta(task_dir: Path) -> dict:
+    try:
+        return _read_meta(task_dir)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
 
 
 def _review_info(review_id: str | None, settings: Settings) -> dict | None:

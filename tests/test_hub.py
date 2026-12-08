@@ -398,3 +398,39 @@ def test_claude_only_from_review_and_verdict_rules(settings):
     v = parse_verdict('x\n```json\n{"verdict": "pass", "issues": [{"severity": "high", "problem": "p"}]}\n```')
     assert v["verdict"] == "fail"  # 有 high 问题不能算通过
     assert parse_verdict("没有 json") is None
+
+
+async def test_kiro_network_error_auto_resumes(kiro_settings, monkeypatch):
+    monkeypatch.setenv("AGENT_HUB_RESUME_DELAY_S", "0")  # runner 是子进程，靠环境变量去掉等待
+    t = hub.delegate("kiro", "FLAKY 做点事", workdir(kiro_settings), None, kiro_settings, source="web")
+    info = await finish(t["task_id"], kiro_settings)
+    assert info["status"] == "succeeded", info
+    assert info["kiro_session_id"] == "sess-1" and len(info["resumes"]) == 1
+    assert info["resumes"][0]["reason"]  # 记录了匹配到的网络错误
+    assert info["output"].startswith("## 结论")
+
+
+async def test_continue_task_resumes_same_session_and_agent(kiro_settings):
+    import json as _json
+    t = hub.delegate("kiro", "第一轮", workdir(kiro_settings), None, kiro_settings, source="web")
+    first = await finish(t["task_id"], kiro_settings)
+    assert first["kiro_session_id"] == "sess-1"
+    d = hub.detail(t["task_id"], kiro_settings)
+    assert d["can_continue"]
+    c = hub.continue_task(t["task_id"], "再加个测试", None, kiro_settings)
+    second = await finish(c["task_id"], kiro_settings)
+    assert second["status"] == "succeeded"
+    meta = _json.loads((hub.task_path(c["task_id"], kiro_settings) / "meta.json").read_text())
+    argv = meta["argv"]
+    assert argv[argv.index("--resume-id") + 1] == "sess-1"
+    assert argv[argv.index("--agent") + 1] == f"orchestrator-{t['task_id']}"  # 沿用原 agent 名
+    assert "再加个测试" in argv[-1] and meta["continue_of"] == t["task_id"]
+    assert "再加个测试" in meta["original_prompt"] and "第一轮" in meta["original_prompt"]
+    assert c["task_id"] in hub.detail(t["task_id"], kiro_settings)["continued_by"]
+
+
+def test_continue_rejects_non_kiro_and_missing_session(settings):
+    t = hub.delegate("dsh", "x", workdir(settings), None, settings)
+    time.sleep(1.5)
+    with pytest.raises(hub.HubError, match="只有 Kiro"):
+        hub.continue_task(t["task_id"], "", None, settings)

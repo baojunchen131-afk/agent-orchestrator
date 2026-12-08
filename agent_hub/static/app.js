@@ -217,6 +217,20 @@ function viewTask(taskId) {
   const resultCard = h("div", { class: "card", hidden: true });
   const childCard = h("div", { class: "card", hidden: true });
   const reviewCard = h("div", { class: "card", hidden: true });
+  // 继续任务：在原 Kiro 会话上追加要求，Kiro 保留之前读过的代码和做过的事
+  const contText = h("textarea", { rows: 4, placeholder: "可选：补充要求。留空则让 Kiro 接着完成上一轮没做完的工作。" });
+  const contSubmit = h("button", { class: "primary", onclick: async () => {
+    contSubmit.disabled = true;
+    try {
+      const r = await api(`/api/tasks/${encodeURIComponent(taskId)}/continue`, { method: "POST", body: { prompt: contText.value } });
+      toast("已继续：" + r.task_id);
+      location.hash = `#/tasks/${encodeURIComponent(r.task_id)}`;
+    } catch (e) { toast(e.message, true); contSubmit.disabled = false; }
+  } }, "在原会话上继续");
+  const contBox = h("div", { class: "card", hidden: true },
+    h("h3", {}, "继续这个任务"),
+    h("p", { class: "muted section-desc" }, "Kiro 会续接原来的会话，保留之前读过的代码、做过的改动和派发过的子任务，不用从头再来。"),
+    contText, h("div", { class: "form-foot" }, h("span", { class: "spacer" }), contSubmit));
   let offsets = { stdout: 0, stderr: 0 }, lastStatus = null;
   app.append(h("p", { class: "back" }, h("a", { href: "#/tasks" }, "← 任务列表")), head, body);
 
@@ -228,6 +242,8 @@ function viewTask(taskId) {
           try { await api(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST" }); toast("已取消"); loadDetail(); }
           catch (e) { toast(e.message, true); ev.target.disabled = false; }
         } }, "取消任务") : null;
+    const contBtn = t.can_continue
+      ? h("button", { class: t.resumable ? "primary" : "", onclick: () => { contBox.hidden = !contBox.hidden; if (!contBox.hidden) contText.focus(); } }, "继续这个任务") : null;
     const rerunBtn = t.status !== "running"
       ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: t.worker, prompt: t.prompt, cwd: t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
     head.replaceChildren(
@@ -235,7 +251,8 @@ function viewTask(taskId) {
         h("div", {}, h("div", { class: "row" }, workerTag(t.worker), badge(t.status)),
           h("h2", { class: "task-title" }, (t.prompt || "").split("\n")[0].slice(0, 80) || taskId),
           h("p", { class: "muted mono small" }, taskId)),
-        h("div", { class: "row" }, rerunBtn, cancelBtn)),
+        h("div", { class: "row" }, contBtn, rerunBtn, cancelBtn)),
+      contBox,
       h("div", { class: "card" }, kv(
         "worker", workerTag(t.worker),
         "模型", h("span", { class: "mono" }, t.model || "默认"),
@@ -250,6 +267,10 @@ function viewTask(taskId) {
         ...(t.total_cost_usd !== undefined ? ["费用", `$${t.total_cost_usd}`] : []),
         ...(t.num_turns !== undefined ? ["轮数", t.num_turns] : []),
         ...(t.error ? ["错误", h("span", { class: "bad" }, t.error)] : []),
+        ...(t.continue_of ? ["继续自", h("a", { href: `#/tasks/${encodeURIComponent(t.continue_of)}`, class: "mono" }, t.continue_of)] : []),
+        ...(t.continued_by?.length ? ["已继续为", h("span", {}, t.continued_by.map((id) => h("a", { href: `#/tasks/${encodeURIComponent(id)}`, class: "mono", style: "margin-right:8px" }, id)))] : []),
+        ...(t.resumes?.length ? ["自动续跑", h("span", { class: "warn" }, `网络中断后自动续接了 ${t.resumes.length} 次（${t.resumes.map((r) => r.reason).join("；")}）`)] : []),
+        ...(t.resumable ? ["子任务", h("span", { class: "warn" }, "因网络中断退出，子任务没有取消；点“继续这个任务”让 Kiro 接着处理")] : []),
         ...(t.review_of ? ["审查的任务", h("a", { href: `#/tasks/${encodeURIComponent(t.review_of)}`, class: "mono" }, t.review_of)] : []),
         ...(t.models?.length ? ["实际模型", h("span", { class: "mono" }, t.models.join(", "))] : []),
         ...(t.cancelled_children?.length ? ["级联取消", h("span", { class: "warn mono" }, t.cancelled_children.join(", "))] : []),

@@ -149,6 +149,15 @@ uv run agent-hub-web            # 默认端口 8765，--port 可改
 - 并发分开计数：Kiro 主控任务上限是 `max_kiro_running`（默认 2），dsh 和 workbuddy 的上限是 `max_running`（默认 4）。
 - 超时按实际经过的时间计算，包含 Mac 睡眠的时间。
 
+## 继续任务和自动续跑
+
+Kiro 的会话会保存下来。每个 Kiro 任务的第一条消息带有 `【agent-hub 任务 <task_id>】` 标记，agent-hub 据此找到对应的会话。
+
+- **自动续跑**：Kiro 因网络类错误退出（`dispatch failure`、`error sending request`、`having trouble responding` 等）时，runner 用 `kiro-cli chat --resume-id <会话>` 接着原会话继续，最多 2 次，间隔 10 秒、20 秒；离超时不足 60 秒时不再续跑。续跑记录在任务详情的“自动续跑”里。
+- **网络中断时不取消子任务**：续跑后的 Kiro 会接着等它们。重试用完仍失败时，任务标记为可继续，子任务也保留。
+- **继续这个任务**：任务详情页的按钮。可以补充要求，新建一个任务续接原会话，Kiro 保留之前读过的代码和派发过的子任务。继续时沿用原任务的 agent 名（否则 Kiro 会退回默认 agent），独立审查使用原任务的 git 基线，覆盖所有轮次的改动。
+- Kiro 启动时就连不上服务时，CLI 会报“模型不存在”，任务详情会提示检查网络或“Kiro 代理地址”。
+
 ## 独立审查
 
 Kiro 任务成功、目标目录是 git 仓库且有代码改动时，agent-hub 会自动启动一个审查任务（worker `claude`），由另一个模型家族在新的上下文里审查结果。这样做是为了减少“自己审自己”的偏差：同一个模型给自己的产出打分会偏高（见 NeurIPS 2024《LLM Evaluators Recognize and Favor Their Own Generations》）。
@@ -189,4 +198,4 @@ uv run pytest -q
 
 - dsh 还处于 developer preview，命令行参数可能随版本变化。当前适配的版本是 0.2.2-rc.5。
 - WorkBuddy 的 `acceptEdits` 模式在非交互运行时，需要确认的 shell 命令预计会被拒绝，这一点未实测。
-- dsh 和 workbuddy 都是单轮调用。Kiro 任务目前也不支持在原会话上继续追加要求。
+- dsh 和 workbuddy 都是单轮调用。Kiro 任务可以在原会话上继续，见“继续任务和自动续跑”。

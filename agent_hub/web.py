@@ -133,6 +133,14 @@ async def task_create(request, settings):
 
 
 @handler
+async def task_continue(request, settings):
+    data = await _json(request)
+    timeout = data.get("timeout_s")
+    return hub.continue_task(request.path_params["task_id"], str(data.get("prompt", "")),
+                             int(timeout) if timeout not in (None, "") else None, settings)
+
+
+@handler
 async def task_detail(request, settings):
     return hub.detail(request.path_params["task_id"], settings)
 
@@ -238,6 +246,7 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/tasks/{task_id}", task_detail),
         Route("/api/tasks/{task_id}/log", task_log),
         Route("/api/tasks/{task_id}/cancel", task_cancel, methods=["POST"]),
+        Route("/api/tasks/{task_id}/continue", task_continue, methods=["POST"]),
         Route("/api/config", config_get, methods=["GET"]),
         Route("/api/config", config_put, methods=["PUT"]),
         Route("/api/models", models_get),
