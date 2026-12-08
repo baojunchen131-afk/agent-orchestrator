@@ -40,6 +40,8 @@ EDITABLE = {
     "kiro_workspace": ("dir", "Kiro 运行目录（需包含 .kiro/agents/orchestrator.json）"),
     "kiro_write_scope": ("choice", "Kiro 可写范围"),
     "read_only_roots": ("paths?", "只读参考目录"),
+    "protected_roots": ("paths?", "受保护目录"),
+    "allow_workspace_target": ("bool", "允许把 Kiro 运行目录作为目标项目目录"),
     "kiro_cmd": ("cmd", "Kiro（kiro-cli）命令"),
     "kiro_model": ("model", "Kiro 模型（留空用 Kiro 设置中的默认模型）"),
     "kiro_proxy": ("url", "Kiro 代理地址（留空不使用代理）"),
@@ -75,6 +77,9 @@ class Settings:
     kiro_workspace: Path = DEFAULT_ROOT
     kiro_write_scope: str = "target"
     read_only_roots: tuple[Path, ...] = ()
+    # 任何 agent 都不能写的目录；None 表示用默认值（agent-hub 自身 + Kiro 运行目录下的 .kiro）
+    protected_roots: tuple[Path, ...] | None = None
+    allow_workspace_target: bool = False
     dsh_cmd: list[str] = field(default_factory=list)
     dsh_model: str = ""
     wb_cmd: list[str] = field(default_factory=list)
@@ -187,6 +192,10 @@ def _env_layer() -> dict:
     layer: dict = {}
     if env.get("AGENT_HUB_ALLOWED_ROOTS"):
         layer["allowed_roots"] = [p for p in env["AGENT_HUB_ALLOWED_ROOTS"].split(":") if p]
+    if "AGENT_HUB_PROTECTED_ROOTS" in env:
+        layer["protected_roots"] = [p for p in env["AGENT_HUB_PROTECTED_ROOTS"].split(":") if p]
+    if env.get("AGENT_HUB_ALLOW_WORKSPACE_TARGET"):
+        layer["allow_workspace_target"] = env["AGENT_HUB_ALLOW_WORKSPACE_TARGET"]
     if env.get("AGENT_HUB_KIRO_WORKSPACE"):
         layer["kiro_workspace"] = env["AGENT_HUB_KIRO_WORKSPACE"]
     if env.get("AGENT_HUB_KIRO_WRITE_SCOPE"):
@@ -229,6 +238,8 @@ def _defaults() -> dict:
         "kiro_workspace": str(DEFAULT_ROOT),
         "kiro_write_scope": "target",
         "read_only_roots": [],
+        "protected_roots": [str(HUB_ROOT), str(DEFAULT_ROOT / ".kiro")],
+        "allow_workspace_target": False,
         "kiro_model": "",
         "kiro_proxy": "",
         "dsh_cmd": shlex.join(_default_dsh()),
@@ -282,6 +293,15 @@ def validate(values: dict) -> dict:
             if not roots and kind == "paths":
                 raise ConfigError("至少需要一个允许的工作目录")
             out[name] = roots
+        elif kind == "bool":
+            if isinstance(value, bool):
+                out[name] = value
+            elif str(value).strip().lower() in ("true", "1", "on", "yes"):
+                out[name] = True
+            elif str(value).strip().lower() in ("false", "0", "off", "no", ""):
+                out[name] = False
+            else:
+                raise ConfigError(f"{name} 只能是 true 或 false")
         elif kind == "url":
             url = str(value or "").strip()
             if url and not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d{1,5})?/?", url):
@@ -401,8 +421,14 @@ def worker_env(base: dict[str, str]) -> dict[str, str]:
 
 
 def protected_dirs(settings: "Settings") -> list[Path]:
-    """任何 agent 都不能写的目录：agent-hub 自身，以及 Kiro 运行目录下的 .kiro（agent、MCP 配置、编排规则）。"""
-    return [HUB_ROOT, settings.kiro_workspace / ".kiro"]
+    """任何 agent 都不能写的目录。在配置页“受保护目录”里设置，默认是 agent-hub 自身和 Kiro 运行目录下的 .kiro。"""
+    if settings.protected_roots is None:
+        return [HUB_ROOT, settings.kiro_workspace / ".kiro"]
+    return list(settings.protected_roots)
+
+
+def _to_bool(v) -> bool:
+    return v if isinstance(v, bool) else str(v).strip().lower() in ("true", "1", "on", "yes")
 
 
 def _as_list(v) -> list[str]:
@@ -423,6 +449,8 @@ def load_settings() -> Settings:
         kiro_workspace=Path(values["kiro_workspace"]).expanduser().resolve(),
         kiro_write_scope=str(values["kiro_write_scope"]),
         read_only_roots=tuple(Path(p).expanduser().resolve() for p in _as_list(values["read_only_roots"])),
+        protected_roots=tuple(Path(p).expanduser().resolve() for p in _as_list(values["protected_roots"])),
+        allow_workspace_target=_to_bool(values["allow_workspace_target"]),
         kiro_model=str(values["kiro_model"] or "").strip(),
         kiro_proxy=str(values["kiro_proxy"] or "").strip(),
         dsh_cmd=shlex.split(values["dsh_cmd"]),

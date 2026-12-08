@@ -526,6 +526,8 @@ function renderConfig(box, cfg, reload, models) {
       kiro_workspace: inputs.kiro_workspace.value.trim(),
       allowed_roots: splitLines(inputs.allowed_roots),
       read_only_roots: splitLines(inputs.read_only_roots),
+      protected_roots: splitLines(inputs.protected_roots),
+      allow_workspace_target: inputs.allow_workspace_target.value === "true",
       kiro_write_scope: inputs.kiro_write_scope.value,
       kiro_cmd: inputs.kiro_cmd.value, kiro_model: inputs.kiro_model.value, kiro_proxy: inputs.kiro_proxy.value.trim(),
       dsh_cmd: inputs.dsh_cmd.value, dsh_model: inputs.dsh_model.value,
@@ -536,6 +538,10 @@ function renderConfig(box, cfg, reload, models) {
     };
     if (body.wb_permission_mode === "bypassPermissions" && f.wb_permission_mode.value !== "bypassPermissions" &&
         !confirm("bypassPermissions 会让 WorkBuddy 不经确认执行命令和修改文件。确定吗？")) return;
+    if (body.allow_workspace_target && !f.allow_workspace_target.value &&
+        !confirm("Kiro 主控任务将可以把 Kiro 运行目录作为目标项目目录。受保护目录仍会写进 Kiro 的权限配置，但 shell 的输出重定向能绕过这条规则。确定吗？")) return;
+    if (!body.protected_roots.length && f.protected_roots.value.length &&
+        !confirm("清空受保护目录后，agent 可以修改 agent-hub 自身和 .kiro 配置。确定吗？")) return;
     if (body.kiro_write_scope === "allowed" && f.kiro_write_scope.value !== "allowed" &&
         !confirm("Kiro 将可以修改所有允许的工作目录，而不只是派发时选的目标目录。确定吗？")) return;
     save.disabled = true;
@@ -551,6 +557,7 @@ function renderConfig(box, cfg, reload, models) {
       h("div", {}, h("b", {}, "Kiro 可写："), inputs.kiro_write_scope.value === "target" ? "派发时选的目标项目目录" : allowed.join("、") || "（无）"),
       h("div", {}, h("b", {}, "dsh / WorkBuddy 可运行："), allowed.join("、") || "（无）"),
       h("div", {}, h("b", {}, "只读（可读不可改，shell 不能访问）："), ro.join("、") || "（无）"),
+      h("div", {}, h("b", {}, "受保护（任何 agent 不能写）："), splitLines(inputs.protected_roots).join("、") || "（无）"),
       h("div", {}, h("b", {}, "始终拒绝："), "rm -rf、sudo、git push、git reset --hard、全局安装、读写 .env"));
   };
 
@@ -562,8 +569,15 @@ function renderConfig(box, cfg, reload, models) {
     field("read_only_roots", h("textarea", { rows: 3, class: "mono", placeholder: "/path/to/reference-project\n/path/to/another-reference" }, lines(f.read_only_roots.value)),
       "每行一个绝对路径，多个目录按回车换行，不要用逗号分隔。Kiro 可以读取这些目录作为参考，但不能修改；不能和允许的工作目录重叠（包括互为上下级）"),
     field("kiro_write_scope", select("kiro_write_scope", SCOPE_CN)),
+    field("protected_roots", h("textarea", { rows: 2, class: "mono" }, lines(f.protected_roots.value)),
+      "每行一个绝对路径。任何 agent 都不能写这些目录，worker 的工作目录也不能在它们里面。默认是 agent-hub 自身和 .kiro 配置，清空表示不保护"),
+    field("allow_workspace_target", (() => {
+      const el = h("select", {}, h("option", { value: "false" }, "不允许（推荐）"), h("option", { value: "true" }, "允许（只对 Kiro 主控任务）"));
+      el.value = f.allow_workspace_target.value ? "true" : "false";
+      return el;
+    })(), "允许后，Kiro 主控任务可以把 Kiro 运行目录（或受保护目录的上级）作为目标项目目录；受保护目录仍禁止 Kiro 写入。dsh / WorkBuddy 不受影响，始终不能用这些目录"),
     preview);
-  ["allowed_roots", "read_only_roots", "kiro_write_scope"].forEach((n) => inputs[n].addEventListener("input", updatePreview));
+  ["allowed_roots", "read_only_roots", "kiro_write_scope", "protected_roots"].forEach((n) => inputs[n].addEventListener("input", updatePreview));
   inputs.kiro_write_scope.addEventListener("change", updatePreview);
   updatePreview();
 

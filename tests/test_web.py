@@ -99,6 +99,8 @@ def test_config_change_takes_effect_immediately(client, env, tmp_path):
     {"kiro_write_scope": "everything"},
     {"kiro_workspace": "relative"},
     {"read_only_roots": ["relative"]},
+    {"protected_roots": ["relative"]},
+    {"allow_workspace_target": "maybe"},
     {"allowed_roots": ["/"]},
     {"allowed_roots": ["relative/path"]},
     {"dsh_cmd": "/no/such/binary"},

@@ -503,3 +503,39 @@ def test_worktree_git_dir_added_for_workers(settings, tmp_path):
     assert "--add-dir" not in argv
     argv, _ = build_command("dsh", "x", s, cwd=tmp_path)  # 不是 git 仓库
     assert "--add-dir" not in argv
+
+
+async def test_protection_configurable(kiro_settings, tmp_path):
+    import json as _json
+    from dataclasses import replace
+    ws = kiro_settings.kiro_workspace
+    s = replace(kiro_settings, allowed_roots=(ws,))
+    with pytest.raises(hub.HubError, match="Kiro 运行目录"):
+        hub.delegate("kiro", "x", str(ws), None, s, source="web")
+    # 打开开关：Kiro 可以用运行目录作为目标，受保护目录仍写进权限配置；dsh 仍被拒绝
+    s2 = replace(s, allow_workspace_target=True, max_running=4)
+    t = hub.delegate("kiro", "x", str(ws), None, s2, source="web")
+    meta = _json.loads((hub.task_path(t["task_id"], s2) / "meta.json").read_text())
+    assert f"{ws / '.kiro'}/**" in _json.loads(Path(meta["agent_file"]).read_text())["toolsSettings"]["write"]["deniedPaths"]
+    await finish(t["task_id"], s2)
+    with pytest.raises(hub.HubError, match="Kiro 运行目录"):
+        hub.delegate("dsh", "x", str(ws), None, s2)
+    with pytest.raises(hub.HubError, match="位于受保护目录"):
+        hub.delegate("kiro", "x", str(ws / ".kiro"), None, s2, source="web")
+    # 自定义受保护目录；清空后不再保护
+    extra = ws / "secret-proj"
+    extra.mkdir()
+    s3 = replace(s, protected_roots=(extra.resolve(),))
+    with pytest.raises(hub.HubError, match="位于受保护目录"):
+        hub.delegate("dsh", "x", str(extra), None, s3)
+    s4 = replace(s, protected_roots=(), allow_workspace_target=False)
+    hub.cancel(hub.delegate("dsh", "SLEEP", str(ws / ".kiro"), None, s4)["task_id"], s4)
+
+
+def test_bool_and_protected_validation():
+    from agent_hub import config
+    assert config.validate({"allow_workspace_target": "true"}) == {"allow_workspace_target": True}
+    assert config.validate({"allow_workspace_target": False}) == {"allow_workspace_target": False}
+    assert config.validate({"protected_roots": []}) == {"protected_roots": []}
+    with pytest.raises(config.ConfigError):
+        config.validate({"allow_workspace_target": "maybe"})

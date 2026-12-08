@@ -64,20 +64,24 @@ def resolve_cwd(cwd: str, settings: Settings) -> Path:
     if not any(path == root or path.is_relative_to(root) for root in settings.allowed_roots):
         roots = ", ".join(str(r) for r in settings.allowed_roots)
         raise HubError(f"工作目录 {path} 不在允许的范围内（允许: {roots}）")
-    check_not_protected(path, settings)
     return path
 
 
-def check_not_protected(path: Path, settings: Settings) -> None:
-    """工作目录不能是 Kiro 运行目录本身，也不能和受保护目录（agent-hub 自身、.kiro）重叠。
+def check_not_protected(path: Path, settings: Settings, worker: str = "") -> None:
+    """工作目录不能是受保护目录或在其内部；默认也不能是 Kiro 运行目录本身、不能是受保护目录的上级。
 
-    “上级目录”也不行：worker 在 cwd 内可写，cwd 是 workspace 根目录时就能改 agent-hub。
+    配置页打开“允许把 Kiro 运行目录作为目标项目目录”后，Kiro 任务可以用 Kiro 运行目录（以及受保护目录的上级）
+    作为目标：受保护目录仍写进 Kiro 的权限配置。dsh / WorkBuddy 没有可配置的禁止写入列表，始终不放开。
     """
-    if path == settings.kiro_workspace:
-        raise HubError(f"不能把 Kiro 运行目录 {path} 作为工作目录（其中包含 agent-hub 和 .kiro 配置），请选择具体的项目目录")
+    loose = settings.allow_workspace_target and worker == "kiro"
+    if path == settings.kiro_workspace and not loose:
+        raise HubError(f"不能把 Kiro 运行目录 {path} 作为工作目录（其中包含 agent-hub 和 .kiro 配置），请选择具体的项目目录；"
+                       "如需放开，在配置页打开“允许把 Kiro 运行目录作为目标项目目录”（只对 Kiro 主控任务生效）")
     for p in protected_dirs(settings):
-        if path == p or path.is_relative_to(p) or p.is_relative_to(path):
-            raise HubError(f"工作目录 {path} 包含或位于受保护目录 {p} 内（agent-hub 自身或 Kiro 配置），agent 不能修改它")
+        if path == p or path.is_relative_to(p):
+            raise HubError(f"工作目录 {path} 位于受保护目录 {p} 内，agent 不能修改它（可在配置页“受保护目录”调整）")
+        if p.is_relative_to(path) and not loose:
+            raise HubError(f"工作目录 {path} 包含受保护目录 {p}，worker 在里面可写（可在配置页“受保护目录”调整）")
 
 
 def task_path(task_id: str, settings: Settings) -> Path:
@@ -178,6 +182,7 @@ def delegate(
     if not prompt.strip():
         raise HubError("prompt 不能为空")
     workdir = resolve_cwd(cwd, settings)
+    check_not_protected(workdir, settings, worker)
     timeout = timeout_s or settings.default_timeout_s
     if not 1 <= timeout <= settings.max_timeout_s:
         raise HubError(f"timeout_s 必须在 1 到 {settings.max_timeout_s} 之间")
