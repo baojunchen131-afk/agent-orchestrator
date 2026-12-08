@@ -114,7 +114,7 @@ def run(task_dir: Path) -> int:
         "status": status, "exit_code": exit_code,
         "duration_s": round(time.time() - started, 1), "finished_at": time.time(),
     }
-    if meta.get("worker") in ("workbuddy", "claude"):
+    if meta.get("worker") in ("workbuddy", "claude", "dsh"):
         # 记下 worker 自己的会话 id（列表页显示、以后可用于续接）
         try:
             from agent_hub.workers import parse_output

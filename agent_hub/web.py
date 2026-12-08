@@ -265,6 +265,12 @@ def main() -> None:
     parser.add_argument("--rotate-token", action="store_true", help="重新生成访问 token")
     args = parser.parse_args()
     token = load_or_create_token(rotate=args.rotate_token)
+    try:  # 给旧任务补上会话 id；失败不影响启动
+        filled = hub.backfill_sessions(config.load_settings())
+        if any(filled.values()):
+            print(f"agent-hub web: 已补齐旧任务的会话 id：{filled}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"agent-hub web: 补齐会话 id 失败：{exc}", flush=True)
     print(f"agent-hub web: http://127.0.0.1:{args.port}/#token={token}", flush=True)
     uvicorn.run(create_app(token, args.port), host="127.0.0.1", port=args.port, log_level="warning")
 

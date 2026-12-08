@@ -470,3 +470,17 @@ def test_task_agent_denies_protected_dirs(kiro_settings):
     assert not any(_re.fullmatch(p, f"ls {workdir(kiro_settings)}") for p in cmds)
     asyncio_finish = __import__("asyncio").run(finish(t["task_id"], kiro_settings))
     assert asyncio_finish["status"] == "succeeded"
+
+
+def test_dsh_json_events_parsed():
+    from agent_hub.workers import parse_output, dsh_event_text
+    out = "\n".join([
+        '{"type":"session","sessionId":"session-abc","cwd":"/tmp"}',
+        '{"type":"status","phase":"turn_start","turn":1}',
+        '{"type":"text","text":"你好"}',
+        '{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}',
+        '{"type":"final","sessionId":"session-abc","reason":{"kind":"completed"},"text":"你好"}'])
+    p = parse_output("dsh", out)
+    assert p == {"text": "你好", "extra": {"session_id": "session-abc"}}
+    assert parse_output("dsh", "旧的纯文本输出")["text"] == "旧的纯文本输出"
+    assert dsh_event_text({"type": "text", "text": "x"}) == "x" and dsh_event_text({"type": "final", "text": "x"}) == ""

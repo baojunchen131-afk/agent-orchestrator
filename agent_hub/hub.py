@@ -25,8 +25,8 @@ from pathlib import Path
 
 from . import models, review
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
-from .workers import (SUB_WORKERS, WORKERS, build_command, kiro_continue_prompt, kiro_prompt, kiro_resume_argv,
-                      parse_output, strip_ansi, task_agent_name, write_task_agent)
+from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_prompt,
+                      kiro_resume_argv, parse_output, strip_ansi, task_agent_name, write_task_agent)
 
 TASK_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z]+-[0-9a-f]{6}$")
 MAX_WAIT_S = 50  # 单次 wait 的上限，避免超过 MCP 客户端的调用超时
@@ -325,7 +325,10 @@ def get(task_id: str, settings: Settings, tail_chars: int = 6000) -> dict:
         info["parent_id"] = meta["parent_id"]
     if info["status"] == "running":
         info["elapsed_s"] = round(time.time() - meta["created_at"], 1)
-        info["stdout_tail"] = _tail(task_dir / "stdout.log", 1500)
+        tail = _tail(task_dir / "stdout.log", 6000 if meta["worker"] == "dsh" else 1500)
+        if meta["worker"] == "dsh" and "\"type\"" in tail:
+            tail = "".join(dsh_event_text(e) for e in parse_dsh_lines(tail))[-1500:]
+        info["stdout_tail"] = tail
         return info
     stdout_file = task_dir / "stdout.log"
     stdout = stdout_file.read_text(encoding="utf-8", errors="replace") if stdout_file.exists() else ""
@@ -403,8 +406,20 @@ def read_log(task_id: str, stream: str, offset: int, settings: Settings) -> dict
     esc = data.rfind(b"\x1b")
     if esc != -1 and esc > len(data) - 32 and not re.search(rb"\x1b\[[0-9;?]*[A-Za-z]", data[esc:]):
         data = data[:esc]
+    text = strip_ansi(data.decode("utf-8", errors="replace"))
+    if stream == "stdout" and _read_meta(task_dir)["worker"] == "dsh" and text.lstrip().startswith("{"):
+        # dsh 的 --json 事件流：只处理完整的行，转成可读文本；没读完的半行留到下次
+        last_nl = data.rfind(b"\n")
+        data = data[: last_nl + 1] if last_nl != -1 else b""
+        text = ""
+        for line in data.decode("utf-8", errors="replace").splitlines():
+            try:
+                e = json.loads(line)
+                text += dsh_event_text(e) if isinstance(e, dict) else line + "\n"
+            except json.JSONDecodeError:
+                text += line + "\n"
     return {
-        "data": strip_ansi(data.decode("utf-8", errors="replace")), "offset": offset + len(data),
+        "data": text, "offset": offset + len(data),
         "size": size, "status": _status(task_dir)["status"],
     }
 
@@ -445,7 +460,7 @@ def _summary(task_dir: Path) -> dict | None:
     status = _status(task_dir)
     prompt = meta["prompt"].strip()
     session_id = status.get("kiro_session_id") or meta.get("kiro_session_id") or status.get("session_id")
-    if not session_id and meta["worker"] in ("workbuddy", "claude") and status["status"] != "running":
+    if not session_id and meta["worker"] in ("workbuddy", "claude", "dsh") and status["status"] != "running":
         session_id = _output_session(task_dir, meta["worker"])  # 兼容 runner 记录会话 id 之前的任务
     return {
         "session_id": session_id or "",
@@ -455,6 +470,85 @@ def _summary(task_dir: Path) -> dict | None:
         "source": meta.get("source", "mcp"), "parent_id": meta.get("parent_id"), "model": meta.get("model") or "",
         "review_of": meta.get("review_of"),
     }
+
+
+def parse_dsh_lines(text: str) -> list[dict]:
+    from .workers import _dsh_events
+    return _dsh_events(text)
+
+
+def backfill_sessions(settings: Settings) -> dict:
+    """给已经结束、但没记录会话 id 的旧任务补上（写进 result.json 的 session 字段，不改其他内容）。
+
+    - kiro：调用一次 `kiro-cli chat --list-sessions`，按任务标记匹配；没有标记的按“目标项目目录 + 任务开头文字”
+      匹配，多个候选时取 updatedAt 最接近任务结束时间的。
+    - dsh：会话目录在 ~/.dsh/sessions/<cwd 编码>/session-<id>/，取创建时间落在任务运行区间内、最接近开始时间的。
+    """
+    from datetime import datetime
+    filled = {"kiro": 0, "dsh": 0}
+    pending = []
+    for d in tasks_dir(settings).iterdir():
+        rf = d / "result.json"
+        if not d.is_dir() or not rf.exists():
+            continue
+        try:
+            res = json.loads(rf.read_text(encoding="utf-8"))
+            meta = _read_meta(d)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if meta["worker"] in ("kiro", "dsh") and not (res.get("kiro_session_id") or res.get("session_id")):
+            pending.append((d, meta, res))
+    if not pending:
+        return filled
+    kiro_sessions = []
+    if any(m["worker"] == "kiro" for _, m, _ in pending):
+        try:
+            out = subprocess.run([*settings.kiro_cmd, "chat", "--list-sessions", "-f", "json"],
+                                 cwd=str(settings.kiro_workspace), capture_output=True, text=True, timeout=60,
+                                 stdin=subprocess.DEVNULL).stdout
+            kiro_sessions = [s for g in json.loads(out[out.find("["):]) for s in g.get("sessions") or []]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            kiro_sessions = []
+
+    def ts(s):
+        try:
+            return datetime.fromisoformat(s["updatedAt"].replace("Z", "+00:00")).timestamp()
+        except (KeyError, ValueError):
+            return 0.0
+
+    used = set()
+    for d, meta, res in sorted(pending, key=lambda x: x[0].name):
+        sid = ""
+        start, end = meta["created_at"], res.get("finished_at") or meta["created_at"] + res.get("duration_s", 0)
+        if meta["worker"] == "kiro":
+            tag = f"agent-hub 任务 {meta.get('agent_root') or d.name}"
+            head = " ".join(meta["prompt"].split())[:15]
+            cands = [s for s in kiro_sessions if tag in (s.get("title") or "")] or [
+                s for s in kiro_sessions
+                if (s.get("title") or "").startswith(f"目标项目目录：{meta['cwd']} ") and head in (s.get("title") or "")
+                and ts(s) >= start - 60]
+            cands = [s for s in cands if s["sessionId"] not in used] or cands
+            if cands:
+                sid = min(cands, key=lambda s: abs(ts(s) - end))["sessionId"]
+                res["kiro_session_id"] = sid
+        else:
+            folder = Path.home() / ".dsh/sessions" / ("-" + meta["cwd"].replace("/", "-") + "--")
+            best = None
+            for sd in folder.glob("session-*") if folder.is_dir() else []:
+                born = sd.stat().st_birthtime if hasattr(sd.stat(), "st_birthtime") else sd.stat().st_ctime
+                if start - 5 <= born <= end + 5 and sd.name not in used:
+                    if best is None or born - start < best[0]:
+                        best = (born - start, sd.name)
+            if best:
+                sid = best[1]
+                res["session_id"] = sid
+        if sid:
+            used.add(sid)
+            filled[meta["worker"]] += 1
+            tmp = d / "result.json.tmp"
+            tmp.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(d / "result.json")
+    return filled
 
 
 def _output_session(task_dir: Path, worker: str) -> str:

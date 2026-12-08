@@ -155,7 +155,8 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
         # dsh headless：执行一个任务，最终回答打印到 stdout 后退出；退出码 0 表示成功。
         # dsh_model 不为空时，用 --patch 叠加一层只改默认模型的配置，不动用户的 cordis.patch.yml
         patch = [] if not settings.dsh_model else ["--patch", str(dsh_model_patch(settings))]
-        return [*settings.dsh_cmd, "--profile", "headless", *patch, full_prompt], None
+        # --json：输出逐行事件（session / text / status / final），能拿到会话 id，最终回答在 final 事件里
+        return [*settings.dsh_cmd, "--profile", "headless", "--json", *patch, full_prompt], None
     if worker == "workbuddy":
         # codebuddy -p：非交互模式，prompt 走 stdin，避免超长参数；json 输出便于解析。
         argv = [
@@ -204,8 +205,54 @@ def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text).replace("\r", "")
 
 
+def _dsh_events(stdout: str) -> list[dict]:
+    events = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(e, dict) and "type" in e:
+                events.append(e)
+    return events
+
+
+def dsh_event_text(e: dict) -> str:
+    """把一条 dsh 事件转成给人看的一行（实时日志用）；不需要显示的返回空串。"""
+    t = e.get("type")
+    if t == "session":
+        return f"[会话 {e.get('sessionId', '')}]\n"
+    if t == "text":
+        return str(e.get("text", ""))
+    if t == "final":
+        return ""  # 和前面的 text 事件重复
+    if t == "thinking":
+        return f"\n[思考] {str(e.get('text', '')).strip()}\n"
+    if t == "status":
+        phase = e.get("phase", "")
+        if phase == "turn_end":
+            return f"\n[第 {e.get('turn')} 轮结束：{(e.get('reason') or {}).get('kind', '')}]\n"
+        return ""
+    body = json.dumps({k: v for k, v in e.items() if k != "type"}, ensure_ascii=False)
+    return f"\n[{t}] {body[:300]}\n"
+
+
 def parse_output(worker: str, stdout: str) -> dict:
     """把 worker 的原始输出整理成 {text, extra}。解析失败时原样返回文本。"""
+    if worker == "dsh":
+        events = _dsh_events(stdout)
+        if not events:
+            return {"text": stdout, "extra": {}}  # 旧任务是纯文本输出
+        sid = next((e.get("sessionId") for e in events if e.get("sessionId")), "")
+        final = next((e for e in reversed(events) if e.get("type") == "final"), None)
+        text = str(final.get("text", "")) if final else "".join(
+            str(e.get("text", "")) for e in events if e.get("type") == "text")
+        extra = {"session_id": sid} if sid else {}
+        if final and (final.get("reason") or {}).get("kind") not in (None, "completed"):
+            extra["finish_reason"] = final["reason"]["kind"]
+        return {"text": text, "extra": extra}
     if worker == "kiro":
         text = strip_ansi(stdout)
         # Kiro 的输出里先是工具调用过程，最终汇报以 “## 结论” 开头（orchestrator agent 规定的格式）
