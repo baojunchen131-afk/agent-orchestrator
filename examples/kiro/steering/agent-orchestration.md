@@ -27,7 +27,7 @@ worker 看不到这里的对话，prompt 必须自包含，包含以下几项：
 
 1. 目标：要做成什么样。
 2. 相关文件：绝对路径，以及需要先读哪些文件。
-3. 约束：不能改哪些文件或接口、代码风格、不要做额外重构。
+3. 约束：不能改哪些文件或接口、代码风格、不要做额外重构。写明“不要 git commit，改完留在工作区，由主控验收后提交”。
 4. 验收标准：具体的命令（例如 `pytest -q tests/test_x.py`）和期望结果。
 
 `cwd` 传任务所在项目的绝对路径。
@@ -47,12 +47,13 @@ worker 看不到这里的对话，prompt 必须自包含，包含以下几项：
 ## 并行与隔离
 
 - 两个任务会改同一个仓库时，先为每个任务建 git worktree（`git worktree add ../<repo>-<task> -b agent/<task>`），把 worktree 路径作为各自的 `cwd`，结束后由你合并。
+- 提交由你负责，worker 不提交：worker 改完把改动留在工作区；你验收通过后再 `git add` / `git commit`（中文 commit message）。验收不通过就不提交，把问题写进重新派发的 prompt。不要 `git push`。
 - 同时运行的 dsh / workbuddy 任务不超过 4 个（Kiro 主控任务单独计数）。
 
 ## 等待和验收
 
 - `delegate_task` 立即返回 `task_id`。之后循环调用 `wait_task`，直到 status 不是 `running`。
-- worker 报告"完成"不算完成。你必须亲自检查：查看 diff、运行验收命令。验收通过才告诉用户完成。
+- worker 报告"完成"不算完成。你必须亲自检查：查看 diff（`git -C <cwd> diff`，新文件看 `git status`）、运行验收命令。验收通过后由你提交，再告诉用户完成。
 - 验收失败时，把失败信息和要修正的点写进新的 prompt 重新派发（可以按“选择模型”一节换模型），同一子任务最多重试 2 次，仍失败就停下来向用户报告。
 - status 为 `failed` / `timeout` / `lost` 时，先看 `stderr_tail`。如果是凭据或登录问题（如 `MISSING_CREDENTIAL`、`Authentication required`），不要重试，直接告诉用户需要做什么。
 

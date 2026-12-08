@@ -484,3 +484,22 @@ def test_dsh_json_events_parsed():
     assert p == {"text": "你好", "extra": {"session_id": "session-abc"}}
     assert parse_output("dsh", "旧的纯文本输出")["text"] == "旧的纯文本输出"
     assert dsh_event_text({"type": "text", "text": "x"}) == "x" and dsh_event_text({"type": "final", "text": "x"}) == ""
+
+
+def test_worktree_git_dir_added_for_workers(settings, tmp_path):
+    import subprocess as sp
+    from dataclasses import replace
+    from agent_hub.workers import build_command
+    main, wt = tmp_path / "work" / "repo", tmp_path / "work" / "repo-wt"
+    main.mkdir(parents=True)
+    _git_repo(main)
+    sp.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt), "-b", "agent/x"], check=True)
+    s = replace(settings, wb_cmd=["codebuddy"], claude_cmd=["claude"])
+    common = str((main / ".git").resolve())
+    for worker in ("dsh", "workbuddy", "claude"):
+        argv, _ = build_command(worker, "x", s, cwd=wt)
+        assert argv[argv.index("--add-dir") + 1] == common, (worker, argv)
+    argv, _ = build_command("dsh", "x", s, cwd=main)  # 普通仓库根目录：.git 在 cwd 内，不需要
+    assert "--add-dir" not in argv
+    argv, _ = build_command("dsh", "x", s, cwd=tmp_path)  # 不是 git 仓库
+    assert "--add-dir" not in argv

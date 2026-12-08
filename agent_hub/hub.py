@@ -201,7 +201,7 @@ def delegate(
         settings, used_model = resolve_model(worker, model, settings)
         if worker == "claude":
             timeout = min(timeout_s or settings.review_timeout_s, settings.max_timeout_s)
-        argv, stdin_text = build_command(worker, prompt, settings)
+        argv, stdin_text = build_command(worker, prompt, settings, cwd=workdir)
     parent_id = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
     if parent_id and not TASK_ID_RE.match(parent_id):
         parent_id = ""

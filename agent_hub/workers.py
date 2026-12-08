@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from pathlib import Path
 from typing import Literal
 
@@ -135,7 +136,41 @@ def dsh_model_patch(settings: Settings) -> Path:
     return path
 
 
-def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str | None = None) -> tuple[list[str], str | None]:
+def git_dirs_outside(cwd: Path | None) -> list[str]:
+    """cwd 所在 git 仓库的元数据目录里，不在 cwd 之内的那些（物理绝对路径）。
+
+    git worktree 的元数据在主仓库的 .git/worktrees/<名> 和 .git 下；cwd 是仓库子目录时 .git 也在 cwd 外。
+    worker 的沙箱只放行 cwd，不加这些目录就没法 git add / commit（写 index、objects、refs 被拒绝）。
+    """
+    if cwd is None:
+        return []
+    try:
+        out = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+                             capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0:
+        return []
+    base = Path(cwd).resolve()
+    dirs = []
+    for line in out.stdout.splitlines():
+        p = Path(line.strip()).resolve()
+        if line.strip() and not (p == base or p.is_relative_to(base)) and str(p) not in dirs:
+            dirs.append(str(p))
+    # git-dir（worktrees/<名>）在 common-dir 之内时只需要 common-dir
+    return [d for d in dirs if not any(d != o and Path(d).is_relative_to(o) for o in dirs)]
+
+
+def _git_add_dirs(cwd: Path | None, settings: Settings) -> list[str]:
+    """同 git_dirs_outside，但去掉受保护目录（agent-hub 自身、.kiro）里的 .git，避免借 worktree 绕过保护。"""
+    from .config import protected_dirs
+    prot = protected_dirs(settings)
+    return [d for d in git_dirs_outside(cwd)
+            if not any(Path(d) == p or Path(d).is_relative_to(p) for p in prot)]
+
+
+def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str | None = None,
+                  cwd: Path | None = None) -> tuple[list[str], str | None]:
     """返回 (argv, stdin 文本)。全部用 argv 列表执行，不经过 shell。"""
     if worker == "kiro":
         # 汇报格式写在 orchestrator agent 的 prompt 里，这里不再追加 REPORT_FOOTER。
@@ -147,7 +182,9 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
         return [*argv, prompt], None
     if worker == "claude":
         # dontAsk：没有预先放行的工具调用直接拒绝；prompt 走 stdin
-        argv = [*settings.claude_cmd, "-p", "--output-format", "json", "--tools", REVIEW_TOOLS,
+        extra = _git_add_dirs(cwd, settings)  # 审查员要读 worktree 的 git 元数据才能 git diff / log
+        argv = [*settings.claude_cmd, "-p", "--output-format", "json", *(["--add-dir", *extra] if extra else []),
+                "--tools", REVIEW_TOOLS,
                 "--permission-mode", "dontAsk", "--allowedTools", *REVIEW_ALLOWED]
         return argv, prompt
     full_prompt = prompt.rstrip() + REPORT_FOOTER
@@ -156,7 +193,8 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
         # dsh_model 不为空时，用 --patch 叠加一层只改默认模型的配置，不动用户的 cordis.patch.yml
         patch = [] if not settings.dsh_model else ["--patch", str(dsh_model_patch(settings))]
         # --json：输出逐行事件（session / text / status / final），能拿到会话 id，最终回答在 final 事件里
-        return [*settings.dsh_cmd, "--profile", "headless", "--json", *patch, full_prompt], None
+        add_dirs = [a for d in _git_add_dirs(cwd, settings) for a in ("--add-dir", d)]
+        return [*settings.dsh_cmd, "--profile", "headless", "--json", *patch, *add_dirs, full_prompt], None
     if worker == "workbuddy":
         # codebuddy -p：非交互模式，prompt 走 stdin，避免超长参数；json 输出便于解析。
         argv = [
@@ -169,6 +207,9 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
         ]
         if settings.wb_model:
             argv += ["--model", settings.wb_model]
+        extra = _git_add_dirs(cwd, settings)
+        if extra:
+            argv += ["--add-dir", *extra]
         return argv, full_prompt
     raise ValueError(f"未知 worker: {worker}，可选值: {', '.join(WORKERS)}")
 
