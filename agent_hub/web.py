@@ -141,6 +141,14 @@ async def task_continue(request, settings):
 
 
 @handler
+async def workdirs_get(request, settings):
+    worker = request.query_params.get("worker") or "kiro"
+    if worker not in WORKERS:
+        raise hub.HubError("worker 参数不合法")
+    return {"dirs": hub.list_workdirs(settings, worker)}
+
+
+@handler
 async def task_detail(request, settings):
     return hub.detail(request.path_params["task_id"], settings)
 
@@ -250,6 +258,7 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/config", config_get, methods=["GET"]),
         Route("/api/config", config_put, methods=["PUT"]),
         Route("/api/models", models_get),
+        Route("/api/workdirs", workdirs_get),
         Route("/api/secrets/{key}", secret_put, methods=["PUT"]),
         Route("/api/secrets/{key}", secret_delete, methods=["DELETE"]),
         Route("/api/steering", steering_get, methods=["GET"]),

@@ -407,7 +407,37 @@ async function viewNew() {
     h("option", { value: "dsh" }, "dsh — 直接派给 worker：编码、测试、批量任务"),
     h("option", { value: "workbuddy" }, "workbuddy — 直接派给 worker：文档、报告、数据整理"));
   worker.value = draft.worker || "kiro";
-  const cwd = h("input", { class: "full mono", list: "roots", value: draft.cwd || roots[0] || "", placeholder: "/Users/..." });
+  // 目标目录：下拉选择（来自“允许的工作目录”下一层的项目），最后一项“自定义路径”可以手填
+  const cwd = h("input", { class: "full mono", value: draft.cwd || "", placeholder: "/Users/...", hidden: true });
+  const cwdSel = h("select", { class: "mono" });
+  const cwdInfo = h("div", { class: "hint" });
+  const CUSTOM = "__custom__";
+  let dirs = [];
+  const syncCwd = () => {
+    const custom = cwdSel.value === CUSTOM;
+    cwd.hidden = !custom;
+    if (!custom) cwd.value = cwdSel.value;
+    const d = dirs.find((x) => x.path === cwdSel.value);
+    cwdInfo.textContent = custom ? `必须在允许的工作目录内：${roots.join("、")}`
+      : d ? [d.git ? (d.worktree ? `git worktree · 分支 ${d.branch}` : `git 仓库 · 分支 ${d.branch || "?"}`) : "不是 git 仓库（不会做独立审查）",
+             d.last_used ? `上次使用 ${fmtTime(d.last_used)}` : ""].filter(Boolean).join(" · ") : "";
+  };
+  const loadDirs = async () => {
+    try { dirs = (await api(`/api/workdirs?worker=${encodeURIComponent(worker.value)}`)).dirs; } catch (e) { toast(e.message, true); dirs = []; }
+    const want = cwd.value || draft.cwd || "";
+    const usable = dirs.filter((d) => d.usable), blocked = dirs.filter((d) => !d.usable);
+    const opt = (d) => h("option", { value: d.path, disabled: !d.usable },
+      `${d.name}${d.branch ? `  [${d.branch}]` : ""}${d.usable ? "" : `  — ${d.reason}`}`);
+    cwdSel.replaceChildren(
+      h("optgroup", { label: "可用的项目" }, usable.map(opt)),
+      blocked.length ? h("optgroup", { label: "不可用" }, blocked.map(opt)) : null,
+      h("option", { value: CUSTOM }, "自定义路径…"));
+    if (want && usable.some((d) => d.path === want)) cwdSel.value = want;
+    else if (want && !dirs.some((d) => d.path === want)) { cwdSel.value = CUSTOM; cwd.value = want; }
+    else cwdSel.value = usable[0]?.path || CUSTOM;
+    syncCwd();
+  };
+  cwdSel.addEventListener("change", () => { if (cwdSel.value === CUSTOM) { cwd.value = ""; } syncCwd(); if (cwdSel.value === CUSTOM) cwd.focus(); });
   const timeout = h("input", { type: "number", min: 1, max: maxTimeout, value: draft.timeout_s || defTimeout });
   const PH = {
     kiro: "描述你要做成什么，Kiro 会自己读项目、拆解、派发和验收。例如：\n给 agent-orchestrator 的任务列表页加一个按工作目录筛选的下拉框，并补测试。\n\n不清楚或需要你决定的地方，Kiro 会停下来写在汇报里，不会自己猜。",
@@ -453,14 +483,17 @@ async function viewNew() {
     h("div", { class: "card form" },
       h("datalist", { id: "roots" }, roots.map((r) => h("option", { value: r }))),
       h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "交给谁")), seg),
-      h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, cwdLabel)), cwd,
-        h("div", { class: "hint" }, `必须在允许的工作目录内：${roots.join("、")}`)),
+      h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, cwdLabel),
+          h("button", { class: "link", type: "button", onclick: (ev) => { ev.preventDefault(); loadDirs(); } }, "刷新")),
+        cwdSel, cwd, cwdInfo),
       h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "任务内容")), prompt, h("div", { class: "hint" }, promptHint)),
       h("details", { class: "adv" }, h("summary", {}, "更多选项"),
         h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "超时（秒）")), timeout, h("div", { class: "hint" }, `上限 ${maxTimeout}`))),
       h("div", { class: "form-foot" }, scopeNote, h("span", { class: "spacer" }), submit)));
   sync();
   syncSeg();
+  worker.addEventListener("change", loadDirs);  // 不同 worker 能用的目录不同（Kiro 可能允许运行目录）
+  loadDirs();
 }
 
 // ---------- 配置 ----------

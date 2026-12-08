@@ -84,6 +84,57 @@ def check_not_protected(path: Path, settings: Settings, worker: str = "") -> Non
             raise HubError(f"工作目录 {path} 包含受保护目录 {p}，worker 在里面可写（可在配置页“受保护目录”调整）")
 
 
+def list_workdirs(settings: Settings, worker: str = "kiro") -> list[dict]:
+    """派发页下拉框的候选目录：每个“允许的工作目录”本身和它下面一层的子目录，标出能不能用、原因、git 信息。
+
+    按最近使用排在前面（看任务记录里的 cwd），其余按名称排序。隐藏目录（. 开头）不列出。
+    """
+    recent: dict[str, float] = {}
+    for d in tasks_dir(settings).iterdir():
+        m = _safe_meta(d) if d.is_dir() else {}
+        if m.get("cwd") and m.get("source") != "review":
+            recent[m["cwd"]] = max(recent.get(m["cwd"], 0), m.get("created_at", 0))
+    seen, items = set(), []
+    for root in settings.allowed_roots:
+        cands = [root]
+        try:
+            cands += sorted((p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")), key=lambda p: p.name.lower())
+        except OSError:
+            pass
+        for p in cands:
+            p = p.resolve()
+            if str(p) in seen:
+                continue
+            seen.add(str(p))
+            reason = ""
+            try:
+                check_not_protected(p, settings, worker)
+            except HubError as exc:
+                msg = str(exc)
+                reason = ("Kiro 运行目录（可在配置页放开）" if "Kiro 运行目录" in msg
+                          else "受保护目录" if "位于受保护目录" in msg
+                          else "包含受保护目录" if "包含受保护目录" in msg else msg[:30])
+            if any(p == ro or p.is_relative_to(ro) for ro in settings.read_only_roots):
+                reason = "在只读参考目录内"
+            git = (p / ".git").exists()
+            branch = ""
+            if git:
+                head = p / ".git" / "HEAD" if (p / ".git").is_dir() else None
+                try:
+                    if head is None:  # worktree：.git 是文件，指向主仓库里的 gitdir
+                        gitdir = (p / ".git").read_text().split("gitdir:", 1)[1].strip()
+                        head = (p / gitdir if not gitdir.startswith("/") else Path(gitdir)) / "HEAD"
+                    ref = head.read_text().strip()
+                    branch = ref.removeprefix("ref: refs/heads/") if ref.startswith("ref:") else ref[:8]
+                except (OSError, IndexError):
+                    pass
+            items.append({"path": str(p), "name": p.name if p != root else f"{p.name}（根目录）",
+                          "usable": not reason, "reason": reason, "git": git, "branch": branch,
+                          "worktree": git and (p / ".git").is_file(), "last_used": recent.get(str(p))})
+    items.sort(key=lambda x: (not x["usable"], -(x["last_used"] or 0), x["path"].lower()))
+    return items
+
+
 def task_path(task_id: str, settings: Settings) -> Path:
     if not TASK_ID_RE.match(task_id):
         raise HubError(f"非法的 task_id: {task_id}")

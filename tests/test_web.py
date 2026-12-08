@@ -143,3 +143,12 @@ def test_invalid_task_id_and_params(client):
     assert client.get("/api/tasks/..%2F..%2Fetc").status_code in (400, 404)
     assert client.get("/api/tasks", params={"status": "bogus"}).status_code == 400
     assert client.post("/api/tasks", content="x", headers={"Content-Type": "text/plain"}).status_code == 400
+
+
+def test_workdirs_dropdown(client, env):
+    (env / "proj-a").mkdir()
+    (env / ".hidden").mkdir()
+    d = {x["name"]: x for x in client.get("/api/workdirs").json()["dirs"]}
+    assert "proj-a" in d and d["proj-a"]["usable"] and not d["proj-a"]["git"]
+    assert ".hidden" not in d
+    assert client.get("/api/workdirs", params={"worker": "nope"}).status_code == 400
