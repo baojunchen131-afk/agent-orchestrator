@@ -539,3 +539,12 @@ def test_bool_and_protected_validation():
     assert config.validate({"protected_roots": []}) == {"protected_roots": []}
     with pytest.raises(config.ConfigError):
         config.validate({"allow_workspace_target": "maybe"})
+
+
+def test_review_model_passed(settings):
+    from dataclasses import replace
+    from agent_hub.workers import build_command
+    argv, _ = build_command("claude", "x", replace(settings, claude_cmd=["claude"], review_model="qwen4-max"))
+    assert argv[argv.index("--model") + 1] == "qwen4-max"
+    argv, _ = build_command("claude", "x", replace(settings, claude_cmd=["claude"], review_model=""))
+    assert "--model" not in argv

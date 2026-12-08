@@ -184,6 +184,7 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
         # dontAsk：没有预先放行的工具调用直接拒绝；prompt 走 stdin
         extra = _git_add_dirs(cwd, settings)  # 审查员要读 worktree 的 git 元数据才能 git diff / log
         argv = [*settings.claude_cmd, "-p", "--output-format", "json", *(["--add-dir", *extra] if extra else []),
+                *(["--model", settings.review_model] if settings.review_model else []),
                 "--tools", REVIEW_TOOLS,
                 "--permission-mode", "dontAsk", "--allowedTools", *REVIEW_ALLOWED]
         return argv, prompt

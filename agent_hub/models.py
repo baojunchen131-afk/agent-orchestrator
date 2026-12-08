@@ -100,4 +100,6 @@ def available_models(settings: Settings, refresh: bool = False) -> dict:
     kiro = _cached(("kiro", settings.kiro_proxy, *settings.kiro_cmd),
                    lambda: parse_kiro_models(_run([*settings.kiro_cmd, "chat", "--list-models", "-f", "json"], kiro_env(settings))),
                    refresh)
-    return {"kiro": kiro, "dsh": dsh, "workbuddy": wb}
+    # 审查员（claude-bailian）走百炼的 Anthropic 兼容接口，没有列模型的命令；列出实测可用的
+    review = {"default": "", "choices": ["qwen4-max", "qwen3.7-plus", "qwen3.8-flash"], "error": None}
+    return {"kiro": kiro, "dsh": dsh, "workbuddy": wb, "claude": review}

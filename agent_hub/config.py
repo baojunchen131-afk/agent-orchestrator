@@ -50,6 +50,7 @@ EDITABLE = {
     "wb_cmd": ("cmd", "WorkBuddy（codebuddy）命令"),
     "review_mode": ("choice", "独立审查"),
     "claude_cmd": ("cmd", "审查员命令（Claude Code）"),
+    "review_model": ("model", "审查员模型（留空用命令自带的默认模型）"),
     "review_timeout_s": ("int", "审查超时（秒）"),
     "wb_permission_mode": ("choice", "WorkBuddy 权限模式"),
     "wb_model": ("model", "WorkBuddy 模型（留空用账号默认）"),
@@ -87,6 +88,7 @@ class Settings:
     wb_model: str = ""
     review_mode: str = "changed"
     claude_cmd: list[str] = field(default_factory=list)
+    review_model: str = "qwen4-max"
     review_timeout_s: int = 900
     default_timeout_s: int = 1800
     max_timeout_s: int = 7200
@@ -212,6 +214,8 @@ def _env_layer() -> dict:
         layer["dsh_cmd"] = env["AGENT_HUB_DSH_CMD"]
     if env.get("AGENT_HUB_CLAUDE_CMD"):
         layer["claude_cmd"] = env["AGENT_HUB_CLAUDE_CMD"]
+    if "AGENT_HUB_REVIEW_MODEL" in env:
+        layer["review_model"] = env["AGENT_HUB_REVIEW_MODEL"]
     if env.get("AGENT_HUB_REVIEW_MODE"):
         layer["review_mode"] = env["AGENT_HUB_REVIEW_MODE"]
     if env.get("AGENT_HUB_WB_CMD"):
@@ -249,6 +253,7 @@ def _defaults() -> dict:
         "wb_model": "",
         "review_mode": "changed",
         "claude_cmd": shlex.join(_default_claude()),
+        "review_model": "qwen4-max",
         "review_timeout_s": 900,
         "default_timeout_s": 1800,
         "max_timeout_s": 7200,
@@ -460,6 +465,7 @@ def load_settings() -> Settings:
         wb_model=str(values["wb_model"] or "").strip(),
         review_mode=str(values["review_mode"]),
         claude_cmd=shlex.split(values["claude_cmd"]),
+        review_model=str(values["review_model"] or "").strip(),
         review_timeout_s=int(values["review_timeout_s"]),
         default_timeout_s=int(values["default_timeout_s"]),
         max_timeout_s=int(values["max_timeout_s"]),

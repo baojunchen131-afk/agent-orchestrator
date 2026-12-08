@@ -506,7 +506,7 @@ async function viewConfig() {
     try {
       const [cfg, models] = await Promise.all([
         api("/api/config"),
-        api("/api/models").catch((e) => ({ kiro: { choices: [], error: e.message }, dsh: { choices: [], error: e.message }, workbuddy: { choices: [], error: e.message } })),
+        api("/api/models").catch((e) => ({ claude: { choices: [] }, kiro: { choices: [], error: e.message }, dsh: { choices: [], error: e.message }, workbuddy: { choices: [], error: e.message } })),
       ]);
       renderConfig(box, cfg, load, models);
     } catch (e) { box.replaceChildren(h("div", { class: "card bad" }, e.message)); }
@@ -565,7 +565,7 @@ function renderConfig(box, cfg, reload, models) {
       kiro_cmd: inputs.kiro_cmd.value, kiro_model: inputs.kiro_model.value, kiro_proxy: inputs.kiro_proxy.value.trim(),
       dsh_cmd: inputs.dsh_cmd.value, dsh_model: inputs.dsh_model.value,
       wb_cmd: inputs.wb_cmd.value, wb_model: inputs.wb_model.value, wb_permission_mode: inputs.wb_permission_mode.value,
-      review_mode: inputs.review_mode.value, claude_cmd: inputs.claude_cmd.value, review_timeout_s: Number(inputs.review_timeout_s.value),
+      review_mode: inputs.review_mode.value, claude_cmd: inputs.claude_cmd.value, review_model: inputs.review_model.value, review_timeout_s: Number(inputs.review_timeout_s.value),
       default_timeout_s: Number(inputs.default_timeout_s.value), max_timeout_s: Number(inputs.max_timeout_s.value),
       max_running: Number(inputs.max_running.value), max_kiro_running: Number(inputs.max_kiro_running.value),
     };
@@ -641,6 +641,8 @@ function renderConfig(box, cfg, reload, models) {
     h("div", { class: "cols" },
       field("review_mode", select("review_mode", REVIEW_CN)),
       field("review_timeout_s", h("input", { type: "number", min: 60, max: 7200, value: f.review_timeout_s.value }))),
+    field("review_model", modelSelect(f.review_model.value, models.claude || { choices: [] }, "默认（审查员命令配置的模型）"),
+      "建议和 Kiro 用不同家族的模型（Kiro 用 Claude / GPT 时，审查员用千问）"),
     field("claude_cmd", h("input", { class: "mono", value: f.claude_cmd.value }),
       "默认 claude-bailian（Claude Code 工具 + 百炼上的模型）。建议和 Kiro 用不同家族的模型，否则审查员偏向同家族的输出"));
 
