@@ -255,7 +255,9 @@ function viewTask(taskId) {
         } }, "取消任务") : null;
     const contBtn = t.can_continue
       ? h("button", { class: t.resumable ? "primary" : "", onclick: () => { contBox.hidden = !contBox.hidden; if (!contBox.hidden) contText.focus(); } }, "继续这个任务") : null;
-    const rerunBtn = t.status !== "running"
+    const rerunBtn = t.worker === "claude"
+      ? (t.review_of ? h("a", { class: "btn", href: `#/tasks/${encodeURIComponent(t.review_of)}` }, "打开被审查的 Kiro 任务") : null)
+      : t.status !== "running"
       ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: t.worker, prompt: t.prompt, cwd: t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
     head.replaceChildren(
       h("div", { class: "page-head" },
@@ -424,13 +426,14 @@ async function viewNew() {
   const cwdSel = h("select", { class: "mono" });
   const cwdInfo = h("div", { class: "hint" });
   const CUSTOM = "__custom__";
-  let dirs = [];
+  let dirs = [], cwdMissing = false;
   const syncCwd = () => {
     const custom = cwdSel.value === CUSTOM;
     cwd.hidden = !custom;
     if (!custom) cwd.value = cwdSel.value;
     const d = dirs.find((x) => x.path === cwdSel.value);
-    cwdInfo.textContent = custom ? `必须在允许的工作目录内：${roots.join("、")}`
+    cwdInfo.classList.toggle("warn", custom && cwdMissing);
+    cwdInfo.textContent = custom ? (cwdMissing ? `目录 ${cwd.value} 不存在（可能已被删除），请重新选择` : `必须在允许的工作目录内：${roots.join("、")}`)
       : d ? [d.git ? (d.worktree ? `git worktree · 分支 ${d.branch}` : `git 仓库 · 分支 ${d.branch || "?"}`) : "不是 git 仓库（不会做独立审查）",
              d.last_used ? `上次使用 ${fmtTime(d.last_used)}` : ""].filter(Boolean).join(" · ") : "";
   };
@@ -445,11 +448,16 @@ async function viewNew() {
       blocked.length ? h("optgroup", { label: "不可用" }, blocked.map(opt)) : null,
       h("option", { value: CUSTOM }, "自定义路径…"));
     if (want && usable.some((d) => d.path === want)) cwdSel.value = want;
-    else if (want && !dirs.some((d) => d.path === want)) { cwdSel.value = CUSTOM; cwd.value = want; }
+    else if (want && !dirs.some((d) => d.path === want)) {
+      cwdSel.value = CUSTOM; cwd.value = want;
+      // 不在列表里：可能是子目录，也可能已经不存在；问一下后端
+      try { cwdMissing = !(await api(`/api/workdirs/check?path=${encodeURIComponent(want)}`)).exists; } catch (_) { cwdMissing = false; }
+    }
     else cwdSel.value = usable[0]?.path || CUSTOM;
     syncCwd();
   };
-  cwdSel.addEventListener("change", () => { if (cwdSel.value === CUSTOM) { cwd.value = ""; } syncCwd(); if (cwdSel.value === CUSTOM) cwd.focus(); });
+  cwd.addEventListener("input", () => { cwdMissing = false; syncCwd(); });
+  cwdSel.addEventListener("change", () => { cwdMissing = false; if (cwdSel.value === CUSTOM) { cwd.value = ""; } syncCwd(); if (cwdSel.value === CUSTOM) cwd.focus(); });
   const timeout = h("input", { type: "number", min: 1, max: maxTimeout, value: draft.timeout_s || defTimeout });
   const PH = {
     kiro: "描述你要做成什么，Kiro 会自己读项目、拆解、派发和验收。例如：\n给 agent-orchestrator 的任务列表页加一个按工作目录筛选的下拉框，并补测试。\n\n不清楚或需要你决定的地方，Kiro 会停下来写在汇报里，不会自己猜。",
