@@ -26,7 +26,11 @@ if resume is None:
     print(f"agent={agent}")
 else:
     print(f"resumed {resume} agent={sys.argv[sys.argv.index('--agent') + 1]}")
-    print("## 结论\n完成\n## 子任务\n续跑：" + prompt.splitlines()[0])
+    if "独立审查" in prompt:  # 自动修复：把 BUGGY 改掉（HUMANQ 不动，那是要用户定的）
+        target = Path(os.environ["FAKE_HUB_WORK"], "new_file.py")
+        if target.exists():
+            target.write_text(target.read_text().replace("BUGGY", "fixed"))
+    print("## 结论\n完成\n## 子任务\n续跑：" + prompt.splitlines()[0] + "\n## 需要用户决定的事项\n无")
     sys.exit(0)
 if "FLAKY" in prompt or "NETFAIL" in prompt:
     print("Kiro is having trouble responding right now: dispatch failure", file=sys.stderr)
@@ -43,7 +47,9 @@ if "SPAWN" in prompt:
     time.sleep(60)
 if "WRITE" in prompt:
     target = prompt.split("目标项目目录：", 1)[1].split("\n", 1)[0].strip()
-    Path(target, "new_file.py").write_text("x = 1  # " + ("BUGGY" if "BUGGY" in prompt else "ok") + "\n")
+    tags = " ".join(t for t in ("BUGGY", "HUMANQ") if t in prompt) or "ok"
+    Path(target, "new_file.py").write_text("x = 1  # " + tags + "\n")
 print("\x1b[32m> 正在处理\x1b[0m")
 print(f"cwd={os.getcwd()}")
-print("## 结论\n完成\n## 子任务\n自己：" + prompt.splitlines()[0])
+human = "\n- 默认端口用 80 还是 8080 需要你定" if "ASKHUMAN" in prompt else "\n无"
+print("## 结论\n完成\n## 子任务\n自己：" + prompt.splitlines()[0] + "\n## 需要用户决定的事项" + human)

@@ -114,6 +114,19 @@ def run(task_dir: Path) -> int:
         "status": status, "exit_code": exit_code,
         "duration_s": round(time.time() - started, 1), "finished_at": time.time(),
     }
+    if meta.get("worker") == "claude" and meta.get("review_of") and result["status"] == "succeeded":
+        # 审查不通过时自动交回 Kiro 修复；需要人决定的问题只记录
+        try:
+            from agent_hub import hub
+            from agent_hub.config import load_settings
+            from agent_hub.workers import parse_output
+            v = parse_output("claude", (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"))["extra"].get("verdict")
+            if v and any(i.get("needs_human") for i in v["issues"]):
+                result["needs_human"] = True
+            write_json(task_dir / "result.json", result)  # 先写结果：after_review 要读本任务的结论
+            result.update(hub.after_review(task_dir.name, load_settings()))
+        except Exception as exc:  # noqa: BLE001
+            result["autofix_skipped"] = f"启动自动修复出错: {exc}"
     if meta.get("worker") in ("workbuddy", "claude", "dsh"):
         # 记下 worker 自己的会话 id（列表页显示、以后可用于续接）
         try:
@@ -149,6 +162,15 @@ def run(task_dir: Path) -> int:
         try:
             (task_dir / "agent.json").write_bytes(agent.read_bytes())
             agent.unlink()
+        except OSError:
+            pass
+    if meta.get("worker") == "kiro" and status == "succeeded":
+        try:
+            from agent_hub.hub import report_human_items
+            from agent_hub.workers import parse_output
+            report = parse_output("kiro", (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"))["text"]
+            if report_human_items(report):
+                result["needs_human"] = True
         except OSError:
             pass
     if meta.get("worker") == "kiro" and status == "succeeded":

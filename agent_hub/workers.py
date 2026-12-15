@@ -108,6 +108,19 @@ def kiro_prompt(task: str, project_dir: str, task_id: str = "") -> str:
     )
 
 
+def kiro_fix_prompt(issues: list[dict], human: list[dict], round_no: int, review_id: str) -> str:
+    """审查不通过时交回给 Kiro 的修复要求（续接原会话）。"""
+    fmt = lambda n, i: (f"{n}. [{i.get('severity', '')}] {i.get('file', '')}{':' + str(i['line']) if i.get('line') else ''} "
+                        f"{i.get('problem', '')}\n   证据：{i.get('evidence', '')}")
+    text = (f"独立审查（任务 {review_id}）没有通过，这是第 {round_no} 轮自动修复。"
+            "审查员看不到你的汇报，可能误报：先逐条复现确认问题是否真实存在，再修复真实的问题；不属实的在汇报里说明理由。"
+            "修复后重新运行验收命令。\n\n需要修复的问题：\n" + "\n".join(fmt(n + 1, i) for n, i in enumerate(issues)))
+    if human:
+        text += ("\n\n下面这些问题审查员认为需要用户决定，不要处理，原样写进汇报的“需要用户决定的事项”：\n"
+                 + "\n".join(fmt(n + 1, i) for n, i in enumerate(human)))
+    return text
+
+
 def kiro_continue_prompt(extra: str, project_dir: str, interrupted: bool = False) -> str:
     head = ("上一轮因为网络中断退出了。请从中断的地方继续完成原任务，不要从头重做。"
             if interrupted else "继续这个会话里的任务。")
@@ -235,6 +248,9 @@ def parse_verdict(text: str) -> dict | None:
     except json.JSONDecodeError:
         return None
     issues = [i for i in data.get("issues") or [] if isinstance(i, dict)]
+    for i in issues:
+        nh = i.get("needs_human")
+        i["needs_human"] = nh is True or str(nh).lower() in ("true", "1", "yes")
     verdict = str(data.get("verdict", "")).lower()
     # 有 high / medium 问题就不能算通过，防止审查员自相矛盾
     if any(str(i.get("severity", "")).lower() in ("high", "medium") for i in issues):

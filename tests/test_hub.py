@@ -374,7 +374,7 @@ async def test_kiro_change_triggers_independent_review(kiro_settings, monkeypatc
     assert info["status"] == "succeeded" and info.get("review_id"), info
     assert info["review_files"] == ["new_file.py"]
     r = await finish(info["review_id"], s)
-    assert r["status"] == "succeeded" and r["verdict"]["verdict"] == verdict and r["models"] == ["qwen3.7-plus"]
+    assert r["status"] == "succeeded" and r["verdict"]["verdict"] == verdict and r["models"] == ["qwen4-max"]
     prompt_sent = (hub.task_path(info["review_id"], s) / "stdin.txt").read_text()
     assert "new_file.py" in prompt_sent and "## 结论" not in prompt_sent  # 看不到 Kiro 的汇报
     assert hub.detail(t["task_id"], s)["review"]["verdict"]["verdict"] == verdict
@@ -548,3 +548,70 @@ def test_review_model_passed(settings):
     assert argv[argv.index("--model") + 1] == "qwen4-max"
     argv, _ = build_command("claude", "x", replace(settings, claude_cmd=["claude"], review_model=""))
     assert "--model" not in argv
+
+
+async def _finish_chain(task_id, s, rounds=40):
+    return await finish(task_id, s, rounds=rounds)
+
+
+async def test_review_fail_autofix_then_pass(kiro_settings, monkeypatch):
+    from dataclasses import replace
+    s = replace(_review_settings(kiro_settings, monkeypatch), review_fix_rounds=2)
+    monkeypatch.setenv("AGENT_HUB_KIRO_CMD", " ".join(s.kiro_cmd))
+    monkeypatch.setenv("AGENT_HUB_KIRO_WORKSPACE", str(s.kiro_workspace))
+    _git_repo(workdir(s))
+    t = hub.delegate("kiro", "WRITE 加文件 BUGGY", workdir(s), None, s, source="web")
+    k1 = await finish(t["task_id"], s)
+    r1 = await finish(k1["review_id"], s)
+    assert r1["verdict"]["verdict"] == "fail" and r1.get("autofix_id"), r1
+    k2 = await finish(r1["autofix_id"], s)          # Kiro 续接原会话修复
+    assert k2["status"] == "succeeded" and k2.get("review_id")
+    d2 = hub.detail(r1["autofix_id"], s)
+    assert d2["fix_round"] == 1 and d2["source"] == "autofix" and d2["continue_of"] == t["task_id"]
+    assert "--resume-id" in d2["argv"]
+    r2 = await finish(k2["review_id"], s)          # 再次审查：已修复，通过
+    assert r2["verdict"]["verdict"] == "pass" and not r2.get("autofix_id")
+    rp = (hub.task_path(k2["review_id"], s) / "stdin.txt").read_text()
+    assert "独立审查" not in rp.split("## 目标目录")[0]  # 审查问题没有混进“原始任务”
+
+
+async def test_needs_human_recorded_and_skipped(kiro_settings, monkeypatch):
+    from dataclasses import replace
+    s = replace(_review_settings(kiro_settings, monkeypatch), review_fix_rounds=2)
+    monkeypatch.setenv("AGENT_HUB_KIRO_CMD", " ".join(s.kiro_cmd))
+    monkeypatch.setenv("AGENT_HUB_KIRO_WORKSPACE", str(s.kiro_workspace))
+    _git_repo(workdir(s))
+    # 只有需要人决定的问题：不自动修复，记录下来
+    t = hub.delegate("kiro", "WRITE 加文件 HUMANQ", workdir(s), None, s, source="web")
+    k = await finish(t["task_id"], s)
+    r = await finish(k["review_id"], s)
+    assert r["verdict"]["verdict"] == "fail" and not r.get("autofix_id") and "需要你决定" in r["autofix_skipped"]
+    items = hub.detail(t["task_id"], s)["human_items"]
+    assert any(x["source"] == "独立审查" and "方案" in x["text"] for x in items)
+    assert any(x["task_id"] == k["review_id"] and x["needs_human"] for x in hub.list_tasks(s, limit=20))
+
+
+async def test_kiro_report_human_items(kiro_settings):
+    t = hub.delegate("kiro", "只读 ASKHUMAN", workdir(kiro_settings), None, kiro_settings, source="web")
+    await finish(t["task_id"], kiro_settings)
+    d = hub.detail(t["task_id"], kiro_settings)
+    assert d["human_items"] == [{"source": "Kiro 汇报", "text": "默认端口用 80 还是 8080 需要你定"}]
+    assert [x["needs_human"] for x in hub.list_tasks(kiro_settings, limit=1)] == [True]
+    assert hub.report_human_items("## 需要用户决定的事项\n无") == []
+
+
+async def test_autofix_round_limit(kiro_settings, monkeypatch):
+    from dataclasses import replace
+    s = replace(_review_settings(kiro_settings, monkeypatch), review_fix_rounds=0)
+    monkeypatch.setenv("AGENT_HUB_KIRO_CMD", " ".join(s.kiro_cmd))
+    monkeypatch.setenv("AGENT_HUB_KIRO_WORKSPACE", str(s.kiro_workspace))
+    monkeypatch.setenv("AGENT_HUB_REVIEW_FIX_ROUNDS", "0")
+    _git_repo(workdir(s))
+    t = hub.delegate("kiro", "WRITE BUGGY", workdir(s), None, s, source="web")
+    r = await finish((await finish(t["task_id"], s))["review_id"], s)
+    assert not r.get("autofix_id") and "已关闭" in r["autofix_skipped"]
+
+
+def test_report_human_items_groups_sub_options():
+    rep = "## 需要用户决定的事项\n1. avg([]) 怎么处理。可选：\n   - 返回 0\n   - 抛异常\n2. 要不要删 __pycache__\n"
+    assert hub.report_human_items(rep) == ["avg([]) 怎么处理。可选：\n- 返回 0\n- 抛异常", "要不要删 __pycache__"]

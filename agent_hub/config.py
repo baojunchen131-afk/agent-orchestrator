@@ -52,6 +52,7 @@ EDITABLE = {
     "claude_cmd": ("cmd", "审查员命令（Claude Code）"),
     "review_model": ("model", "审查员模型（留空用命令自带的默认模型）"),
     "review_timeout_s": ("int", "审查超时（秒）"),
+    "review_fix_rounds": ("int", "审查不通过时自动修复的轮数（0 表示不自动修复）"),
     "wb_permission_mode": ("choice", "WorkBuddy 权限模式"),
     "wb_model": ("model", "WorkBuddy 模型（留空用账号默认）"),
     "default_timeout_s": ("int", "默认超时（秒）"),
@@ -60,7 +61,7 @@ EDITABLE = {
     "max_kiro_running": ("int", "Kiro 主控任务同时运行上限"),
 }
 MODEL_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
-INT_RANGES = {"default_timeout_s": (1, 86400), "max_timeout_s": (1, 86400), "max_running": (1, 32), "max_kiro_running": (1, 8), "review_timeout_s": (60, 7200)}
+INT_RANGES = {"default_timeout_s": (1, 86400), "max_timeout_s": (1, 86400), "max_running": (1, 32), "max_kiro_running": (1, 8), "review_timeout_s": (60, 7200), "review_fix_rounds": (0, 5)}
 
 
 class ConfigError(ValueError):
@@ -90,6 +91,7 @@ class Settings:
     claude_cmd: list[str] = field(default_factory=list)
     review_model: str = "qwen4-max"
     review_timeout_s: int = 900
+    review_fix_rounds: int = 2
     default_timeout_s: int = 1800
     max_timeout_s: int = 7200
     max_running: int = 4
@@ -229,7 +231,8 @@ def _env_layer() -> dict:
     for name, var in (("default_timeout_s", "AGENT_HUB_DEFAULT_TIMEOUT_S"),
                       ("max_timeout_s", "AGENT_HUB_MAX_TIMEOUT_S"),
                       ("max_running", "AGENT_HUB_MAX_RUNNING"),
-                      ("max_kiro_running", "AGENT_HUB_MAX_KIRO_RUNNING")):
+                      ("max_kiro_running", "AGENT_HUB_MAX_KIRO_RUNNING"),
+                      ("review_fix_rounds", "AGENT_HUB_REVIEW_FIX_ROUNDS")):
         if env.get(var):
             layer[name] = env[var]
     return layer
@@ -255,6 +258,7 @@ def _defaults() -> dict:
         "claude_cmd": shlex.join(_default_claude()),
         "review_model": "qwen4-max",
         "review_timeout_s": 900,
+        "review_fix_rounds": 2,
         "default_timeout_s": 1800,
         "max_timeout_s": 7200,
         "max_running": 4,
@@ -467,6 +471,7 @@ def load_settings() -> Settings:
         claude_cmd=shlex.split(values["claude_cmd"]),
         review_model=str(values["review_model"] or "").strip(),
         review_timeout_s=int(values["review_timeout_s"]),
+        review_fix_rounds=int(values["review_fix_rounds"]),
         default_timeout_s=int(values["default_timeout_s"]),
         max_timeout_s=int(values["max_timeout_s"]),
         max_running=int(values["max_running"]),

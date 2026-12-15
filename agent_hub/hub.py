@@ -25,7 +25,8 @@ from pathlib import Path
 
 from . import models, review
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
-from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_prompt,
+from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
+                      kiro_prompt,
                       kiro_resume_argv, parse_output, strip_ansi, task_agent_name, write_task_agent)
 
 TASK_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z]+-[0-9a-f]{6}$")
@@ -294,6 +295,7 @@ def delegate(
             "original_prompt": (continue_info or {}).get("original_prompt"),
             "agent_root": (continue_info or {}).get("agent_root") or (task_id if is_kiro else None),
             "kiro_session_id": (continue_info or {}).get("session_id"),
+            "fix_round": (continue_info or {}).get("fix_round", 0),
         }
         (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         # 密钥只通过环境变量传给 runner/worker，不写进任何文件
@@ -319,7 +321,8 @@ def _claude_path_env(base: dict[str, str]) -> dict[str, str]:
     return {**base, "PATH": path}
 
 
-def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Settings) -> dict:
+def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Settings,
+                  source: str = "web", as_requirement: bool = True, fix_round: int = 0) -> dict:
     """在原 Kiro 会话上继续：新建一个任务，用 --resume-id 接着原来的上下文跑。"""
     task_dir = task_path(task_id, settings)
     meta = _read_meta(task_dir)
@@ -341,12 +344,79 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
                     raise HubError(f"同一会话的任务 {d.name} 正在运行，请等它结束")
             except (FileNotFoundError, json.JSONDecodeError):
                 continue
+    # as_requirement=False：extra 是审查问题而不是新需求，不并入“原始任务”，下一轮审查仍按原需求判断
+    original = (meta.get("original_prompt") or meta["prompt"]) + (
+        f"\n\n补充要求：\n{extra.strip()}" if extra.strip() and as_requirement else "")
     return delegate("kiro", extra or "继续完成上一轮未完成的工作。", meta["cwd"], timeout_s or meta["timeout_s"],
-                    settings, source="web",
+                    settings, source=source,
                     continue_info={"task_id": task_id, "session_id": session_id, "agent_root": root,
-                                   "git_base": meta.get("git_base"),
-                                   "original_prompt": (meta.get("original_prompt") or meta["prompt"])
-                                   + (f"\n\n补充要求：\n{extra.strip()}" if extra.strip() else "")})
+                                   "git_base": meta.get("git_base"), "original_prompt": original,
+                                   "fix_round": fix_round})
+
+
+REPORT_HUMAN_RE = re.compile(r"##\s*需要用户决定的事项\s*\n(.*?)(?=\n##\s|\Z)", re.S)
+
+
+def report_human_items(report: str) -> list[str]:
+    """Kiro 汇报里“需要用户决定的事项”一节的条目；写“无”时返回空。"""
+    m = REPORT_HUMAN_RE.search(report or "")
+    if not m:
+        return []
+    body = m.group(1).strip()
+    if not body or body.strip("。. ").strip() in ("无", "没有", "暂无", "None", "none"):
+        return []
+    # 顶格的“1.” / “-” 开始一条新事项；缩进的行（子选项、说明）归到上一条
+    items: list[str] = []
+    for ln in body.splitlines():
+        if not ln.strip():
+            continue
+        top = re.match(r"^(?:[-*•]|\d+[.)、])\s+(.*)", ln)
+        if top or not items:
+            items.append((top.group(1) if top else ln).strip())
+        else:
+            items[-1] += "\n" + ln.strip()
+    items = [i for i in items if i not in ("无", "没有")]
+    return items or [body]
+
+
+def after_review(review_id: str, settings: Settings) -> dict:
+    """审查任务结束后调用（审查员的 runner 里）。审查不通过且有 agent 能修的问题时，续接原 Kiro 会话自动修复。
+
+    返回写进审查任务 result.json 的字段：{autofix_id, autofix_round} 或 {autofix_skipped}。
+    需要人决定的问题（needs_human）不交给 Kiro 修，只记录；修复后的 Kiro 任务成功时会再触发审查，直到通过或达到轮数上限。
+    """
+    rmeta = _read_meta(task_path(review_id, settings))
+    kiro_id = rmeta.get("review_of")
+    if not kiro_id:
+        return {}
+    out_file = task_path(review_id, settings) / "stdout.log"
+    verdict = parse_output("claude", out_file.read_text(encoding="utf-8", errors="replace")
+                           if out_file.exists() else "")["extra"].get("verdict")
+    if not verdict:
+        return {"autofix_skipped": "审查没有给出结构化结论"}
+    if verdict["verdict"] == "pass":
+        return {}
+    blocking = [i for i in verdict["issues"] if str(i.get("severity", "")).lower() in ("high", "medium")]
+    fixable = [i for i in blocking if not i["needs_human"]]
+    human = [i for i in verdict["issues"] if i["needs_human"]]
+    if not fixable:
+        return {"autofix_skipped": "剩下的问题都需要你决定" if human else "没有需要修复的 high / medium 问题"}
+    if settings.review_fix_rounds <= 0:
+        return {"autofix_skipped": "自动修复已关闭（配置页“审查不通过时自动修复的轮数”为 0）"}
+    kdir = task_path(kiro_id, settings)
+    round_no = int(_read_meta(kdir).get("fix_round") or 0) + 1
+    if round_no > settings.review_fix_rounds:
+        return {"autofix_skipped": f"已自动修复 {settings.review_fix_rounds} 轮仍未通过，需要你看一下"}
+    for _ in range(60):  # Kiro 的 runner 在启动审查后才写 result.json；审查很快时等它写完
+        if (kdir / "result.json").exists():
+            break
+        time.sleep(0.5)
+    try:
+        t = continue_task(kiro_id, kiro_fix_prompt(fixable, human, round_no, review_id), None, settings,
+                          source="autofix", as_requirement=False, fix_round=round_no)
+    except HubError as exc:
+        return {"autofix_skipped": f"无法自动修复: {exc}"}
+    return {"autofix_id": t["task_id"], "autofix_round": round_no}
 
 
 def start_review(kiro_task_id: str, settings: Settings) -> dict:
@@ -411,12 +481,33 @@ def detail(task_id: str, settings: Settings) -> dict:
             "run_dir": meta.get("run_dir", meta["cwd"]), "children": children,
             "review_of": meta.get("review_of"), "review": _review_info(info.get("review_id"), settings),
             "continue_of": meta.get("continue_of"),
+            "fix_round": meta.get("fix_round") or 0,
+            "human_items": human_items(task_id, info, settings),
             "continued_by": [d.name for d in sorted(tasks_dir(settings).iterdir())
                              if d.is_dir() and _worker_of(d) == "kiro" and d.name > task_id
                              and _safe_meta(d).get("continue_of") == task_id] if meta["worker"] == "kiro" else [],
             "can_continue": meta["worker"] == "kiro" and info["status"] not in ("running", "succeeded")
                             or bool(meta["worker"] == "kiro" and info["status"] == "succeeded"
                                     and (info.get("kiro_session_id") or meta.get("kiro_session_id")))}
+
+
+def human_items(task_id: str, info: dict, settings: Settings) -> list[dict]:
+    """需要用户决定的事项：Kiro 汇报里的一节 + 它的审查里标为 needs_human 的问题。"""
+    items = [{"source": "Kiro 汇报", "text": t} for t in report_human_items(info.get("output", ""))
+             if info.get("worker") == "kiro"]
+    rid = info.get("review_id")
+    if info.get("worker") == "claude":
+        rid = task_id
+    if rid:
+        try:
+            v = get(rid, settings, tail_chars=0).get("verdict") or {}
+        except HubError:
+            v = {}
+        for i in v.get("issues", []):
+            if i.get("needs_human"):
+                loc = f"{i.get('file', '')}{':' + str(i['line']) if i.get('line') else ''}"
+                items.append({"source": "独立审查", "text": f"{i.get('problem', '')}" + (f"（{loc}）" if loc else "")})
+    return items
 
 
 def _safe_meta(task_dir: Path) -> dict:
@@ -525,7 +616,8 @@ def _summary(task_dir: Path) -> dict | None:
         "cwd": meta["cwd"], "prompt": (prompt.splitlines()[0] if prompt else "")[:80],
         "created_at": meta["created_at"], "duration_s": status.get("duration_s"),
         "source": meta.get("source", "mcp"), "parent_id": meta.get("parent_id"), "model": meta.get("model") or "",
-        "review_of": meta.get("review_of"),
+        "review_of": meta.get("review_of"), "fix_round": meta.get("fix_round") or 0,
+        "needs_human": bool(status.get("needs_human")),
     }
 
 

@@ -71,7 +71,7 @@ const badge = (s) => h("span", { class: `badge s-${s}` }, STATUS_CN[s] || s);
 // 键值网格：每一项都包成元素，否则相邻的纯文本会合并成一个格子，造成错位
 const kv = (...items) => h("div", { class: "kv" },
   items.flat().filter((x) => x !== null && x !== undefined).map((x) => (x instanceof Node ? x : h("span", {}, x))));
-const SOURCE_CN = (t) => (t.source === "web" ? "网页" : t.source === "verify" ? "手动验证" : t.source === "review" ? "独立审查" : t.parent_id ? "Kiro 主控任务" : "Kiro (MCP)");
+const SOURCE_CN = (t) => (t.source === "web" ? "网页" : t.source === "verify" ? "手动验证" : t.source === "review" ? "独立审查" : t.source === "autofix" ? `自动修复 第 ${t.fix_round || "?"} 轮` : t.parent_id ? "Kiro 主控任务" : "Kiro (MCP)");
 const stat = (value, label) => h("div", { class: "stat" }, h("div", { class: "stat-v" }, value), h("div", { class: "stat-l" }, label));
 function pageHead(title, desc, ...actions) {
   return h("div", { class: "page-head" },
@@ -200,7 +200,7 @@ function viewTasks() {
             onclick: () => (location.hash = `#/tasks/${encodeURIComponent(t.task_id)}`) },
           h("td", {}, badge(t.status)),
           h("td", {}, workerTag(t.worker)),
-          h("td", {}, t.parent_id ? "↳ " : "", t.prompt),
+          h("td", {}, t.parent_id ? "↳ " : "", t.needs_human ? h("span", { class: "pill pill-warn", style: "margin-right:6px" }, "待你决定") : null, t.prompt),
           h("td", {}, idCell(t.task_id, t.task_id.replace(/^\d{8}-/, ""))),
           h("td", {}, t.session_id ? idCell(t.session_id, t.session_id.slice(0, 8)) : h("span", { class: "muted" }, "-")),
           h("td", { class: "mono muted small", title: t.cwd }, shortPath(t.cwd)),
@@ -227,6 +227,7 @@ function viewTask(taskId) {
   const resultCard = h("div", { class: "card", hidden: true });
   const childCard = h("div", { class: "card", hidden: true });
   const reviewCard = h("div", { class: "card", hidden: true });
+  const humanCard = h("div", { class: "card attention", hidden: true });
   // 继续任务：在原 Kiro 会话上追加要求，Kiro 保留之前读过的代码和做过的事
   const contText = h("textarea", { rows: 4, placeholder: "可选：补充要求。留空则让 Kiro 接着完成上一轮没做完的工作。" });
   const contSubmit = h("button", { class: "primary", onclick: async () => {
@@ -282,6 +283,9 @@ function viewTask(taskId) {
         ...(t.continued_by?.length ? ["已继续为", h("span", {}, t.continued_by.map((id) => h("a", { href: `#/tasks/${encodeURIComponent(id)}`, class: "mono", style: "margin-right:8px" }, id)))] : []),
         ...(t.resumes?.length ? ["自动续跑", h("span", { class: "warn" }, `网络中断后自动续接了 ${t.resumes.length} 次（${t.resumes.map((r) => r.reason).join("；")}）`)] : []),
         ...(t.resumable ? ["子任务", h("span", { class: "warn" }, "因网络中断退出，子任务没有取消；点“继续这个任务”让 Kiro 接着处理")] : []),
+        ...(t.fix_round ? ["自动修复", `第 ${t.fix_round} 轮（按独立审查意见）`] : []),
+        ...(t.autofix_id ? ["已自动交回修复", h("a", { href: `#/tasks/${encodeURIComponent(t.autofix_id)}`, class: "mono" }, `${t.autofix_id}（第 ${t.autofix_round} 轮）`)] : []),
+        ...(t.autofix_skipped ? ["未自动修复", h("span", { class: "warn" }, t.autofix_skipped)] : []),
         ...(t.review_of ? ["审查的任务", h("a", { href: `#/tasks/${encodeURIComponent(t.review_of)}`, class: "mono" }, t.review_of)] : []),
         ...(t.models?.length ? ["实际模型", h("span", { class: "mono" }, t.models.join(", "))] : []),
         ...(t.cancelled_children?.length ? ["级联取消", h("span", { class: "warn mono" }, t.cancelled_children.join(", "))] : []),
@@ -298,6 +302,7 @@ function viewTask(taskId) {
       if (!body.childElementCount) {
         body.append(
           h("div", { class: "card" }, h("h3", {}, "任务内容（prompt）"), h("pre", {}, t.prompt)),
+          humanCard,
           resultCard,
           reviewCard,
           childCard,
@@ -312,6 +317,13 @@ function viewTask(taskId) {
           h("pre", {}, t.output || "(空)")].filter(Boolean));
       }
       renderReview(reviewCard, t);
+      humanCard.hidden = !(t.human_items || []).length;
+      if (!humanCard.hidden) {
+        humanCard.replaceChildren(
+          h("h3", {}, `需要你决定（${t.human_items.length}）`),
+          h("p", { class: "muted section-desc" }, "这些事项 agent 没有处理，其余不需要判断的部分已经继续完成。决定后点“继续这个任务”，把你的决定写进补充要求。"),
+          h("ol", { class: "human-list" }, t.human_items.map((x) => h("li", { class: "pre-line" }, h("span", { class: "muted small" }, `[${x.source}] `), x.text))));
+      }
       childCard.hidden = t.worker !== "kiro";
       if (t.worker === "kiro") {
         const kids = t.children || [];
@@ -565,7 +577,8 @@ function renderConfig(box, cfg, reload, models) {
       kiro_cmd: inputs.kiro_cmd.value, kiro_model: inputs.kiro_model.value, kiro_proxy: inputs.kiro_proxy.value.trim(),
       dsh_cmd: inputs.dsh_cmd.value, dsh_model: inputs.dsh_model.value,
       wb_cmd: inputs.wb_cmd.value, wb_model: inputs.wb_model.value, wb_permission_mode: inputs.wb_permission_mode.value,
-      review_mode: inputs.review_mode.value, claude_cmd: inputs.claude_cmd.value, review_model: inputs.review_model.value, review_timeout_s: Number(inputs.review_timeout_s.value),
+      review_mode: inputs.review_mode.value, claude_cmd: inputs.claude_cmd.value, review_model: inputs.review_model.value,
+      review_fix_rounds: Number(inputs.review_fix_rounds.value), review_timeout_s: Number(inputs.review_timeout_s.value),
       default_timeout_s: Number(inputs.default_timeout_s.value), max_timeout_s: Number(inputs.max_timeout_s.value),
       max_running: Number(inputs.max_running.value), max_kiro_running: Number(inputs.max_kiro_running.value),
     };
@@ -640,7 +653,9 @@ function renderConfig(box, cfg, reload, models) {
   const reviewSection = section("独立审查", "Kiro 任务成功且目标目录（git 仓库）有改动时，自动用另一个模型在新的上下文里只读审查 diff。审查员看不到 Kiro 的汇报，目标是找出不通过的证据。",
     h("div", { class: "cols" },
       field("review_mode", select("review_mode", REVIEW_CN)),
-      field("review_timeout_s", h("input", { type: "number", min: 60, max: 7200, value: f.review_timeout_s.value }))),
+      field("review_timeout_s", h("input", { type: "number", min: 60, max: 7200, value: f.review_timeout_s.value })),
+      field("review_fix_rounds", h("input", { type: "number", min: 0, max: 5, value: f.review_fix_rounds.value }),
+        "审查不通过时，自动把 agent 能修的问题交回原 Kiro 会话修复并重新审查；需要你决定的问题只记录不修")),
     field("review_model", modelSelect(f.review_model.value, models.claude || { choices: [] }, "默认（审查员命令配置的模型）"),
       "建议和 Kiro 用不同家族的模型（Kiro 用 Claude / GPT 时，审查员用千问）"),
     field("claude_cmd", h("input", { class: "mono", value: f.claude_cmd.value }),

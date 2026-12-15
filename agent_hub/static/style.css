@@ -165,3 +165,7 @@ pre.evidence { margin-top: 6px; max-height: 180px; font-size: 12px; }
 
 .id-cell { cursor: copy; white-space: nowrap; color: var(--muted); border-bottom: 1px dashed var(--line-strong); }
 .id-cell:hover { color: var(--accent); }
+
+.card.attention { border-color: #f5c26b; background: var(--warn-soft); }
+.human-list { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.pre-line { white-space: pre-line; }

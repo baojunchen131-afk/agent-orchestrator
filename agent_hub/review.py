@@ -93,10 +93,12 @@ def build_prompt(task: str, cwd: Path, base: dict, changes: dict) -> str:
 - 每个问题必须附可复现的证据：文件和行号、你运行的命令及输出。没有证据的怀疑不要写成问题。
 - severity：high（任务没完成、会出错、安全问题）、medium（明显缺陷但不影响主要功能）、low（风格、建议）。
 - 没有发现 high / medium 问题时 verdict 才能是 pass。
+- needs_human：问题需要用户决定才能处理时为 true（需求本身不明确或互相矛盾、要在几种方案里取舍、涉及删除数据或改外部系统等）；
+  agent 能自己修好的问题为 false。needs_human 为 true 的问题不会交给 agent 自动修复，而是记录下来等用户决定。
 
 最后输出一个 json 代码块（只输出一个），格式：
 ```json
 {{"verdict": "pass 或 fail", "summary": "一两句结论",
-  "issues": [{{"severity": "high|medium|low", "file": "路径", "line": 0, "problem": "问题", "evidence": "证据：命令和输出或代码片段"}}]}}
+  "issues": [{{"severity": "high|medium|low", "file": "路径", "line": 0, "problem": "问题", "evidence": "证据：命令和输出或代码片段", "needs_human": false}}]}}
 ```
 """
