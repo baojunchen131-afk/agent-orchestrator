@@ -42,6 +42,7 @@ EDITABLE = {
     "read_only_roots": ("paths?", "只读参考目录"),
     "protected_roots": ("paths?", "受保护目录"),
     "allow_workspace_target": ("bool", "允许把 Kiro 运行目录作为目标项目目录"),
+    "kiro_sandbox": ("bool", "用系统沙箱限制 Kiro 的写入"),
     "kiro_cmd": ("cmd", "Kiro（kiro-cli）命令"),
     "kiro_model": ("model", "Kiro 模型（留空用 Kiro 设置中的默认模型）"),
     "kiro_proxy": ("url", "Kiro 代理地址（留空不使用代理）"),
@@ -82,6 +83,7 @@ class Settings:
     # 任何 agent 都不能写的目录；None 表示用默认值（agent-hub 自身 + Kiro 运行目录下的 .kiro）
     protected_roots: tuple[Path, ...] | None = None
     allow_workspace_target: bool = False
+    kiro_sandbox: bool = True
     dsh_cmd: list[str] = field(default_factory=list)
     dsh_model: str = ""
     wb_cmd: list[str] = field(default_factory=list)
@@ -198,6 +200,8 @@ def _env_layer() -> dict:
         layer["allowed_roots"] = [p for p in env["AGENT_HUB_ALLOWED_ROOTS"].split(":") if p]
     if "AGENT_HUB_PROTECTED_ROOTS" in env:
         layer["protected_roots"] = [p for p in env["AGENT_HUB_PROTECTED_ROOTS"].split(":") if p]
+    if env.get("AGENT_HUB_KIRO_SANDBOX"):
+        layer["kiro_sandbox"] = env["AGENT_HUB_KIRO_SANDBOX"]
     if env.get("AGENT_HUB_ALLOW_WORKSPACE_TARGET"):
         layer["allow_workspace_target"] = env["AGENT_HUB_ALLOW_WORKSPACE_TARGET"]
     if env.get("AGENT_HUB_KIRO_WORKSPACE"):
@@ -247,6 +251,7 @@ def _defaults() -> dict:
         "read_only_roots": [],
         "protected_roots": [str(HUB_ROOT), str(DEFAULT_ROOT / ".kiro")],
         "allow_workspace_target": False,
+        "kiro_sandbox": True,
         "kiro_model": "",
         "kiro_proxy": "",
         "dsh_cmd": shlex.join(_default_dsh()),
@@ -460,6 +465,7 @@ def load_settings() -> Settings:
         read_only_roots=tuple(Path(p).expanduser().resolve() for p in _as_list(values["read_only_roots"])),
         protected_roots=tuple(Path(p).expanduser().resolve() for p in _as_list(values["protected_roots"])),
         allow_workspace_target=_to_bool(values["allow_workspace_target"]),
+        kiro_sandbox=_to_bool(values["kiro_sandbox"]),
         kiro_model=str(values["kiro_model"] or "").strip(),
         kiro_proxy=str(values["kiro_proxy"] or "").strip(),
         dsh_cmd=shlex.split(values["dsh_cmd"]),

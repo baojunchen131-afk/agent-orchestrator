@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from . import models, review
+from . import models, review, sandbox
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
                       kiro_prompt,
@@ -294,6 +294,17 @@ def delegate(
             else:
                 argv, stdin_text = build_command(worker, kiro_prompt(prompt, str(workdir), task_id), settings,
                                                  kiro_agent=task_agent_name(task_id))
+        sandboxed = False
+        if is_kiro and settings.kiro_sandbox and sandbox.available():
+            # 系统沙箱：shell 重定向、子进程写文件都受限。可写范围和 Kiro 权限配置一致，另加 git 元数据目录
+            writable = [workdir] if settings.kiro_write_scope == "target" else list(settings.allowed_roots)
+            from .workers import git_dirs_outside
+            writable += [Path(d) for d in git_dirs_outside(workdir)]
+            denied = [*protected_dirs(settings), *settings.read_only_roots]
+            profile = task_dir / "sandbox.sb"
+            profile.write_text(sandbox.build_profile(writable, denied), encoding="utf-8")
+            argv = sandbox.wrap(argv, profile)
+            sandboxed = True
         if stdin_text is not None:
             (task_dir / "stdin.txt").write_text(stdin_text, encoding="utf-8")
         meta = {
@@ -307,6 +318,7 @@ def delegate(
             "agent_root": (continue_info or {}).get("agent_root") or (task_id if is_kiro else None),
             "kiro_session_id": (continue_info or {}).get("session_id"),
             "fix_round": (continue_info or {}).get("fix_round", 0),
+            "sandboxed": sandboxed if is_kiro else None,
         }
         (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         # 密钥只通过环境变量传给 runner/worker，不写进任何文件

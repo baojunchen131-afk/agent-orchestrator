@@ -581,6 +581,7 @@ function renderConfig(box, cfg, reload, models) {
       read_only_roots: splitLines(inputs.read_only_roots),
       protected_roots: splitLines(inputs.protected_roots),
       allow_workspace_target: inputs.allow_workspace_target.value === "true",
+      kiro_sandbox: inputs.kiro_sandbox.value === "true",
       kiro_write_scope: inputs.kiro_write_scope.value,
       kiro_cmd: inputs.kiro_cmd.value, kiro_model: inputs.kiro_model.value, kiro_proxy: inputs.kiro_proxy.value.trim(),
       dsh_cmd: inputs.dsh_cmd.value, dsh_model: inputs.dsh_model.value,
@@ -594,6 +595,8 @@ function renderConfig(box, cfg, reload, models) {
         !confirm("bypassPermissions 会让 WorkBuddy 不经确认执行命令和修改文件。确定吗？")) return;
     if (body.allow_workspace_target && !f.allow_workspace_target.value &&
         !confirm("Kiro 主控任务将可以把 Kiro 运行目录作为目标项目目录。受保护目录仍会写进 Kiro 的权限配置，但 shell 的输出重定向能绕过这条规则。确定吗？")) return;
+    if (!body.kiro_sandbox && f.kiro_sandbox.value &&
+        !confirm("关闭系统沙箱后，Kiro 可以用 shell 重定向写到可写范围以外（包括受保护目录）。确定吗？")) return;
     if (!body.protected_roots.length && f.protected_roots.value.length &&
         !confirm("清空受保护目录后，agent 可以修改 agent-hub 自身和 .kiro 配置。确定吗？")) return;
     if (body.kiro_write_scope === "allowed" && f.kiro_write_scope.value !== "allowed" &&
@@ -612,7 +615,8 @@ function renderConfig(box, cfg, reload, models) {
       h("div", {}, h("b", {}, "dsh / WorkBuddy 可运行："), allowed.join("、") || "（无）"),
       h("div", {}, h("b", {}, "只读（可读不可改，shell 不能访问）："), ro.join("、") || "（无）"),
       h("div", {}, h("b", {}, "受保护（任何 agent 不能写）："), splitLines(inputs.protected_roots).join("、") || "（无）"),
-      h("div", {}, h("b", {}, "始终拒绝："), "rm -rf、sudo、git push、git reset --hard、全局安装、读写 .env"));
+      h("div", {}, h("b", {}, "始终拒绝："), "rm -rf、sudo、git push、git reset --hard、全局安装、读写 .env"),
+      h("div", {}, h("b", {}, "系统沙箱："), inputs.kiro_sandbox?.value === "false" ? "关闭：shell 重定向可以绕过以上写入限制" : "开启：以上写入限制对 shell 和子进程同样生效"));
   };
 
   const envSection = section("工作环境与权限", "决定 Kiro 和 worker 能在哪里工作。每个 Kiro 任务派发时会按这里的设置生成专用的权限配置。",
@@ -630,6 +634,11 @@ function renderConfig(box, cfg, reload, models) {
       el.value = f.allow_workspace_target.value ? "true" : "false";
       return el;
     })(), "允许后，Kiro 主控任务可以把 Kiro 运行目录（或受保护目录的上级）作为目标项目目录；受保护目录仍禁止 Kiro 写入。dsh / WorkBuddy 不受影响，始终不能用这些目录"),
+    field("kiro_sandbox", (() => {
+      const el = h("select", {}, h("option", { value: "true" }, "开启（推荐）"), h("option", { value: "false" }, "关闭"));
+      el.value = f.kiro_sandbox.value ? "true" : "false";
+      return el;
+    })(), "用 macOS sandbox-exec 在系统层面限制 Kiro 及其子进程（MCP、dsh、WorkBuddy）只能写可写范围和各 CLI 自己的状态目录；shell 重定向、脚本写文件都受限"),
     preview);
   ["allowed_roots", "read_only_roots", "kiro_write_scope", "protected_roots"].forEach((n) => inputs[n].addEventListener("input", updatePreview));
   inputs.kiro_write_scope.addEventListener("change", updatePreview);

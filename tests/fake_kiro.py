@@ -49,6 +49,11 @@ if "WRITE" in prompt:
     target = prompt.split("目标项目目录：", 1)[1].split("\n", 1)[0].strip()
     tags = " ".join(t for t in ("BUGGY", "HUMANQ") if t in prompt) or "ok"
     Path(target, "new_file.py").write_text("x = 1  # " + tags + "\n")
+if "SHELLWRITE" in prompt:  # 模拟 Kiro 用 shell 重定向往目标目录外写文件
+    import subprocess
+    dest = prompt.split("SHELLWRITE", 1)[1].split()[0]
+    rc = subprocess.run(["/bin/sh", "-c", f"echo x > {dest}"], capture_output=True).returncode
+    print("shellwrite=" + ("ok" if rc == 0 else "denied"))
 print("\x1b[32m> 正在处理\x1b[0m")
 print(f"cwd={os.getcwd()}")
 human = "\n- 默认端口用 80 还是 8080 需要你定" if "ASKHUMAN" in prompt else "\n无"

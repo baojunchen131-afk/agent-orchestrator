@@ -615,3 +615,27 @@ async def test_autofix_round_limit(kiro_settings, monkeypatch):
 def test_report_human_items_groups_sub_options():
     rep = "## 需要用户决定的事项\n1. avg([]) 怎么处理。可选：\n   - 返回 0\n   - 抛异常\n2. 要不要删 __pycache__\n"
     assert hub.report_human_items(rep) == ["avg([]) 怎么处理。可选：\n- 返回 0\n- 抛异常", "要不要删 __pycache__"]
+
+
+@pytest.mark.skipif(not Path("/usr/bin/sandbox-exec").exists(), reason="需要 macOS sandbox-exec")
+async def test_kiro_sandbox_blocks_shell_redirect(kiro_settings, tmp_path):
+    import json as _json
+    from dataclasses import replace
+    outside = Path.home() / ".agent-hub-sbx-test"   # 不在临时目录（临时目录对 CLI 是放行的）
+    outside.mkdir(exist_ok=True)
+    try:
+        s = replace(kiro_settings, protected_roots=(outside.resolve(),))
+        t = hub.delegate("kiro", f"WRITE 然后 SHELLWRITE {outside}/x", workdir(s), None, s, source="web")
+        meta = _json.loads((hub.task_path(t["task_id"], s) / "meta.json").read_text())
+        assert meta["sandboxed"] and meta["argv"][0] == "/usr/bin/sandbox-exec"
+        info = await finish(t["task_id"], s)
+        assert info["status"] == "succeeded"
+        assert (Path(workdir(s)) / "new_file.py").exists()   # 目标目录可写
+        assert not (outside / "x").exists()                  # 沙箱挡住了目标目录外的写入
+        assert "shellwrite=denied" in (hub.task_path(t["task_id"], s) / "stdout.log").read_text()
+        t2 = hub.delegate("kiro", "x", workdir(s), None, replace(s, kiro_sandbox=False), source="web")
+        assert "sandbox-exec" not in _json.loads((hub.task_path(t2["task_id"], s) / "meta.json").read_text())["argv"][0]
+        await finish(t2["task_id"], s)
+    finally:
+        import shutil
+        shutil.rmtree(outside, ignore_errors=True)

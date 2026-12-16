@@ -46,7 +46,7 @@ worker 看不到这里的对话，prompt 必须自包含，包含以下几项：
 
 ## 并行与隔离
 
-- 两个任务会改同一个仓库时，先为每个任务建 git worktree（`git worktree add ../<repo>-<task> -b agent/<task>`），把 worktree 路径作为各自的 `cwd`，结束后由你合并。
+- 两个任务会改同一个仓库时，先为每个任务建 git worktree，建在项目目录里面：`git worktree add .worktrees/<task> -b agent/<task>`，并把 `.worktrees/` 追加到 `.git/info/exclude`（不改项目的 .gitignore）。把 worktree 路径作为各自的 `cwd`，结束后由你合并，再用 `git worktree remove` 清理。不要建在项目目录外面：系统沙箱只允许写目标项目目录。
 - 提交由你负责，worker 不提交：worker 改完把改动留在工作区；你验收通过后再 `git add` / `git commit`（中文 commit message）。验收不通过就不提交，把问题写进重新派发的 prompt。不要 `git push`。
 - 同时运行的 dsh / workbuddy 任务不超过 4 个（Kiro 主控任务单独计数）。
 

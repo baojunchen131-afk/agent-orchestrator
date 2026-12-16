@@ -142,7 +142,7 @@ uv run agent-hub-web            # 默认端口 8765，--port 可改
 - **允许把 Kiro 运行目录作为目标项目目录**：配置页开关，默认关闭。打开后，Kiro 主控任务可以用 Kiro 运行目录（或受保护目录的上级）作为目标，受保护目录仍写进 Kiro 的权限配置；dsh / WorkBuddy 没有可配置的禁止写入列表，始终不放开。
 - **git worktree**：worker 的工作目录是 git worktree（或仓库子目录）时，仓库的 git 元数据在工作目录之外。agent-hub 会自动给 dsh / WorkBuddy / 审查员加上 `--add-dir <主仓库>/.git`，否则 worker 的沙箱会拒绝 git 写操作。受保护目录里的 `.git` 不会加。
 - **提交**：按编排规则，worker 只改代码不提交，由 Kiro 验收通过后提交。
-- **已知漏洞**：shell 的拒绝规则是对命令文本做正则匹配，挡得住 `touch`、`cp`、`sed -i`、`cd <路径>` 这类命令，但**挡不住输出重定向**（`echo x > <路径>`，实测可以写进受保护目录和目标目录之外）。只读参考目录也一样。彻底隔离需要系统级沙箱，尚未实现。
+- **系统沙箱**（配置页“用系统沙箱限制 Kiro 的写入”，默认开启）：Kiro 用 macOS `sandbox-exec` 启动，内核层面只允许写可写范围、目标仓库的 git 元数据目录和各 CLI 自己的状态/缓存/临时目录；受保护目录和只读参考目录始终禁止写。Kiro 拉起的 MCP server、dsh、WorkBuddy 继承同样的限制，所以 shell 重定向（`echo x > 文件`）、脚本写文件也被拦住（已实测）。每个任务的规则文件在任务目录的 `sandbox.sb`。关闭沙箱时只剩 Kiro 自己的工具规则，shell 重定向能绕过。并行 worktree 要建在项目目录里（`.worktrees/`），否则沙箱不允许写。
 - 权限不使用 `--trust-all-tools`。以下行为在 headless 模式下实测过：
   - 在可写范围内写文件、执行普通 shell 命令、调用 agent-hub 工具：自动放行。
   - 在可写范围外写文件：被拒绝，因为没有人能确认。
