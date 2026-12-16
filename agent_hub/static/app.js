@@ -67,6 +67,12 @@ const fmtDur = (s) => {
   return m < 60 ? `${m}m${Math.round(s % 60)}s` : `${Math.floor(m / 60)}h${m % 60}m`;
 };
 const STATUS_CN = { running: "运行中", succeeded: "成功", failed: "失败", timeout: "超时", cancelled: "已取消", lost: "丢失" };
+const DELIVERY_CN = {validating:"测试中", reviewing:"审查中", fixing:"修复中", needs_human:"待人工处理",
+  unverified:"未验收", reviewed:"审查通过（未测试）", rejected:"审查未通过", passed:"验收通过"};
+const deliveryBadge = t => DELIVERY_CN[t.delivery]
+  ? h("span", {class: "badge s-" + (t.delivery === "passed" ? "succeeded" :
+      t.delivery === "rejected" ? "failed" : "running")}, DELIVERY_CN[t.delivery])
+  : badge(t.delivery || t.status);
 const badge = (s) => h("span", { class: `badge s-${s}` }, STATUS_CN[s] || s);
 // 键值网格：每一项都包成元素，否则相邻的纯文本会合并成一个格子，造成错位
 const kv = (...items) => h("div", { class: "kv" },
@@ -198,7 +204,7 @@ function viewTasks() {
       tbody.replaceChildren(...(tasks.length ? tasks.map((t) =>
         h("tr", { class: t.parent_id ? "clickable child" : "clickable", title: t.parent_id ? `由 Kiro 任务 ${t.parent_id} 派发` : null,
             onclick: () => (location.hash = `#/tasks/${encodeURIComponent(t.task_id)}`) },
-          h("td", {}, badge(t.status)),
+          h("td", {}, deliveryBadge(t)),
           h("td", {}, workerTag(t.worker)),
           h("td", {}, t.parent_id ? "↳ " : "", t.needs_human ? h("span", { class: "pill pill-warn", style: "margin-right:6px" }, "待你决定") : null, t.prompt),
           h("td", {}, idCell(t.task_id, t.task_id.replace(/^\d{8}-/, ""))),
@@ -258,10 +264,10 @@ function viewTask(taskId) {
     const rerunBtn = t.worker === "claude"
       ? (t.review_of ? h("a", { class: "btn", href: `#/tasks/${encodeURIComponent(t.review_of)}` }, "打开被审查的 Kiro 任务") : null)
       : t.status !== "running"
-      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: t.worker, prompt: t.prompt, cwd: t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
+      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: t.worker, prompt: t.prompt, cwd: t.project || t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
     head.replaceChildren(
       h("div", { class: "page-head" },
-        h("div", {}, h("div", { class: "row" }, workerTag(t.worker), badge(t.status)),
+        h("div", {}, h("div", { class: "row" }, workerTag(t.worker), deliveryBadge(t)),
           h("h2", { class: "task-title" }, (t.prompt || "").split("\n")[0].slice(0, 80) || taskId),
           h("p", { class: "muted mono small" }, taskId)),
         h("div", { class: "row" }, contBtn, rerunBtn, cancelBtn)),
@@ -277,6 +283,7 @@ function viewTask(taskId) {
         "创建时间", fmtTime(t.created_at),
         "耗时", t.status === "running" ? `${fmtDur(t.elapsed_s)}（进行中）` : fmtDur(t.duration_s),
         "超时", `${t.timeout_s}s`,
+        ...(t.validation ? ["测试", t.validation, "测试日志", h("pre", {}, t.validation_tail || "无输出")] : []),
         "退出码", t.exit_code ?? "-",
         ...(t.total_cost_usd !== undefined ? ["费用", `$${t.total_cost_usd}`] : []),
         ...(t.num_turns !== undefined ? ["轮数", t.num_turns] : []),
@@ -337,7 +344,7 @@ function viewTask(taskId) {
               h("td", {}, c.prompt), h("td", { class: "nowrap" }, fmtDur(c.duration_s))))))
             : h("p", { class: "muted" }, t.status === "running" ? "暂无。Kiro 派发子任务后会显示在这里。" : "Kiro 没有派发子任务（自己完成）。"));
       }
-      lastStatus = t.status;
+      lastStatus = ["reviewing", "fixing", "validating"].includes(t.delivery) ? "running" : t.status;
     } catch (e) { head.replaceChildren(h("div", { class: "card bad" }, e.message)); clearTimers(); }
   };
 

@@ -206,3 +206,23 @@ uv run pytest -q
 - dsh 还处于 developer preview，命令行参数可能随版本变化。当前适配的版本是 0.2.2-rc.5。
 - WorkBuddy 的 `acceptEdits` 模式在非交互运行时，需要确认的 shell 命令预计会被拒绝，这一点未实测。
 - dsh 和 workbuddy 都是单轮调用。Kiro 任务可以在原会话上继续，见“继续任务和自动续跑”。
+
+## Git 隔离和交付验收
+
+默认情况下，Hub 按 Git 工作树互斥派发。主控可向当前工作树派发子任务，同一工作树的子任务依次执行（冲突时返回错误，需稍后重试）。不同工作树允许并行。此机制只协调由同一 Hub 派发的任务，不能阻止外部编辑器写入。
+
+可在本机 `$AGENT_HUB_HOME/projects.json`（默认 `~/.agent-hub/projects.json`）使用项目绝对路径配置 Kiro。示例为 Python 项目，命令按实际项目调整。
+
+```json
+{
+  "/absolute/path/to/project": {
+    "worktree": true,
+    "tests": [["uv", "run", "pytest", "-q"]]
+  }
+}
+```
+
+- 启用 worktree 后从干净仓库根目录启动，同级目录需在允许范围内。每次新任务从 HEAD 创建分支 `agent/<任务ID>` 和目录 `agent-<任务ID>`。继续和自动修复复用该目录。不会复制被忽略的环境文件，也不会自动提交、合并或删除。验收后自行处理分支及目录。
+- tests 为参数数组列表，按顺序在目标目录执行，不经过 shell。只配置可信项目。沿用任务超时和 Kiro 的沙箱配置。首次失败停止，详情显示末尾日志，完整输出在任务目录 validation.log。测试失败后可继续任务，自动修复仅由独立审查触发。
+- status 保留单次执行结果，Kiro 的 delivery 汇总审查和后续自动修复。validating、reviewing、fixing 分别代表测试、审查、修复中。passed 表示配置的测试通过且审查通过、关闭或没有变更。reviewed 表示审查通过但未配置测试。unverified 表示缺少验收证据。rejected 表示审查未通过。needs_human 表示需要人工决策。独立审查不占普通 Worker 并发名额。
+- 任务开始时用临时 Git 索引记录已跟踪文件内容，未跟踪文件记录摘要。审查只读变动后的未跟踪文件，无法还原其原文。项目配置变更在下次派发时生效。

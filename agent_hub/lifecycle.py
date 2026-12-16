@@ -1,0 +1,59 @@
+"""Project policy and delivery state, separate from subprocess exit status."""
+import json
+from pathlib import Path
+
+
+def policy(home: Path, project: Path):
+    path = home / "projects.json"
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text())
+    cfg = data.get(str(project), {}) if isinstance(data, dict) else None
+    if not isinstance(cfg, dict) or set(cfg) - {"worktree", "tests"}:
+        raise ValueError("projects.json 项目配置无效")
+    commands = cfg.get("tests", [])
+    if not isinstance(cfg.get("worktree", False), bool) or not isinstance(commands, list) or not all(
+        isinstance(cmd, list) and cmd and all(isinstance(x, str) and x for x in cmd) for cmd in commands
+    ):
+        raise ValueError("worktree 应为布尔值，tests 应为非空命令参数数组的列表")
+    return cfg
+
+
+def delivery(directory, result, read_status):
+    seen = set()
+    human = False
+    while True:
+        if directory in seen:
+            return "failed"
+        seen.add(directory)
+        status = result["status"]
+        if status == "running":
+            if (directory / "validating").exists():
+                return "validating"
+            return "fixing" if len(seen) > 1 else "running"
+        if status != "succeeded":
+            return status
+        human |= bool(result.get("needs_human"))
+        review = result.get("review_id")
+        if not review:
+            if human:
+                return "needs_human"
+            if result.get("review_skipped") not in (None, "没有代码改动", "独立审查已关闭"):
+                return "unverified"
+            return "passed" if result.get("validation") == "passed" else "unverified"
+        check = read_status(directory.parent / review)
+        if check["status"] == "running":
+            return "reviewing"
+        if check["status"] != "succeeded":
+            return "unverified"
+        human |= bool(check.get("needs_human"))
+        if not check.get("autofix_id"):
+            if human:
+                return "needs_human"
+            if check.get("verdict_value") == "fail":
+                return "rejected"
+            if check.get("verdict_value") != "pass":
+                return "unverified"
+            return "passed" if result.get("validation") == "passed" else "reviewed"
+        directory = directory.parent / check["autofix_id"]
+        result = read_status(directory)

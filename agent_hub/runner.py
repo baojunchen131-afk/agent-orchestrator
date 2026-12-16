@@ -114,6 +114,10 @@ def run(task_dir: Path) -> int:
         "status": status, "exit_code": exit_code,
         "duration_s": round(time.time() - started, 1), "finished_at": time.time(),
     }
+    # 未登录时 worker 可能以退出码 0 结束但没有产出，此时按失败处理
+    if status == "succeeded" and _auth_failed(task_dir):
+        result["status"] = "failed"
+        result["error"] = "worker 未登录或凭据无效（Authentication required），请先登录"
     if meta.get("worker") == "claude" and meta.get("review_of") and result["status"] == "succeeded":
         # 审查不通过时自动交回 Kiro 修复；需要人决定的问题只记录
         try:
@@ -123,7 +127,7 @@ def run(task_dir: Path) -> int:
             v = parse_output("claude", (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"))["extra"].get("verdict")
             if v and any(i.get("needs_human") for i in v["issues"]):
                 result["needs_human"] = True
-            write_json(task_dir / "result.json", result)  # 先写结果：after_review 要读本任务的结论
+            result["verdict_value"] = v["verdict"] if v else None
             result.update(hub.after_review(task_dir.name, load_settings()))
         except Exception as exc:  # noqa: BLE001
             result["autofix_skipped"] = f"启动自动修复出错: {exc}"
@@ -152,10 +156,37 @@ def run(task_dir: Path) -> int:
             if reason:
                 result["error"] = f"Kiro 网络中断：{reason}" + (f"（已自动续跑 {len(resumes)} 次）" if resumes else "")
                 result["resumable"] = bool(session_id)
-    # 未登录时 worker 可能以退出码 0 结束但没有产出，此时按失败处理
-    if status == "succeeded" and _auth_failed(task_dir):
-        result["status"] = "failed"
-        result["error"] = "worker 未登录或凭据无效（Authentication required），请先登录"
+    if meta["worker"] == "kiro" and not result.get("resumable"):
+        stopped = _stop_children(task_dir)
+        if stopped:
+            result.update(cancelled_children=stopped)
+            if result["status"] == "succeeded":
+                result.update(status="failed", error="主控退出时子任务尚未完成")
+    if result["status"] == "succeeded" and meta.get("tests"):
+        (task_dir / "validating").touch()
+        result["validation"] = "passed"
+        with (task_dir / "validation.log").open("wb") as log:
+            for cmd in meta["tests"]:
+                try:
+                    if cancelled or time.time() >= deadline:
+                        code, expired = None, True
+                    else:
+                        if meta.get("sandboxed"):
+                            from agent_hub import sandbox
+                            cmd = sandbox.wrap(cmd, task_dir / "sandbox.sb")
+                        proc = subprocess.Popen(cmd, cwd=meta["cwd"], stdin=subprocess.DEVNULL,
+                                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                        code, expired = _wait(proc, deadline)
+                except OSError as exc:
+                    log.write(str(exc).encode())
+                    code, expired = -1, False
+                if cancelled or expired or code:
+                    result.update(status="cancelled" if cancelled else "timeout" if expired else "failed",
+                                  validation="failed", error=f"验收未通过 ({code}): {cmd[0]}，见 validation.log")
+                    break
+        with (task_dir / "validation.log").open("rb") as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 4000))
+            result["validation_tail"] = log.read().decode(errors="replace")
     if meta.get("agent_file"):
         # 本任务专用的 agent 配置只在运行期间需要；保留一份副本在任务目录里便于事后查看权限
         agent = Path(meta["agent_file"])
@@ -164,7 +195,7 @@ def run(task_dir: Path) -> int:
             agent.unlink()
         except OSError:
             pass
-    if meta.get("worker") == "kiro" and status == "succeeded":
+    if meta.get("worker") == "kiro" and result["status"] == "succeeded":
         try:
             from agent_hub.hub import report_human_items
             from agent_hub.workers import parse_output
@@ -173,7 +204,7 @@ def run(task_dir: Path) -> int:
                 result["needs_human"] = True
         except OSError:
             pass
-    if meta.get("worker") == "kiro" and status == "succeeded":
+    if meta.get("worker") == "kiro" and result["status"] == "succeeded":
         # 独立审查：用另一个模型家族、新的上下文看 diff；失败只记录原因，不影响 Kiro 任务本身的状态
         try:
             from agent_hub import hub
@@ -181,12 +212,7 @@ def run(task_dir: Path) -> int:
             result.update(hub.start_review(task_dir.name, load_settings()))
         except Exception as exc:  # noqa: BLE001  审查出错不能让结果写不出来
             result["review_skipped"] = f"启动审查出错: {exc}"
-    if meta.get("worker") == "kiro" and not result.get("resumable"):
-        # 主控结束（包括超时、取消）后，它派出的子任务不应继续无人看管地运行。
-        # 网络中断且可以继续时保留子任务，用户点“继续”后 Kiro 接着等它们。
-        stopped = _stop_children(task_dir)
-        if stopped:
-            result["cancelled_children"] = stopped
+    result.update(finished_at=time.time(), duration_s=round(time.time() - started, 1))
     write_json(task_dir / "result.json", result)
     return 0
 

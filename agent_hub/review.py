@@ -6,6 +6,9 @@
 from __future__ import annotations
 
 import subprocess
+import os
+import tempfile
+import hashlib
 from pathlib import Path
 
 MAX_DIFF_CHARS = 120_000
@@ -24,46 +27,60 @@ def _git(cwd: Path, *args: str) -> str:
                           stdin=subprocess.DEVNULL, check=True).stdout
 
 
-def _changed_files(cwd: Path) -> list[str]:
-    out = _git(cwd, "status", "--porcelain", "--untracked-files=all", "--", ".")
-    return sorted(line[3:] for line in out.splitlines() if len(line) > 3)
+def _untracked(cwd: Path) -> dict:
+    paths = _git(cwd, "ls-files", "--others", "--exclude-standard", "-z", "--", ".")
+    result = {}
+    for name in paths.split("\0"):
+        if not name or _is_artifact(name):
+            continue
+        path = cwd / name
+        if path.is_symlink():
+            result[name] = "link:" + os.readlink(path)
+        elif path.is_file():
+            with path.open("rb") as f:
+                result[name] = hashlib.file_digest(f, "sha256").hexdigest()
+    return result
 
 
 def baseline(cwd: Path) -> dict | None:
-    """派发 Kiro 任务时记录：git 根目录、HEAD、当时已经有改动的文件（审查时排除）。不是 git 仓库返回 None。"""
     try:
         root = _git(cwd, "rev-parse", "--show-toplevel").strip()
-        head = _git(cwd, "rev-parse", "HEAD").strip()
-        return {"root": root, "head": head, "dirty_before": _changed_files(cwd)}
-    except (OSError, subprocess.SubprocessError):
+    except subprocess.CalledProcessError:
         return None
+    head = _git(cwd, "rev-parse", "HEAD").strip()
+    # Snapshot tracked working files, preserving the user's actual staging area.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+
+        def index(*args):
+            return subprocess.run(["git", *args], cwd=cwd, env=env, check=True,
+                                  capture_output=True, text=True, timeout=60).stdout.strip()
+
+        index("read-tree", _git(cwd, "write-tree").strip())
+        index("add", "-u", "--", ".")
+        tree = index("write-tree")
+    return {"root": root, "head": head, "tree": tree, "untracked": _untracked(cwd)}
 
 
 def collect_changes(cwd: Path, base: dict) -> dict:
-    """返回 {files, untracked, diff, truncated}。files 只含 Kiro 任务期间新出现改动的文件。"""
-    before = set(base.get("dirty_before") or [])
-    status = _git(cwd, "status", "--porcelain", "--untracked-files=all", "--", ".")
-    files, untracked = [], []
-    for line in status.splitlines():
-        if len(line) <= 3:
-            continue
-        path = line[3:]
-        if path in before or _is_artifact(path):
-            continue
-        files.append(path)
-        if line.startswith("??"):
-            untracked.append(path)
-    committed = _git(cwd, "diff", "--name-only", base["head"], "HEAD", "--", ".").split()
-    files = sorted(set(files) | {f for f in committed if f not in before and not _is_artifact(f)})
-    tracked = [f for f in files if f not in untracked]
-    diff = _git(cwd, "diff", base["head"], "--", *tracked) if tracked else ""
-    truncated = len(diff) > MAX_DIFF_CHARS
-    return {"files": files, "untracked": untracked, "diff": diff[:MAX_DIFF_CHARS], "truncated": truncated}
+    tree = base.get("tree", base["head"])
+    previous = base.get("untracked", {})
+    current = _untracked(cwd)
+    new = sorted(k for k in current if current[k] != previous.get(k))
+    removed = sorted(previous.keys() - current.keys())
+    args = ["diff", "--relative", "--no-renames", "--no-ext-diff", "--no-textconv"]
+    names = _git(cwd, *args, "--name-only", "-z", tree, "--", ".")
+    tracked = [n for n in names.split("\0") if n and not _is_artifact(n)]
+    diff = _git(cwd, "--literal-pathspecs", *args, tree, "--", *tracked) if tracked else ""
+    if removed:
+        diff += "\n原未跟踪文件已删除或纳入版本控制：" + repr(removed)
+    return {"files": sorted(set(tracked + new + removed)), "untracked": new,
+            "diff": diff[:MAX_DIFF_CHARS], "truncated": len(diff) > MAX_DIFF_CHARS}
 
 
 def build_prompt(task: str, cwd: Path, base: dict, changes: dict) -> str:
     untracked = "\n".join(f"- {f}" for f in changes["untracked"]) or "（无）"
-    note = ("\n（diff 超过长度上限已截断，其余部分用 `git diff " + base["head"][:12] + " -- <文件>` 查看）"
+    note = ("\n（diff 超过长度上限已截断，其余部分用 `git diff " + base.get("tree", base["head"])[:12] + " -- <文件>` 查看）"
             if changes["truncated"] else "")
     return f"""你是独立代码审查员。另一个 agent 刚刚按下面的任务修改了代码，你看不到它的思路和汇报，只看结果。
 你的目标是找出不通过的证据，而不是证明它没问题。不要修改任何文件（你也没有写权限）。
@@ -73,7 +90,7 @@ def build_prompt(task: str, cwd: Path, base: dict, changes: dict) -> str:
 
 ## 目标目录
 {cwd}
-基线提交：{base["head"]}
+基线树：{base.get("tree", base["head"])}
 
 ## 新增的未跟踪文件（diff 里不包含，请用 Read 查看）
 {untracked}

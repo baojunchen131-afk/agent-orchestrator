@@ -570,6 +570,7 @@ async def test_review_fail_autofix_then_pass(kiro_settings, monkeypatch):
     assert d2["fix_round"] == 1 and d2["source"] == "autofix" and d2["continue_of"] == t["task_id"]
     assert "--resume-id" in d2["argv"]
     r2 = await finish(k2["review_id"], s)          # 再次审查：已修复，通过
+    assert hub.get(t["task_id"], s)["delivery"] == "reviewed"
     assert r2["verdict"]["verdict"] == "pass" and not r2.get("autofix_id")
     rp = (hub.task_path(k2["review_id"], s) / "stdin.txt").read_text()
     assert "独立审查" not in rp.split("## 目标目录")[0]  # 审查问题没有混进“原始任务”
@@ -639,3 +640,51 @@ async def test_kiro_sandbox_blocks_shell_redirect(kiro_settings, tmp_path):
     finally:
         import shutil
         shutil.rmtree(outside, ignore_errors=True)
+
+
+def test_review_incremental_dirty_and_unicode(settings):
+    from agent_hub import review
+    root = settings.allowed_roots[0]
+    _git_repo(root)
+    (root / "old.py").write_text("before\n")
+    (root / "中文 文件").write_text("before")
+    base = review.baseline(root)
+    assert not review.collect_changes(root, base)["files"]
+    (root / "old.py").write_text("after\n")
+    (root / "中文 文件").write_text("after")
+    changes = review.collect_changes(root, base)
+    assert changes["files"] == ["old.py", "中文 文件"]
+    assert "-before" in changes["diff"] and "+after" in changes["diff"]
+
+
+async def test_git_exclusive(settings):
+    _git_repo(workdir(settings))
+    task = hub.delegate("dsh", "SLEEP", workdir(settings), None, settings)
+    try:
+        with pytest.raises(hub.HubError, match="工作区"):
+            hub.delegate("dsh", "other", workdir(settings), None, settings)
+    finally:
+        hub.cancel(task["task_id"], settings)
+
+
+@pytest.mark.parametrize("exit_code", [0, 2])
+async def test_isolated_validation(kiro_settings, monkeypatch, exit_code):
+    import json
+    s = _review_settings(kiro_settings, monkeypatch)
+    parent = s.allowed_roots[0]
+    project = parent / "demo"
+    project.mkdir()
+    _git_repo(project)
+    s.home.mkdir(exist_ok=True)
+    config = {"worktree": True, "tests": [[sys.executable, "-c", f"print('checked');exit({exit_code})"]]}
+    (s.home / "projects.json").write_text(json.dumps({str(project): config}))
+    t = hub.delegate("kiro", "WRITE", str(project), None, s, source="web")
+    info = await finish(t["task_id"], s)
+    assert (Path(t["cwd"]) / "new_file.py").exists(), info
+    assert not (project / "new_file.py").exists()
+    assert "checked" in info["validation_tail"]
+    if exit_code:
+        assert info["delivery"] == "failed" and not info.get("review_id")
+    else:
+        await finish(info["review_id"], s)
+        assert hub.get(t["task_id"], s)["delivery"] == "passed"

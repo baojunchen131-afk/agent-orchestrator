@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from . import models, review, sandbox
+from . import lifecycle, models, review, sandbox
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
                       kiro_prompt,
@@ -207,6 +207,8 @@ def running_count(settings: Settings, kiro: bool | None = None) -> int:
     for d in tasks_dir(settings).iterdir():
         if not d.is_dir() or (kiro is not None and (_worker_of(d) == "kiro") != kiro):
             continue
+        if kiro is False and _worker_of(d) == "claude":
+            continue
         if _status(d)["status"] == "running":
             count += 1
     return count
@@ -262,7 +264,7 @@ def delegate(
             raise HubError(f"目标项目目录 {workdir} 在只读参考目录内，Kiro 不能修改它")
         argv = stdin_text = None  # 需要 task_id 生成专用 agent，在锁内拼装
         # 结束后用来生成审查用的 diff；继续任务沿用原任务的基线，审查覆盖所有轮次的改动
-        git_base = (continue_info or {}).get("git_base") or review.baseline(workdir)
+        git_base = (continue_info or {}).get("git_base")
     else:
         git_base = None
         run_dir = workdir
@@ -278,12 +280,52 @@ def delegate(
     with _lock(settings):
         if is_kiro and running_count(settings, kiro=True) >= settings.max_kiro_running:
             raise HubError(f"同时运行的 Kiro 主控任务已达上限 {settings.max_kiro_running}，请等待已有任务结束")
-        if not is_kiro and running_count(settings, kiro=False) >= settings.max_running:
+        if not is_kiro and not review_of and running_count(settings, kiro=False) >= settings.max_running:
             raise HubError(f"同时运行的 dsh / WorkBuddy 任务已达上限 {settings.max_running}，请等待已有任务结束")
         task_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{worker}-{secrets.token_hex(3)}"
         task_dir = tasks_dir(settings) / task_id
+        project = Path((continue_info or {}).get("project", workdir))
+        try:
+            cfg = lifecycle.policy(settings.home, project) if is_kiro else {}
+            if cfg.get("worktree") and not continue_info:
+                if review._git(workdir, "rev-parse", "--show-prefix").strip() or review._git(
+                    workdir, "status", "--porcelain"
+                ):
+                    raise HubError("独立工作树需要从干净的仓库根目录启动")
+                target = workdir.parent / f"agent-{task_id}"
+                if not any(target.is_relative_to(r) for r in settings.allowed_roots):
+                    raise HubError("独立工作树的同级目录需要在 allowed_roots 内")
+                check_not_protected(target, settings, worker)
+                if any(target.is_relative_to(r) for r in settings.read_only_roots):
+                    raise HubError("工作树位于只读目录")
+                review._git(workdir, "worktree", "add", "-b", f"agent/{task_id}", str(target), "HEAD")
+                workdir = target
+            git_root = next((d for d in (workdir, *workdir.parents) if (d / ".git").exists()), None)
+            if parent_id:
+                parent = _safe_meta(task_path(parent_id, settings))
+                if parent and _status(task_path(parent_id, settings))["status"] != "running":
+                    raise HubError("父任务已结束")
+                if parent.get("project") != parent.get("cwd") and parent.get("project"):
+                    if not workdir.is_relative_to(Path(parent["cwd"])):
+                        raise HubError("子任务必须在父任务独立工作树内执行")
+            if git_root and not review_of:
+                for other in tasks_dir(settings).iterdir():
+                    if not other.is_dir() or other.name == parent_id:
+                        continue
+                    active = _safe_meta(other)
+                    if active.get("git_root") != str(git_root) or _status(other)["status"] != "running":
+                        continue
+                    if source == "autofix" and active.get("review_of") == continue_info["task_id"]:
+                        continue
+                    raise HubError(f"Git 工作区正由 {other.name} 使用，请等待或使用独立工作树")
+            if is_kiro and not git_base:
+                git_base = review.baseline(workdir)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise HubError(f"无法准备工作区或验收配置: {exc}") from exc
         task_dir.mkdir()
         agent_file = None
+        if is_kiro and project != workdir:
+            settings = replace(settings, kiro_write_scope="target")
         if is_kiro:
             agent_root = (continue_info or {}).get("agent_root") or task_id
             agent_file = write_task_agent(settings, task_id, workdir, agent_task_id=agent_root)
@@ -312,6 +354,7 @@ def delegate(
             "timeout_s": timeout, "created_at": time.time(), "source": source, "model": used_model,
             "run_dir": str(run_dir), "parent_id": parent_id or None,
             "agent_file": str(agent_file) if agent_file else None,
+            "project": str(project), "tests": cfg.get("tests", []), "git_root": str(git_root) if git_root else None,
             "git_base": git_base, "review_of": review_of,
             "continue_of": (continue_info or {}).get("task_id"),
             "original_prompt": (continue_info or {}).get("original_prompt"),
@@ -373,7 +416,7 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
     return delegate("kiro", extra or "继续完成上一轮未完成的工作。", meta["cwd"], timeout_s or meta["timeout_s"],
                     settings, source=source,
                     continue_info={"task_id": task_id, "session_id": session_id, "agent_root": root,
-                                   "git_base": meta.get("git_base"), "original_prompt": original,
+                                   "project": meta.get("project", meta["cwd"]), "git_base": meta.get("git_base"), "original_prompt": original,
                                    "fix_round": fix_round})
 
 
@@ -471,6 +514,9 @@ def get(task_id: str, settings: Settings, tail_chars: int = 6000) -> dict:
     task_dir = task_path(task_id, settings)
     meta = _read_meta(task_dir)
     info = {"task_id": task_id, "worker": meta["worker"], "cwd": meta["cwd"], "model": meta.get("model") or "", **_status(task_dir)}
+    if meta["worker"] == "kiro":
+        info["delivery"] = lifecycle.delivery(task_dir, info, _status)
+        info["project"] = meta.get("project", meta["cwd"])
     if meta.get("parent_id"):
         info["parent_id"] = meta["parent_id"]
     if info["status"] == "running":
@@ -634,6 +680,7 @@ def _summary(task_dir: Path) -> dict | None:
     if not session_id and meta["worker"] in ("workbuddy", "claude", "dsh") and status["status"] != "running":
         session_id = _output_session(task_dir, meta["worker"])  # 兼容 runner 记录会话 id 之前的任务
     return {
+        "delivery": lifecycle.delivery(task_dir, status, _status) if meta["worker"] == "kiro" else None,
         "session_id": session_id or "",
         "task_id": task_dir.name, "worker": meta["worker"], "status": status["status"],
         "cwd": meta["cwd"], "prompt": (prompt.splitlines()[0] if prompt else "")[:80],
