@@ -68,6 +68,17 @@ def resolve_cwd(cwd: str, settings: Settings) -> Path:
     return path
 
 
+def _kiro_base_env(task_id: str) -> dict[str, str]:
+    """Kiro 进程的环境：不带 worker 的密钥（Kiro 用不到，带上的话它执行 env 就能看到）。
+
+    env 文件里有的密钥一律去掉；Kiro 拉起的 MCP server 会自己从 env 文件读，再注入给 dsh / WorkBuddy。
+    只存在于进程环境、env 文件里没有的密钥保留，否则 MCP server 拿不到。
+    """
+    from .config import SECRET_KEYS, read_env_file
+    in_file = set(read_env_file())
+    return {**{k: v for k, v in os.environ.items() if not (k in SECRET_KEYS and k in in_file)}, PARENT_ENV: task_id}
+
+
 def check_not_protected(path: Path, settings: Settings, worker: str = "") -> None:
     """工作目录不能是受保护目录或在其内部；默认也不能是 Kiro 运行目录本身、不能是受保护目录的上级。
 
@@ -303,7 +314,7 @@ def delegate(
             [sys.executable, "-m", "agent_hub.runner", str(task_dir)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True, cwd=str(Path(__file__).resolve().parents[1]),
-            env=(merge_env({**os.environ, **settings.extra_env, PARENT_ENV: task_id}, kiro_env(settings)) if is_kiro
+            env=(merge_env(_kiro_base_env(task_id), kiro_env(settings)) if is_kiro
                  else _claude_path_env(worker_env({**os.environ, **settings.extra_env})) if worker == "claude"
                  else worker_env({**os.environ, **settings.extra_env})),
         )
