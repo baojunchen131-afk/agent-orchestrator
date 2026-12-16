@@ -41,8 +41,8 @@ def create(root: Path, task_id: str, child: bool) -> Path:
     return target
 
 
-def release(root: Path, task_id: str, path: Path) -> None:
-    if path != destination(root, task_id, True) or path.resolve() != path or not (path / ".git").is_file():
+def release(root: Path, task_id: str, path: Path, *, child=True, expected_head=None) -> None:
+    if path != destination(root, task_id, child) or path.resolve() != path or not (path / ".git").is_file():
         raise ValueError("只能清理当前主控创建的子工作树")
     branch = f"agent/{task_id}"
     if git(path, "branch", "--show-current") != branch:
@@ -50,6 +50,8 @@ def release(root: Path, task_id: str, path: Path) -> None:
     if git(path, "status", "--porcelain", "--ignored", "--untracked-files=all"):
         raise ValueError("子工作树仍有修改或遗留文件，保留目录")
     head = git(path, "rev-parse", "HEAD")
+    if expected_head and head != expected_head:
+        raise ValueError("工作树已有新提交，保留目录")
     if git(root, "merge-base", head, "HEAD") != head:
         raise ValueError("子任务提交尚未合入主控，保留工作树")
     git(root, "worktree", "remove", str(path))

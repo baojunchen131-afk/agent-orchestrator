@@ -115,7 +115,7 @@ async def task_list(request, settings):
     status = qp.get("status") or None
     if worker and worker not in WORKERS:
         raise hub.HubError("worker 参数不合法")
-    if status and status not in hub.STATUSES:
+    if status and status not in hub.STATUSES + hub.lifecycle.DELIVERY_STATES:
         raise hub.HubError("status 参数不合法")
     limit = min(max(int(qp.get("limit", "100") or 100), 1), 500)
     return {"tasks": hub.list_tasks(settings, limit=limit, worker=worker, status=status, q=qp.get("q") or None)}

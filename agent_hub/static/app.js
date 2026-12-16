@@ -39,7 +39,7 @@ async function api(path, opts = {}) {
   const res = await fetch(path, init);
   let data = {};
   try { data = await res.json(); } catch (_) { /* 非 JSON */ }
-  if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
 
@@ -162,7 +162,8 @@ function renderOverview(box, data) {
       h("dl", { class: "facts" }, facts[name].flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, v)])),
       h("div", { class: "stats" },
         stat(x.total, "近 7 天任务"),
-        stat(x.success_rate === null ? "-" : `${Math.round(x.success_rate * 100)}%`, "成功率"),
+        stat(x.success_rate === null ? "-" : `${Math.round(x.success_rate * 100)}%`, "执行成功率"),
+        x.deliveries ? stat(Math.round(x.delivery_rate * 100) + "%", "主控交付通过率") : null,
         stat(fmtDur(x.avg_duration_s), "平均耗时"),
         x.running ? stat(x.running, "运行中") : null));
   };
@@ -199,7 +200,7 @@ function renderOverview(box, data) {
 function viewTasks() {
   const worker = h("select", {}, h("option", { value: "" }, "全部 worker"), h("option", { value: "kiro" }, "kiro"), h("option", { value: "codex" }, "Codex"), h("option", { value: "dsh" }, "dsh"), h("option", { value: "workbuddy" }, "workbuddy"), h("option", { value: "claude" }, "claude-bailian"));
   const status = h("select", {}, h("option", { value: "" }, "全部状态"),
-    Object.entries(STATUS_CN).map(([k, v]) => h("option", { value: k }, v)));
+    Object.entries({...STATUS_CN, succeeded: "执行成功（非主控）", ...DELIVERY_CN}).map(([k, v]) => h("option", { value: k }, v)));
   const q = h("input", { class: "search", placeholder: "搜索任务内容、任务 ID 或会话 ID", type: "search" });
   const tbody = h("tbody");
   const load = async () => {
@@ -301,6 +302,8 @@ function viewTask(taskId) {
         "退出码", t.exit_code ?? "-",
         ...(t.total_cost_usd !== undefined ? ["费用", `$${t.total_cost_usd}`] : []),
         ...(t.num_turns !== undefined ? ["轮数", t.num_turns] : []),
+        ...(t.missing_task ? ["缺失任务记录", t.missing_task] : []),
+        ...(t.pending_children?.length ? ["未确认停止", t.pending_children.join(", ")] : []),
         ...(t.error ? ["错误", h("span", { class: "bad" }, t.error)] : []),
         ...(t.continue_of ? ["继续自", h("a", { href: `#/tasks/${encodeURIComponent(t.continue_of)}`, class: "mono" }, t.continue_of)] : []),
         ...(t.continued_by?.length ? ["已继续为", h("span", {}, t.continued_by.map((id) => h("a", { href: `#/tasks/${encodeURIComponent(id)}`, class: "mono", style: "margin-right:8px" }, id)))] : []),
@@ -365,7 +368,7 @@ function viewTask(taskId) {
             h("thead", {}, h("tr", {}, ["状态", "worker", "模型", "任务", "耗时"].map((x) => h("th", { class: "nowrap" }, x)))),
             h("tbody", {}, kids.map((c) => h("tr", { class: "clickable", onclick: () => (location.hash = `#/tasks/${encodeURIComponent(c.task_id)}`) },
               h("td", {}, badge(c.status)), h("td", {}, workerTag(c.worker)), h("td", { class: "mono small nowrap" }, c.model || "默认"),
-              h("td", {}, c.prompt), h("td", { class: "nowrap" }, fmtDur(c.duration_s))))))
+              h("td", {}, (c.optional ? "[可选] " : "") + (c.retry_of ? "[重试 " + c.retry_of + "] " : "") + c.prompt), h("td", { class: "nowrap" }, fmtDur(c.duration_s))))))
             : h("p", { class: "muted" }, t.status === "running" ? "暂无。Kiro 派发子任务后会显示在这里。" : "主控没有派发子任务。"));
       }
       lastStatus = ["reviewing", "fixing", "validating"].includes(t.delivery) ? "running" : t.status;
@@ -381,19 +384,26 @@ function viewTask(taskId) {
           el.append(r.data);
           if (atBottom) el.scrollTop = el.scrollHeight;
         }
+        if (r.offset === offsets[stream]) return false;
         offsets[stream] = r.offset;
-        if (r.offset >= r.size) break;
+        if (r.offset >= r.size) return false;
       }
+      return true;
     } catch (_) { /* 详情加载失败时已经提示过 */ }
   };
 
+  let polling = false, backlog = true;
   const tick = async () => {
-    const before = lastStatus;
-    await Promise.all([pollLog("stdout", out), pollLog("stderr", err)]);
-    if (before === "running" || before === null) await loadDetail();
+    if (polling) return;
+    polling = true;
+    try {
+      if (lastStatus === "running" || lastStatus === null) await loadDetail();
+      const remaining = await Promise.all([pollLog("stdout", out), pollLog("stderr", err)]);
+      backlog = remaining.some(Boolean);
+    } finally { polling = false; }
   };
-  loadDetail().then(tick);
-  every(1500, () => { if (lastStatus === "running") tick(); });
+  tick();
+  every(1500, () => { if (lastStatus === "running" || backlog) tick(); });
 }
 
 // 审查结果：Kiro 任务显示审查状态和问题列表；审查任务本身显示结论

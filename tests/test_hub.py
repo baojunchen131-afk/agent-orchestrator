@@ -932,3 +932,129 @@ def test_review_index_independent_of_working_tree(settings, working):
     if working == "working\n":
         assert "+working" in changes["diff"]
     assert workspace.git(root, "show", ":old.py").strip() == "staged"
+
+
+def _record(settings, number, worker="dsh", result=None, **extra):
+    import json
+    directory = hub.tasks_dir(settings) / f"20261216-151515-{worker}-{number:06d}"
+    directory.mkdir()
+    meta = dict(id=directory.name, worker=worker, created_at=time.time(), cwd=workdir(settings),
+                prompt="sample", timeout_s=10, argv=[sys.executable, "-c", "pass"], **extra)
+    (directory / "meta.json").write_text(json.dumps(meta))
+    if result:
+        (directory / "result.json").write_text(json.dumps(result))
+    return directory
+
+
+async def test_required_optional_and_retry(settings, monkeypatch):
+    from agent_hub import runner
+    parent = _record(settings, 1, "kiro")
+    monkeypatch.setenv(hub.PARENT_ENV, parent.name)
+    async def dispatch(prompt, **kw):
+        task = hub.delegate("dsh", prompt, workdir(settings), None, settings, **kw)
+        return await finish(task["task_id"], settings)
+
+    failed = await dispatch("FAIL")
+    await dispatch("FAIL", optional=True)
+    retry = await dispatch("FAIL", retry_of=failed["task_id"])
+    await dispatch("ok", retry_of=retry["task_id"])
+    assert not runner._finish_children(parent)
+    with pytest.raises(hub.HubError, match="正在退出"):
+        await dispatch("late")
+
+
+def test_failed_child_blocks_validation(settings):
+    import subprocess
+    parent = _record(settings, 1, "codex", role="lead", tests=[[sys.executable, "-c", "pass"]])
+    (parent / "stdin.txt").write_text("ok")
+    import json
+    meta = json.loads((parent / "meta.json").read_text())
+    meta["argv"] = [sys.executable, str(ROOT / "tests/fake_codex.py"), "exec", "--json", "--sandbox", "workspace-write", "-"]
+    (parent / "meta.json").write_text(json.dumps(meta))
+    child = _record(settings, 2, result={"status": "failed"}, parent_id=parent.name)
+    subprocess.run([sys.executable, "-m", "agent_hub.runner", str(parent)], check=True)
+    info = hub.get(parent.name, settings)
+    assert info["codex_completed"] and "必需子任务" in info["error"]
+    assert info["failed_children"] == [child.name]
+    assert info["delivery"] == "failed" and "validation" not in info
+
+
+def test_child_cancel_before_pid(settings):
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    from agent_hub import runner
+    parent = _record(settings, 1, "kiro")
+    child = _record(settings, 2, parent_id=parent.name)
+    with ThreadPoolExecutor() as pool:
+        finished = pool.submit(runner._finish_children, parent)
+        for _ in range(100):
+            if (child / "cancel_requested").exists():
+                break
+            time.sleep(.02)
+        assert not finished.done()
+        subprocess.run([sys.executable, "-m", "agent_hub.runner", str(child)], check=True)
+        assert finished.result()["cancelled_children"] == [child.name]
+    assert hub.get(child.name, settings)["status"] == "cancelled"
+    assert not (child / "stdout.log").exists()
+
+
+def test_delivery_stats_and_missing_review(settings):
+    review = _record(settings, 1, "claude", result={"status": "succeeded", "verdict_value": "fail"})
+    parent = _record(settings, 2, "kiro", result={"status": "succeeded", "review_id": review.name})
+    assert not hub.list_tasks(settings, worker="kiro", status="succeeded")
+    assert hub.list_tasks(settings, status="rejected")[0]["task_id"] == parent.name
+    stats = hub.stats(settings)["workers"]["kiro"]
+    assert stats["success_rate"] == 1 and stats["delivery_rate"] == 0
+    review.rename(settings.home / "removed")
+    info = hub.detail(parent.name, settings)
+    assert info["delivery"] == "unverified" and info["missing_task"] == review.name
+    assert hub.list_tasks(settings, status="unverified")
+
+
+def test_long_dsh_log(settings):
+    import json
+    task = _record(settings, 1)
+    content = "字" * 30000
+    path = task / "stdout.log"
+    path.write_text(json.dumps({"type": "text", "text": content}, ensure_ascii=False))
+    assert hub.read_log(task.name, "stdout", 0, settings)["offset"] == 0
+    with path.open("a") as f:
+        f.write('\n{"type":"text","text":"tail"}')
+    first = hub.read_log(task.name, "stdout", 0, settings)
+    assert first["data"] == content
+    (task / "result.json").write_text('{"status":"succeeded"}')
+    last = hub.read_log(task.name, "stdout", first["offset"], settings)
+    assert last["data"] == "tail" and last["offset"] == last["size"]
+
+
+@pytest.mark.parametrize("stage", ["baseline", "launch", "dirty"])
+def test_dispatch_rollback(settings, monkeypatch, stage):
+    import json
+    from agent_hub import workspace
+    project = settings.allowed_roots[0] / "project"
+    project.mkdir()
+    _git_repo(project)
+    settings.home.mkdir()
+    (settings.home / "projects.json").write_text(json.dumps({str(project): {"worktree": True}}))
+    original = hub.subprocess.Popen
+    def launch(argv, *args, **kwargs):
+        if "agent_hub.runner" in argv:
+            raise OSError("mock launch")
+        return original(argv, *args, **kwargs)
+    def baseline(path):
+        if stage == "dirty":
+            (path / "new").write_text("keep")
+        raise OSError("mock baseline")
+    if stage == "launch":
+        monkeypatch.setattr(hub.subprocess, "Popen", launch)
+    else:
+        monkeypatch.setattr(hub.review, "baseline", baseline)
+    with pytest.raises(hub.HubError, match="mock|保留"):
+        hub.delegate("codex-lead", "test", str(project), None, settings, source="web")
+    trees = list(project.parent.glob("agent-*"))
+    if stage == "dirty":
+        assert (trees[0] / "new").read_text() == "keep"
+    else:
+        assert not trees and not workspace.git(project, "branch", "--list", "agent/*")
+    if stage == "launch":
+        assert hub.list_tasks(settings)[0]["status"] == "failed"

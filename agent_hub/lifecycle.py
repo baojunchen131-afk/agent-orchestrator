@@ -19,13 +19,20 @@ def policy(home: Path, project: Path):
     return cfg
 
 
-def delivery(directory, result, read_status):
+DELIVERY_STATES = ("validating", "reviewing", "fixing", "needs_human", "unverified", "reviewed", "rejected", "passed")
+
+
+def delivery(directory, result, read_status, details=None):
     seen = set()
     human = False
     while True:
         if directory in seen:
             return "failed"
         seen.add(directory)
+        if result.get("missing"):
+            if details is not None:
+                details["missing_task"] = result["missing"]
+            return "unverified"
         status = result["status"]
         if status == "running":
             if (directory / "validating").exists():
@@ -42,6 +49,8 @@ def delivery(directory, result, read_status):
                 return "unverified"
             return "passed" if result.get("validation") == "passed" else "unverified"
         check = read_status(directory.parent / review)
+        if check.get("missing") and details is not None:
+            details["missing_task"] = check["missing"]
         if check["status"] == "running":
             return "reviewing"
         if check["status"] != "succeeded":

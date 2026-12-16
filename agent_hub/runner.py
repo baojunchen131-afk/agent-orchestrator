@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import signal
@@ -54,7 +55,15 @@ def run(task_dir: Path) -> int:
 
     # 先装好处理器再写 pid：hub 只有读到 pid 才会发取消信号，这样信号不会落在空窗期
     signal.signal(signal.SIGTERM, on_cancel)
-    (task_dir / "runner.pid").write_text(str(os.getpid()))
+    pid = task_dir / "runner.pid"
+    pid.with_suffix(".tmp").write_text(str(os.getpid()))
+    pid.with_suffix(".tmp").replace(pid)
+    if cancelled or (task_dir / "cancel_requested").exists():
+        if meta.get("agent_file"):
+            Path(meta["agent_file"]).unlink(missing_ok=True)
+        write_json(task_dir / "result.json", {"status": "cancelled", "exit_code": None,
+                   "duration_s": 0, "finished_at": time.time()})
+        return 0
 
     with (
         open(task_dir / "stdout.log", "wb") as out,
@@ -179,11 +188,15 @@ def run(task_dir: Path) -> int:
                 result["error"] = f"Kiro 网络中断：{reason}" + (f"（已自动续跑 {len(resumes)} 次）" if resumes else "")
                 result["resumable"] = bool(session_id)
     if lead and not result.get("resumable"):
-        stopped = _stop_children(task_dir)
-        if stopped:
-            result.update(cancelled_children=stopped)
+        children = _finish_children(task_dir)
+        result.update(children)
+        if children.get("pending_children") or children.get("failed_children"):
             if result["status"] == "succeeded":
-                result.update(status="failed", error="主控退出时子任务尚未完成")
+                result["status"] = "failed"
+            reason = "等待子任务停止超时" if children.get("pending_children") else "必需子任务未成功"
+            result.setdefault("error", reason + "：" + ", ".join(children.get("pending_children") or children["failed_children"]))
+        if cancelled:
+            result["status"] = "cancelled"
     if result["status"] == "succeeded" and meta.get("tests"):
         (task_dir / "validating").touch()
         result["validation"] = "passed"
@@ -315,20 +328,46 @@ def _find_kiro_session(meta: dict) -> str | None:
     return cands[0].get("sessionId") if cands else None
 
 
-def _stop_children(task_dir: Path) -> list[str]:
-    stopped = []
+def _finish_children(task_dir: Path) -> dict:
+    from .hub import _safe_meta, _status
+
+    # 与派发共享锁，关闭入口后不会再有新子任务落在扫描窗口之外。
+    with (task_dir.parent / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        (task_dir / "closing").touch()
+    children = {}
     for child in task_dir.parent.iterdir():
-        if not child.is_dir() or child == task_dir or (child / "result.json").exists():
+        if child.is_dir() and child != task_dir:
+            meta = _safe_meta(child)
+            if meta.get("parent_id") == task_dir.name:
+                children[child.name] = meta
+
+    pending = set()
+    for name in children:
+        child = task_dir.parent / name
+        if _status(child)["status"] != "running":
             continue
+        pending.add(name)
+        (child / "cancel_requested").touch()
         try:
-            child_meta = json.loads((child / "meta.json").read_text(encoding="utf-8"))
-            if child_meta.get("parent_id") != task_dir.name:
-                continue
             os.kill(int((child / "runner.pid").read_text()), signal.SIGTERM)
-            stopped.append(child.name)
-        except (OSError, ValueError, json.JSONDecodeError):
-            continue
-    return stopped
+        except (OSError, ValueError):
+            pass  # 尚无 PID 时，Runner 启动后会先检查取消标记。
+    stopped = sorted(pending)
+    deadline = time.monotonic() + KILL_GRACE_S + 6
+    while pending and time.monotonic() < deadline:
+        pending = {name for name in pending if _status(task_dir.parent / name)["status"] == "running"}
+        if pending:
+            time.sleep(0.05)
+
+    succeeded = {name for name in children if _status(task_dir.parent / name)["status"] == "succeeded"}
+    resolved = set(succeeded)
+    for name in succeeded:
+        while (name := children[name].get("retry_of")) in children and name not in resolved:
+            resolved.add(name)
+    failed = sorted(name for name, meta in children.items() if not meta.get("optional") and name not in resolved)
+    return {k: v for k, v in (("cancelled_children", stopped), ("pending_children", sorted(pending)),
+                              ("failed_children", failed)) if v}
 
 
 def _auth_failed(task_dir: Path) -> bool:

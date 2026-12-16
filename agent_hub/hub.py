@@ -19,7 +19,7 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from pathlib import Path
 
@@ -177,7 +177,11 @@ def _status(task_dir: Path) -> dict:
     pid_file = task_dir / "runner.pid"
     if not pid_file.exists():
         # runner 刚启动、还没写 pid；超过 30 秒仍没有则视为丢失
-        if time.time() - task_dir.stat().st_mtime < 30:
+        try:
+            age = time.time() - task_dir.stat().st_mtime
+        except FileNotFoundError:
+            return {"status": "lost", "missing": task_dir.name}
+        if age < 30:
             return {"status": "running"}
     elif _pid_alive(pid_file):
         return {"status": "running"}
@@ -235,10 +239,35 @@ def resolve_model(worker: str, model: str | None, settings: Settings) -> tuple[S
     return replace(settings, **{field: model}), model
 
 
+def _rollback_tree(root, task_id, path, child, head):
+    try:
+        workspace.release(root, task_id, path, child=child, expected_head=head)
+        git_ref = f"refs/heads/agent/{task_id}"
+        workspace.git(root, "update-ref", "-d", git_ref, head)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise HubError(f"派发失败，请检查保留的工作树或分支 {path}：{exc}") from exc
+
+
+def _discard_unpublished(directory):
+    if (directory / "meta.json").exists():
+        return
+    for file in ("stdin.txt", "sandbox.sb"):
+        (directory / file).unlink(missing_ok=True)
+    if not any(directory.iterdir()):
+        directory.rmdir()
+
+
+def _dispatch_failed(directory, exc):
+    from .runner import write_json
+    write_json(directory / "result.json", {"status": "failed", "finished_at": time.time(),
+               "error": f"Runner 启动失败：{exc}", "exit_code": None})
+
+
 def delegate(
     worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp",
     model: str | None = None, review_of: str | None = None, continue_info: dict | None = None,
     isolate: bool = False, reviewer: str = "auto", economy: bool = False, preferred_worker: str = "auto",
+    optional: bool = False, retry_of: str | None = None,
 ) -> dict:
     aliases = {"claude-bailian": "claude", "claude-bailian-lead": "claude-lead"}
     if not all(isinstance(x, str) for x in (worker, reviewer, preferred_worker)):
@@ -322,7 +351,9 @@ def delegate(
             routing.reviewer({"worker": worker, "model": used_model, "reviewer": reviewer}, settings)
         except ValueError as exc:
             raise HubError(str(exc)) from exc
-    with _lock(settings):
+    if not isinstance(optional, bool) or ((optional or retry_of) and not parent_id):
+        raise HubError("只有子任务可设置 optional 或 retry_of")
+    with _lock(settings), ExitStack() as rollback:
         if controller and running_count(settings, kiro=True) >= settings.max_kiro_running:
             raise HubError(f"百炼 / Codex / Kiro 主控共享并发已达上限 {settings.max_kiro_running}，请等待已有任务结束")
         if not controller and not review_of and running_count(settings, kiro=False) >= settings.max_running:
@@ -337,6 +368,14 @@ def delegate(
                 parent = _safe_meta(task_path(parent_id, settings))
                 if not routing.lead(parent):
                     raise HubError("缺少有效主控")
+                if (task_dir.parent / parent_id / "closing").exists():
+                    raise HubError("主控正在退出")
+                if retry_of:
+                    prior = task_path(retry_of, settings)
+                    previous = _safe_meta(prior)
+                    if previous.get("parent_id") != parent_id or _status(prior)["status"] in ("running", "succeeded"):
+                        raise HubError("只能重试同一主控已失败的子任务")
+                    optional = previous.get("optional", False)
                 if economy:
                     key = parent.get("agent_root") or parent_id
                     count = sum(1 for d in tasks_dir(settings).iterdir() if d.is_dir()
@@ -369,7 +408,10 @@ def delegate(
                 check_not_protected(target, settings, worker)
                 if any(target.is_relative_to(r) for r in settings.read_only_roots):
                     raise HubError("工作树位于只读目录")
-                workdir = workspace.create(workdir, task_id, isolate)
+                root = workdir
+                head = workspace.git(root, "rev-parse", "HEAD")
+                workdir = workspace.create(root, task_id, isolate)
+                rollback.callback(_rollback_tree, root, task_id, workdir, isolate, head)
             git_root = workspace.root_of(workdir)
             if not is_kiro:
                 run_dir = workdir
@@ -403,6 +445,7 @@ def delegate(
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise HubError(f"无法准备工作区或验收配置: {exc}") from exc
         task_dir.mkdir()
+        rollback.callback(_discard_unpublished, task_dir)
         agent_file = None
         if is_kiro and project != workdir:
             settings = replace(settings, kiro_write_scope="target")
@@ -412,6 +455,7 @@ def delegate(
             if preferred_worker != "auto":
                 instruction = f"用户指定执行者 {preferred_worker}，派发时只选它。\n" + instruction
             agent_file = write_task_agent(settings, task_id, workdir, agent_task_id=agent_root)
+            rollback.callback(Path(agent_file).unlink, missing_ok=True)
             if continue_info:
                 argv, stdin_text = build_command(worker, "", settings, kiro_agent=task_agent_name(agent_root))
                 argv = kiro_resume_argv(argv, continue_info["session_id"],
@@ -449,7 +493,7 @@ def delegate(
             "requested": requested, "route_reason": reason, "reviewer": reviewer, "economy": economy,
             "review_root": (_safe_meta(task_path(review_of, settings)).get("agent_root") or review_of) if review_of else None,
             "budget_root": (parent.get("agent_root") or parent_id) if parent_id else None,
-            "isolated_child": isolate,
+            "isolated_child": isolate, "optional": optional, "retry_of": retry_of,
             "project": str(project), "tests": cfg.get("tests", []), "git_root": str(git_root) if git_root else None,
             "git_base": git_base, "review_of": review_of,
             "continue_of": (continue_info or {}).get("task_id"),
@@ -462,15 +506,20 @@ def delegate(
         }
         (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         # 密钥只通过环境变量传给 runner/worker，不写进任何文件
-        subprocess.Popen(
-            [sys.executable, "-m", "agent_hub.runner", str(task_dir)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True, cwd=str(Path(__file__).resolve().parents[1]),
-            env=(merge_env(_kiro_base_env(task_id), kiro_env(settings)) if is_kiro
-                 else codex.environment(task_dir, settings.codex_proxy) if worker == "codex"
-                 else _claude_path_env(worker_env({**os.environ, **settings.extra_env})) if worker == "claude"
-                 else worker_env({**os.environ, **settings.extra_env})),
-        )
+        try:
+            subprocess.Popen(
+                [sys.executable, "-m", "agent_hub.runner", str(task_dir)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True, cwd=str(Path(__file__).resolve().parents[1]),
+                env=(merge_env(_kiro_base_env(task_id), kiro_env(settings)) if is_kiro
+                     else codex.environment(task_dir, settings.codex_proxy) if worker == "codex"
+                     else _claude_path_env(worker_env({**os.environ, **settings.extra_env})) if worker == "claude"
+                     else worker_env({**os.environ, **settings.extra_env})),
+            )
+        except Exception as exc:
+            _dispatch_failed(task_dir, exc)
+            raise HubError(f"Runner 启动失败：{exc}") from exc
+        rollback.pop_all()
     return {"task_id": task_id, "worker": worker, "cwd": str(workdir), "timeout_s": timeout,
             **({"branch": f"agent/{task_id}"} if isolate else {}),
             "model": used_model or "默认", "status": "running"}
@@ -667,7 +716,7 @@ def get(task_id: str, settings: Settings, tail_chars: int = 6000) -> dict:
                 route_reason=meta.get("route_reason"), economy=meta.get("economy", False),
                 preferred_worker=meta.get("preferred_worker", "auto"), requested=meta.get("requested"), reviewer=meta.get("reviewer", "auto"))
     if routing.lead(meta):
-        info["delivery"] = lifecycle.delivery(task_dir, info, _status)
+        info["delivery"] = lifecycle.delivery(task_dir, info, _status, info)
         info["project"] = meta.get("project", meta["cwd"])
     if meta.get("parent_id"):
         info["parent_id"] = meta["parent_id"]
@@ -779,6 +828,7 @@ def read_log(task_id: str, stream: str, offset: int, settings: Settings) -> dict
     task_dir = task_path(task_id, settings)
     path = task_dir / f"{stream}.log"
     data = b""
+    status = _status(task_dir)["status"]
     size = path.stat().st_size if path.exists() else 0
     offset = max(0, min(offset, size))
     if size > offset:
@@ -803,7 +853,15 @@ def read_log(task_id: str, stream: str, offset: int, settings: Settings) -> dict
     if stream == "stdout" and _read_meta(task_dir)["worker"] == "dsh" and text.lstrip().startswith("{"):
         # dsh 的 --json 事件流：只处理完整的行，转成可读文本；没读完的半行留到下次
         last_nl = data.rfind(b"\n")
-        data = data[: last_nl + 1] if last_nl != -1 else b""
+        if last_nl >= 0:
+            data = data[:last_nl + 1]
+        else:
+            # 事件可跨越多个块。活动任务的半行等到换行或任务结束再消费。
+            with path.open("rb") as log:
+                log.seek(offset)
+                data = log.readline(size - offset)
+            if status == "running" and not data.endswith(b"\n"):
+                data = b""
         text = ""
         for line in data.decode("utf-8", errors="replace").splitlines():
             try:
@@ -813,7 +871,7 @@ def read_log(task_id: str, stream: str, offset: int, settings: Settings) -> dict
                 text += line + "\n"
     return {
         "data": text, "offset": offset + len(data),
-        "size": size, "status": _status(task_dir)["status"],
+        "size": size, "status": status,
     }
 
 
@@ -829,6 +887,7 @@ def cancel(task_id: str, settings: Settings) -> dict:
     task_dir = task_path(task_id, settings)
     if _status(task_dir)["status"] != "running":
         return get(task_id, settings)
+    (task_dir / "cancel_requested").touch()
     pid_file = task_dir / "runner.pid"
     for _ in range(50):  # 刚派发的任务，runner 可能还没写出 pid
         if pid_file.exists() and pid_file.read_text().strip():
@@ -857,7 +916,7 @@ def _summary(task_dir: Path) -> dict | None:
         session_id = _output_session(task_dir, meta["worker"])  # 兼容 runner 记录会话 id 之前的任务
     return {
         "delivery": lifecycle.delivery(task_dir, status, _status) if routing.lead(meta) else None,
-        "role": meta.get("role"),
+        "role": meta.get("role"), "optional": meta.get("optional", False), "retry_of": meta.get("retry_of"),
         "session_id": session_id or "",
         "task_id": task_dir.name, "worker": meta["worker"], "status": status["status"],
         "cwd": meta["cwd"], "prompt": (prompt.splitlines()[0] if prompt else "")[:80],
@@ -963,7 +1022,7 @@ def list_tasks(
         if worker and f"-{worker}-" not in d.name:
             continue
         item = _summary(d)
-        if item is None or (status and item["status"] != status):
+        if item is None or (status and (item["delivery"] or item["status"]) != status):
             continue
         if q:
             # 按任务内容、任务 id、会话 id 搜索
@@ -983,7 +1042,7 @@ def stats(settings: Settings, days: int = 7) -> dict:
     """按 worker 和按天汇总：数量、状态分布、成功率、平均耗时、WorkBuddy 费用。"""
     now = time.time()
     since = now - days * 86400
-    per_worker = {w: {"total": 0, **{s: 0 for s in STATUSES}, "durations": [], "cost_usd": 0.0} for w in WORKERS}
+    per_worker = {w: {"total": 0, "deliveries": 0, "passed": 0, **{s: 0 for s in STATUSES}, "durations": [], "cost_usd": 0.0} for w in WORKERS}
     day_keys = [time.strftime("%Y-%m-%d", time.localtime(now - i * 86400)) for i in reversed(range(days))]
     per_day = {k: {w: 0 for w in WORKERS} for k in day_keys}
     for d in tasks_dir(settings).iterdir():
@@ -994,6 +1053,9 @@ def stats(settings: Settings, days: int = 7) -> dict:
             continue
         w = per_worker[item["worker"]]
         w["total"] += 1
+        if item["delivery"] and item["delivery"] not in ("running", "validating", "reviewing", "fixing"):
+            w["deliveries"] += 1
+            w["passed"] += int(item["delivery"] == "passed")
         w[item["status"]] = w.get(item["status"], 0) + 1
         if item["duration_s"] is not None:
             w["durations"].append(item["duration_s"])
@@ -1013,6 +1075,7 @@ def stats(settings: Settings, days: int = 7) -> dict:
         finished = w["total"] - w["running"]
         result[name] = {
             **w,
+            "delivery_rate": round(w["passed"] / w["deliveries"], 3) if w["deliveries"] else None,
             "success_rate": round(w["succeeded"] / finished, 3) if finished else None,
             "avg_duration_s": round(sum(durations) / len(durations), 1) if durations else None,
             "cost_usd": round(w["cost_usd"], 4),
