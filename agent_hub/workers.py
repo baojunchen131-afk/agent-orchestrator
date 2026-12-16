@@ -208,7 +208,7 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
         patch = [] if not settings.dsh_model else ["--patch", str(dsh_model_patch(settings))]
         # --json：输出逐行事件（session / text / status / final），能拿到会话 id，最终回答在 final 事件里
         add_dirs = [a for d in _git_add_dirs(cwd, settings) for a in ("--add-dir", d)]
-        return [*settings.dsh_cmd, "--profile", "headless", "--json", *patch, *add_dirs, full_prompt], None
+        return [*settings.dsh_cmd, "--profile", "headless", *patch, "--json", *add_dirs, full_prompt], None
     if worker == "workbuddy":
         # codebuddy -p：非交互模式，prompt 走 stdin，避免超长参数；json 输出便于解析。
         argv = [

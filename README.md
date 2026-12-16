@@ -236,3 +236,9 @@ uv run pytest -q
 - 项目级 worktree 可选，用于隔离不同主控会话。每个并行子任务在当前主控目录的 `.agent-hub-worktrees/<任务ID>` 下从干净 HEAD 创建独立分支。Hub 通过 Git 解析共享的 info/exclude，加入该保留目录的忽略规则。
 - 派发结果包含实际 cwd 和 branch。Worker 使用相对路径，不自行提交。主控验收后在子目录提交、在主控目录合并，再运行集成测试。未完成合并时不要宣告任务完成。
 - 主控调用 `release_worktree(task_id)` 释放已合入、无遗留文件的子工作树，保留 Git 分支。冲突、任务失败、取消或存在忽略文件时保留现场。没有主控会话或仓库不干净时使用普通串行派发。
+
+### 真实三 Worker 集成测试
+
+在项目根目录执行 `.venv/bin/python scripts/live_parallel.py`。该脚本使用当前 Kiro、DSH、WorkBuddy 及独立审查配置，会消耗模型额度，需要至少三个可用 Worker 名额、已启用独立审查和允许写入的 Kiro 工作空间。普通 pytest 不会启动此测试。
+
+脚本在工作空间新建 hub-live-* 测试仓库，请 Kiro 同时派发两个 DSH 和一个 WorkBuddy，分别实现加法、减法和示例文档。主控负责在临时仓库提交、合并、运行 check.py 并释放子工作树。监控脚本检查三者运行时间重叠、各分支文件范围、提交合入、工作树释放、工作区状态和独立审查结论。保留测试仓库和分支供复核。输出任务 ID 后可用 `.venv/bin/python scripts/live_parallel.py <主控任务ID>` 再次核验，带 ID 时不会重新派发。监控超时不会终止后台任务。

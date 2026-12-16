@@ -138,6 +138,7 @@ def test_dsh_model_uses_patch_file(settings):
     argv, _ = build_command("dsh", "x", settings)
     assert "--patch" not in argv
     argv, _ = build_command("dsh", "x", replace(settings, dsh_model="bailian/qwen4-max"))
+    assert argv.index("--patch") < argv.index("--json")  # launcher flags precede headless flags
     patch = Path(argv[argv.index("--patch") + 1])
     assert _json.loads(patch.read_text())[0]["config"] == {"provider": "bailian", "model": "qwen4-max"}
 
