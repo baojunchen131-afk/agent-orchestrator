@@ -517,7 +517,7 @@ async function viewNew() {
   };
   cwd.addEventListener("input", () => { cwdMissing = false; syncCwd(); });
   cwdSel.addEventListener("change", () => { cwdMissing = false; if (cwdSel.value === CUSTOM) { cwd.value = ""; } syncCwd(); if (cwdSel.value === CUSTOM) cwd.focus(); });
-  const timeout = h("input", { type: "number", min: 1, max: maxTimeout, value: draft.timeout_s || defTimeout });
+  const timeout = h("input", { type: "number", min: 1, max: maxTimeout, value: draft.timeout_s ?? defTimeout });
   const PH = {
     kiro: "描述你要做成什么，主控会自己读项目、拆解、派发和验收。例如：\n给 agent-orchestrator 的任务列表页加一个按工作目录筛选的下拉框，并补测试。\n\n不清楚或需要你决定的地方，主控会停下来写在汇报里，不会自己猜。",
     other: "目标：\n相关文件：\n约束：\n验收标准：",
@@ -553,7 +553,7 @@ async function viewNew() {
   const submit = h("button", { class: "primary", onclick: async () => {
     submit.disabled = true;
     try {
-      const r = await api("/api/tasks", { method: "POST", body: { worker: worker.value, preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", economy:isLead() && economy.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_s: Number(timeout.value) || null } });
+      const r = await api("/api/tasks", { method: "POST", body: { worker: worker.value, preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", economy:isLead() && economy.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_s: timeout.value === "" ? null : Number(timeout.value) } });
       toast("已派发：" + r.task_id);
       location.hash = `#/tasks/${encodeURIComponent(r.task_id)}`;
     } catch (e) { toast(e.message, true); submit.disabled = false; }

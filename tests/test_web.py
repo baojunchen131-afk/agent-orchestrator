@@ -207,3 +207,8 @@ def test_bailian_role_selection(client, env, monkeypatch):
         time.sleep(0.2)
     assert d["role"] == "lead" and d["preferred_worker"] == "dsh"
     assert d["worker"] == "claude" and d["status"] == "succeeded"
+
+
+def test_zero_timeout_not_defaulted(client, env):
+    response = client.post("/api/tasks", json={"worker": "dsh", "prompt": "test", "cwd": str(env), "timeout_s": 0})
+    assert response.status_code == 400 and "timeout_s" in response.json()["error"]

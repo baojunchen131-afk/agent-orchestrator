@@ -11,6 +11,8 @@ import tempfile
 import hashlib
 from pathlib import Path
 
+from .workspace import current_commit
+
 MAX_DIFF_CHARS = 120_000
 # 运行产物，项目没有 .gitignore 时也会出现在 git status 里；不送审
 ARTIFACT_PARTS = {"__pycache__", ".pytest_cache", "node_modules", ".venv", "venv", "dist", "build", ".mypy_cache", ".ruff_cache"}
@@ -47,7 +49,7 @@ def baseline(cwd: Path) -> dict | None:
         root = _git(cwd, "rev-parse", "--show-toplevel").strip()
     except subprocess.CalledProcessError:
         return None
-    head = _git(cwd, "rev-parse", "HEAD").strip()
+    head = current_commit(cwd)
     # Snapshot tracked working files, preserving the user's actual staging area.
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))

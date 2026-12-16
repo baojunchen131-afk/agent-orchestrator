@@ -314,7 +314,8 @@ def delegate(
         raise HubError("工作目录与只读目录重叠")
     if owner_meta.get("worker") in ("codex", "claude") and not workdir.is_relative_to(Path(owner_meta["cwd"])):
         raise HubError("子任务必须位于主控项目内")
-    timeout = timeout_s or settings.default_timeout_s
+    default_timeout = min(settings.review_timeout_s, settings.max_timeout_s) if review_of else settings.default_timeout_s
+    timeout = default_timeout if timeout_s is None else timeout_s
     if not 1 <= timeout <= settings.max_timeout_s:
         raise HubError(f"timeout_s 必须在 1 到 {settings.max_timeout_s} 之间")
     is_kiro = worker == "kiro"
@@ -336,7 +337,6 @@ def delegate(
         run_dir = workdir
         settings, used_model = resolve_model(worker, model, settings)
         if worker == "claude" and review_of:
-            timeout = min(timeout_s or settings.review_timeout_s, settings.max_timeout_s)
             used_model = settings.review_model
     parent_id = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
     if parent_id and not TASK_ID_RE.match(parent_id):
@@ -409,7 +409,9 @@ def delegate(
                 if any(target.is_relative_to(r) for r in settings.read_only_roots):
                     raise HubError("工作树位于只读目录")
                 root = workdir
-                head = workspace.git(root, "rev-parse", "HEAD")
+                head = workspace.current_commit(root)
+                if head is None:
+                    raise HubError("独立工作树需要仓库已有首次提交，请先提交或关闭工作树隔离")
                 workdir = workspace.create(root, task_id, isolate)
                 rollback.callback(_rollback_tree, root, task_id, workdir, isolate, head)
             git_root = workspace.root_of(workdir)
@@ -427,7 +429,6 @@ def delegate(
                 if worker == "codex" and review_of:
                     argv[argv.index("--sandbox") + 1] = "read-only"
                     stdin_text = prompt
-                    timeout = min(timeout_s or settings.review_timeout_s, settings.max_timeout_s)
                 if worker == "codex" and continue_info:
                     argv[-1:] = ["resume", continue_info["session_id"], "-"]
             if git_root and not review_of:
@@ -566,6 +567,8 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
     """在原 Kiro 会话上继续：新建一个任务，用 --resume-id 接着原来的上下文跑。"""
     task_dir = task_path(task_id, settings)
     meta = _read_meta(task_dir)
+    if timeout_s is None:
+        timeout_s = meta["timeout_s"]
     if meta["worker"] in ("codex", "claude"):
         result = _status(task_dir)
         sid = result.get("session_id")
@@ -576,7 +579,7 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
         original = meta.get("original_prompt") or meta["prompt"]
         if as_requirement and extra:
             original += "\n补充要求：" + extra
-        return delegate(meta["worker"] + ("-lead" if routing.lead(meta) else ""), extra or "继续上一轮任务", meta["cwd"], timeout_s or meta["timeout_s"],
+        return delegate(meta["worker"] + ("-lead" if routing.lead(meta) else ""), extra or "继续上一轮任务", meta["cwd"], timeout_s,
                         settings, source=source, model=meta.get("model"),
                         economy=meta.get("economy", False), reviewer=meta.get("reviewer", "auto"),
                         preferred_worker=meta.get("preferred_worker", "auto"),
@@ -604,7 +607,7 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
     # as_requirement=False：extra 是审查问题而不是新需求，不并入“原始任务”，下一轮审查仍按原需求判断
     original = (meta.get("original_prompt") or meta["prompt"]) + (
         f"\n\n补充要求：\n{extra.strip()}" if extra.strip() and as_requirement else "")
-    return delegate("kiro", extra or "继续完成上一轮未完成的工作。", meta["cwd"], timeout_s or meta["timeout_s"],
+    return delegate("kiro", extra or "继续完成上一轮未完成的工作。", meta["cwd"], timeout_s,
                     settings, source=source, economy=meta.get("economy", False), reviewer=meta.get("reviewer", "auto"),
                     preferred_worker=meta.get("preferred_worker", "auto"),
                     continue_info={"task_id": task_id, "session_id": session_id, "agent_root": root,

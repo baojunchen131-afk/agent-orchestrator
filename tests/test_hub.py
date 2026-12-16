@@ -1058,3 +1058,78 @@ def test_dispatch_rollback(settings, monkeypatch, stage):
         assert not trees and not workspace.git(project, "branch", "--list", "agent/*")
     if stage == "launch":
         assert hub.list_tasks(settings)[0]["status"] == "failed"
+
+
+def test_unborn_baseline(settings):
+    from agent_hub import review, workspace
+    root = settings.allowed_roots[0]
+    workspace.git(root, "init", "-q")
+    empty = review.baseline(root)
+    assert empty["head"] is None
+    path = root / "first.py"
+    path.write_text("before\n")
+    assert review.collect_changes(root, empty)["files"] == ["first.py"]
+    workspace.git(root, "add", "first.py")
+    base = review.baseline(root)
+    assert not review.collect_changes(root, base)["files"]
+    path.write_text("after\n")
+    workspace.git(root, "add", "first.py")
+    path.write_text("before\n")
+    assert "+after" in review.collect_changes(root, base)["diff"]
+    assert workspace.git(root, "show", ":first.py") == "after"
+
+
+def test_unborn_worktree_requires_commit(settings):
+    import json
+    from agent_hub import workspace
+    project = settings.allowed_roots[0] / "demo"
+    project.mkdir()
+    workspace.git(project, "init", "-q")
+    settings.home.mkdir()
+    (settings.home / "projects.json").write_text(json.dumps({str(project): {"worktree": True}}))
+    with pytest.raises(hub.HubError, match="首次提交"):
+        hub.delegate("codex-lead", "test", str(project), None, settings, source="web")
+    assert not list(project.parent.glob("agent-*"))
+    assert not hub.list_tasks(settings)
+
+
+def test_zero_timeout_rejected(settings, monkeypatch):
+    from unittest.mock import Mock
+    original = hub.subprocess.Popen
+    launch = Mock(side_effect=AssertionError("unexpected runner"))
+    def guarded(argv, *args, **kwargs):
+        if "agent_hub.runner" in argv:
+            return launch(argv)
+        return original(argv, *args, **kwargs)
+    monkeypatch.setattr(hub.subprocess, "Popen", guarded)
+    for value in (0, -1, settings.max_timeout_s + 1):
+        with pytest.raises(hub.HubError, match="timeout_s"):
+            hub.delegate("dsh", "test", workdir(settings), value, settings)
+    for worker in ("codex", "claude"):
+        with pytest.raises(hub.HubError, match="timeout_s"):
+            hub.delegate(worker, "test", workdir(settings), 0, settings, source="review", review_of="demo")
+    prior = _record(settings, 1, "codex", result={"status": "succeeded", "session_id": "a" * 36})
+    with pytest.raises(hub.HubError, match="timeout_s"):
+        hub.continue_task(prior.name, "more", 0, settings)
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [None, 1, "max"])
+async def test_timeout_boundaries(settings, value):
+    timeout = settings.max_timeout_s if value == "max" else value
+    task = hub.delegate("dsh", "test", workdir(settings), timeout, settings)
+    assert task["timeout_s"] == (settings.default_timeout_s if value is None else timeout)
+    assert (await finish(task["task_id"], settings))["status"] == "succeeded"
+
+
+async def test_unborn_kiro_review(kiro_settings, monkeypatch):
+    from agent_hub import workspace
+    s = _review_settings(kiro_settings, monkeypatch)
+    root = s.allowed_roots[0]
+    workspace.git(root, "init", "-q")
+    task = hub.delegate("kiro", "WRITE 加一个文件", str(root), None, s, source="web")
+    info = await finish(task["task_id"], s)
+    assert info["review_files"] == ["new_file.py"]
+    check = await finish(info["review_id"], s)
+    assert check["verdict"]["verdict"] == "pass"
+    assert workspace.current_commit(root) is None

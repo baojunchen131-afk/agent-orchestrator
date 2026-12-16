@@ -13,6 +13,17 @@ def git(root: Path, *args: str) -> str:
         raise ValueError(exc.stderr.strip() or "Git 操作失败") from exc
 
 
+def current_commit(root: Path) -> str | None:
+    """Return None for an unborn branch, but propagate Git execution errors."""
+    result = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    if result.returncode == 1:
+        git(root, "symbolic-ref", "HEAD")
+        return None
+    result.check_returncode()
+    return result.stdout.strip()
+
+
 def root_of(path: Path) -> Path | None:
     return next((p for p in (path, *path.parents) if (p / ".git").exists()), None)
 
