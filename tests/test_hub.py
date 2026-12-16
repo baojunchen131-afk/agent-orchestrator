@@ -390,12 +390,12 @@ async def test_review_skipped_without_git_or_changes(kiro_settings, monkeypatch)
     assert (await finish(t2["task_id"], s))["review_skipped"] == "没有代码改动"
 
 
-def test_claude_only_from_review_and_verdict_rules(settings):
+def test_claude_role_boundaries_and_verdict_rules(settings):
     from agent_hub.workers import parse_verdict
     with pytest.raises(hub.HubError, match="未知 worker"):
-        hub.delegate("claude", "x", workdir(settings), None, settings, source="web")
-    with pytest.raises(hub.HubError, match="未知 worker"):
-        hub.delegate("claude", "x", workdir(settings), None, settings, source="mcp")
+        hub.delegate("claude-lead", "x", workdir(settings), None, settings, source="mcp")
+    with pytest.raises(hub.HubError, match="原任务"):
+        hub.delegate("claude", "x", workdir(settings), None, settings, source="review")
     v = parse_verdict('x\n```json\n{"verdict": "pass", "issues": [{"severity": "high", "problem": "p"}]}\n```')
     assert v["verdict"] == "fail"  # 有 high 问题不能算通过
     assert parse_verdict("没有 json") is None
@@ -756,3 +756,179 @@ async def test_snapshot_skipped_for_non_git(kiro_settings):
     t = hub.delegate("kiro", "只读", workdir(kiro_settings), None, kiro_settings, source="web")
     await finish(t["task_id"], kiro_settings)
     assert hub.detail(t["task_id"], kiro_settings)["snapshot"] is None
+
+
+@pytest.mark.parametrize("prompt", ["code", "FAIL", "EMPTY"])
+async def test_codex_cli(settings, prompt):
+    from dataclasses import replace
+    s = replace(settings, codex_cmd=[sys.executable, str(Path(FAKE).with_name("fake_codex.py"))],
+                codex_effort="high")
+    _git_repo(workdir(s))
+    t = hub.delegate("codex", prompt, workdir(s), None, s, source="web", model="test-model")
+    result = await finish(t["task_id"], s)
+    if prompt != "code":
+        assert result["status"] == "failed" and result["error"]
+        return
+    assert result["status"] == "succeeded" and result["usage"]["output_tokens"] == 4
+    assert result["output"] == prompt
+    detail = hub.detail(t["task_id"], s)
+    assert 'model_reasoning_effort="high"' in detail["argv"] and "test-model" in detail["argv"]
+    assert detail["can_continue"] and detail["session_id"]
+    resumed = hub.continue_task(t["task_id"], "followup", None, s)
+    again = await finish(resumed["task_id"], s)
+    assert again["output"] == "followup" and again["session_id"] == result["session_id"]
+
+
+def test_codex_environment(tmp_path, monkeypatch):
+    from agent_hub import codex
+    monkeypatch.setenv("BAILIAN_API_KEY", "test")
+    env = codex.environment(tmp_path, "http://localhost:7897")
+    assert "BAILIAN_API_KEY" not in env and env["HTTPS_PROXY"] == "http://localhost:7897"
+
+
+async def test_auto_controller_and_cross_review(kiro_settings, monkeypatch):
+    from dataclasses import replace
+    s = replace(_review_settings(kiro_settings, monkeypatch),
+                codex_cmd=[sys.executable, str(Path(FAKE).with_name("fake_codex.py"))])
+    root = workdir(s)
+    _git_repo(root)
+    task = hub.delegate("auto", "重构 WRITE_DEMO", root, None, s, source="web", economy=True)
+    result = await finish(task["task_id"], s)
+    assert result["worker"] == "codex" and result["role"] == "lead"
+    assert result["review_worker"] == "claude" and "代码" in result["route_reason"]
+    assert 'model_reasoning_effort="low"' in hub.detail(task["task_id"], s)["argv"]
+    await finish(result["review_id"], s)
+    assert hub.get(task["task_id"], s)["delivery"] == "reviewed"
+
+
+async def test_kiro_reviewed_by_codex(kiro_settings, monkeypatch):
+    from dataclasses import replace
+    s = replace(_review_settings(kiro_settings, monkeypatch),
+                codex_cmd=[sys.executable, str(Path(FAKE).with_name("fake_codex.py"))])
+    monkeypatch.setenv("AGENT_HUB_CODEX_CMD", " ".join(s.codex_cmd))
+    _git_repo(workdir(s))
+    task = hub.delegate("kiro", "WRITE", workdir(s), None, s, source="web", reviewer="codex")
+    r = await finish(task["task_id"], s)
+    check = await finish(r["review_id"], s)
+    detail = hub.detail(check["task_id"], s)
+    assert check["role"] == "review" and check["worker"] == "codex"
+    assert "read-only" in detail["argv"] and not detail["can_continue"]
+    assert check["verdict"]["verdict"] == "pass"
+    assert hub.get(task["task_id"], s)["delivery"] == "reviewed"
+
+
+def test_route_rules(kiro_settings):
+    from agent_hub import routing
+    s = kiro_settings
+    root = s.allowed_roots[0]
+    assert routing.choose("文档任务，不要执行 Python", s, False, root)[0] == "workbuddy"
+    assert routing.choose("多项目进度分析", s, True, root)[0] == "kiro"
+    assert routing.choose("修复接口", s, False, root)[0] == "dsh"
+    with pytest.raises(ValueError):
+        routing.reviewer({"worker":"codex", "reviewer":"codex"}, s)
+
+
+async def test_economy_budget(settings, monkeypatch):
+    import json
+    parent = "20261216-110000-codex-abcdef"
+    directory = hub.tasks_dir(settings) / parent
+    directory.mkdir()
+    (directory / "meta.json").write_text(json.dumps({
+        "worker":"codex", "role":"lead", "economy":True, "cwd":workdir(settings), "agent_root":parent
+    }))
+    monkeypatch.setenv(hub.PARENT_ENV, parent)
+    for _ in range(2):
+        t = hub.delegate("auto", "函数实现", workdir(settings), None, settings)
+        assert (await finish(t["task_id"], settings))["status"] == "succeeded"
+    with pytest.raises(hub.HubError, match="节省模式"):
+        hub.delegate("dsh", "more", workdir(settings), None, settings)
+
+
+def test_empty_commit_baseline(settings):
+    from agent_hub import workspace, review
+    root = settings.allowed_roots[0]
+    workspace.git(root, "init", "-q")
+    workspace.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                  "commit", "-qm", "empty", "--allow-empty")
+    base = review.baseline(root)
+    (root / "new.py").write_text("pass")
+    assert review.collect_changes(root, base)["files"] == ["new.py"]
+
+
+async def test_bailian_roles_and_resume(settings, monkeypatch):
+    import json
+    from dataclasses import replace
+    s = replace(settings, claude_cmd=[sys.executable, str(Path(FAKE).with_name("fake_claude.py"))],
+                claude_model="qwen-exec", codex_cmd=[sys.executable], review_model="qwen-review", kiro_sandbox=False)
+    monkeypatch.setenv("AGENT_HUB_HOME", str(s.home))
+    monkeypatch.setenv("AGENT_HUB_ENV_FILE", "/nonexistent")
+    monkeypatch.setenv("AGENT_HUB_REVIEW_MODE", "off")
+    t = hub.delegate("claude-bailian-lead", "role", workdir(s), None, s, source="web",
+                     preferred_worker="claude-bailian", reviewer="codex")
+    await finish(t["task_id"], s)
+    lead = hub.detail(t["task_id"], s)
+    assert lead["role"] == "lead" and lead["model"] == "qwen-exec"
+    assert "mcp__agent_hub__delegate_task" in lead["argv"]
+    assert lead["preferred_worker"] == "claude" and lead["reviewer"] == "codex"
+    assert lead["can_continue"]
+    again = hub.continue_task(t["task_id"], "more", None, s)
+    await finish(again["task_id"], s)
+    d = hub.detail(again["task_id"], s)
+    assert "--resume" in d["argv"] and d["preferred_worker"] == "claude"
+    assert d["reviewer"] == "codex" and d["role"] == "lead"
+    owner = "20261216-111111-kiro-abcdef"
+    folder = hub.tasks_dir(s) / owner
+    folder.mkdir()
+    (folder / "meta.json").write_text(json.dumps({"worker":"kiro", "preferred_worker":"claude",
+                                                 "cwd":workdir(s), "project":workdir(s)}))
+    monkeypatch.setenv(hub.PARENT_ENV, owner)
+    child = hub.delegate("dsh", "work", workdir(s), None, s, model="other/provider")
+    await finish(child["task_id"], s)
+    w = hub.detail(child["task_id"], s)
+    assert (w["worker"], w["role"], w["model"]) == ("claude", "worker", "qwen-exec")
+    assert "mcp__agent_hub__delegate_task" not in w["argv"] and not w["can_continue"]
+    assert "Write" in w["argv"] and "Bash" not in w["argv"]
+
+
+def test_auto_judge_prefers_bailian_unless_involved(settings):
+    from dataclasses import replace
+    from agent_hub import routing
+    s = replace(settings, claude_cmd=[sys.executable], codex_cmd=[sys.executable], review_model="qwen4-max")
+    author = {"worker":"kiro", "model":"claude-opus"}
+    assert routing.reviewer(author, s)[0] == "claude"
+    assert routing.reviewer(author, s, [{"worker":"claude","model":"qwen4-max"}])[0] == "codex"
+    with pytest.raises(ValueError):
+        routing.reviewer({"worker":"claude", "reviewer":"claude", "model":"qwen4-max"}, s)
+
+
+@pytest.mark.parametrize("worker", ["workbuddy", "dsh"])
+async def test_zero_exit_structured_error(settings, worker):
+    task = hub.delegate(worker, "STRUCTURED_ERROR", workdir(settings), None, settings)
+    info = await finish(task["task_id"], settings)
+    assert info["exit_code"] == 0
+    assert info["status"] == "failed"
+    assert "worker failure" in info["error"]
+    assert "validation" not in info
+
+
+@pytest.mark.parametrize("working", ["y = 2\n", "working\n"])
+def test_review_index_independent_of_working_tree(settings, working):
+    from agent_hub import review, workspace
+    root = settings.allowed_roots[0]
+    _git_repo(root)
+    path = root / "old.py"
+    path.write_text("prior\n")
+    workspace.git(root, "add", "old.py")
+    path.write_text("y = 2\n")
+    base = review.baseline(root)
+    assert not review.collect_changes(root, base)["files"]
+    path.write_text("staged\n")
+    workspace.git(root, "add", "old.py")
+    path.write_text(working)
+    changes = review.collect_changes(root, base)
+    assert changes["files"] == ["old.py"]
+    assert "-prior" in changes["diff"] and "+staged" in changes["diff"]
+    assert "+prior" not in changes["diff"]
+    if working == "working\n":
+        assert "+working" in changes["diff"]
+    assert workspace.git(root, "show", ":old.py").strip() == "staged"

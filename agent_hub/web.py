@@ -126,9 +126,16 @@ async def task_create(request, settings):
     data = await _json(request)
     timeout = data.get("timeout_s")
     timeout = int(timeout) if timeout not in (None, "") else None
+    worker = str(data.get("worker", ""))
+    if "controller" in data:
+        controller = data["controller"]
+        if controller not in ("kiro", "codex", "claude", "claude-bailian", "auto"):
+            raise hub.HubError("未知主控")
+        worker = controller if controller in ("kiro", "auto") else controller + "-lead"
     return hub.delegate(
-        str(data.get("worker", "")), str(data.get("prompt", "")), str(data.get("cwd", "")),
-        timeout, settings, source="web",
+        worker, str(data.get("prompt", "")), str(data.get("cwd", "")),
+        timeout, settings, source="web", reviewer=data.get("reviewer", "auto"), economy=data.get("economy", False),
+        preferred_worker=data.get("preferred_worker", "auto"),
     )
 
 
@@ -143,6 +150,10 @@ async def task_continue(request, settings):
 @handler
 async def workdirs_get(request, settings):
     worker = request.query_params.get("worker") or "kiro"
+    if worker in ("claude-lead", "claude-bailian-lead", "claude-bailian"):
+        worker = "claude"
+    if worker in ("auto", "codex-lead"):
+        worker = "codex"
     if worker not in WORKERS:
         raise hub.HubError("worker 参数不合法")
     return {"dirs": hub.list_workdirs(settings, worker)}

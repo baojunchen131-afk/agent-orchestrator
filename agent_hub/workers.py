@@ -9,11 +9,11 @@ from typing import Literal
 
 from .config import Settings
 
-Worker = Literal["kiro", "dsh", "workbuddy", "claude"]
-# claude：独立审查员（Claude Code，默认 claude-bailian），只由 agent-hub 在 Kiro 任务结束后启动
-WORKERS: tuple[str, ...] = ("kiro", "dsh", "workbuddy", "claude")
+Worker = Literal["kiro", "dsh", "codex", "workbuddy", "claude"]
+# claude 的主控和执行权限由 bailian.command 单独构建，审查使用只读命令。
+WORKERS: tuple[str, ...] = ("kiro", "dsh", "codex", "workbuddy", "claude")
 # 主控 agent 通过 MCP 只能派发这些 worker（不能再派给 kiro，防止递归）
-SUB_WORKERS: tuple[str, ...] = ("dsh", "workbuddy")
+SUB_WORKERS: tuple[str, ...] = ("dsh", "codex", "workbuddy", "claude")
 KIRO_AGENT = "orchestrator"
 # 审查员只读：只开放读取工具和不会改文件的 git 命令，以及常见的测试命令（运行项目自己的测试）
 REVIEW_TOOLS = "Read,Grep,Glob,Bash"
@@ -198,10 +198,13 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
         extra = _git_add_dirs(cwd, settings)  # 审查员要读 worktree 的 git 元数据才能 git diff / log
         argv = [*settings.claude_cmd, "-p", "--output-format", "json", *(["--add-dir", *extra] if extra else []),
                 *(["--model", settings.review_model] if settings.review_model else []),
-                "--tools", REVIEW_TOOLS,
+                "--strict-mcp-config", "--tools", REVIEW_TOOLS,
                 "--permission-mode", "dontAsk", "--allowedTools", *REVIEW_ALLOWED]
         return argv, prompt
     full_prompt = prompt.rstrip() + REPORT_FOOTER
+    if worker == "codex":
+        from .codex import command
+        return command(settings, full_prompt)
     if worker == "dsh":
         # dsh headless：执行一个任务，最终回答打印到 stdout 后退出；退出码 0 表示成功。
         # dsh_model 不为空时，用 --patch 叠加一层只改默认模型的配置，不动用户的 cordis.patch.yml
@@ -234,6 +237,11 @@ def _wb_result(data) -> dict | None:
     for item in reversed(items):
         if isinstance(item, dict) and "result" in item:
             extra = {k: item[k] for k in ("is_error", "session_id", "total_cost_usd", "num_turns") if k in item}
+            if isinstance(item.get("usage"), dict):
+                usage = item["usage"]
+                extra["usage"] = {"input_tokens": usage.get("input_tokens", 0),
+                                  "output_tokens": usage.get("output_tokens", 0),
+                                  "cached_input_tokens": usage.get("cache_read_input_tokens", 0)}
             return {"text": str(item["result"]), "extra": extra}
     return None
 
@@ -298,7 +306,13 @@ def dsh_event_text(e: dict) -> str:
 
 
 def parse_output(worker: str, stdout: str) -> dict:
-    """把 worker 的原始输出整理成 {text, extra}。解析失败时原样返回文本。"""
+    """把 worker 的原始输出整理成 {text, extra}。"""
+    if worker == "codex":
+        from .codex import parse
+        parsed = parse(stdout)
+        if not parsed["extra"].get("codex_error"):
+            parsed["extra"]["verdict"] = parse_verdict(parsed["text"])
+        return parsed
     if worker == "dsh":
         events = _dsh_events(stdout)
         if not events:
@@ -310,6 +324,11 @@ def parse_output(worker: str, stdout: str) -> dict:
         extra = {"session_id": sid} if sid else {}
         if final and (final.get("reason") or {}).get("kind") not in (None, "completed"):
             extra["finish_reason"] = final["reason"]["kind"]
+        steps = [e.get("usage") for e in events if e.get("phase") == "step_end" and isinstance(e.get("usage"), dict)]
+        if steps:
+            extra["usage"] = {key: sum(step.get(raw, 0) or 0 for step in steps) for key, raw in
+                              (("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"),
+                               ("cached_input_tokens", "cacheReadTokens"))}
         return {"text": text, "extra": extra}
     if worker == "kiro":
         text = strip_ansi(stdout)

@@ -1,4 +1,4 @@
-"""agent-hub MCP server：把 dsh 和 WorkBuddy 暴露成主控 agent（Kiro）可以调用的工具。
+"""agent-hub MCP server：把 Codex、dsh 和 WorkBuddy 暴露成主控 agent（Kiro）可以调用的工具。
 
 kiro 本身也是 agent-hub 的一个 worker，但只能从网页派发；这里的 delegate_task 不接受 kiro，避免递归。
 
@@ -8,6 +8,7 @@ kiro 本身也是 agent-hub 的一个 worker，但只能从网页派发；这里
 from __future__ import annotations
 
 import json
+import os
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
@@ -22,35 +23,47 @@ def _dump(data) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
+def _check_task(task_id, settings):
+    owner = os.environ.get(hub.PARENT_ENV)
+    if owner and hub._safe_meta(hub.task_path(task_id, settings)).get("parent_id") != owner:
+        raise hub.HubError("主控只可查询自己的子任务")
+
+
 def _safe(fn, *args, **kwargs) -> str:
     # 每次调用都重新读取配置，网页上的修改立即生效
     try:
-        return _dump(fn(*args, settings=load_settings(), **kwargs))
+        settings = load_settings()
+        if fn in (hub.get, hub.cancel):
+            _check_task(args[0], settings)
+        return _dump(fn(*args, settings=settings, **kwargs))
     except (hub.HubError, ConfigError) as exc:
         return _dump({"error": str(exc)})
 
 
 @mcp.tool()
 def delegate_task(
-    worker: Literal["dsh", "workbuddy"], prompt: str, cwd: str, timeout_s: int | None = None,
+    worker: Literal["auto", "dsh", "codex", "workbuddy", "claude", "claude-bailian"], prompt: str, cwd: str, timeout_s: int | None = None,
     model: str | None = None, isolate: bool = False,
 ) -> str:
     """把一个任务派发给 worker agent，在后台执行，立即返回 task_id。
 
     worker 选择：
+    - auto：Hub 依据任务文字、可用工具和主控环境选择 Worker。
     - dsh：DeepSeek Harness，适合边界清晰的编码、改代码、跑测试、批量任务。
+    - claude：claude-bailian 执行者，可读写文件，不能运行 shell。
+    - codex：本机 Codex CLI，适合复杂编码、重构和测试。
     - workbuddy：腾讯 WorkBuddy，适合文档、报告、数据整理、办公类任务。
 
     worker 看不到主控的对话上下文，prompt 必须自包含：目标、相关文件路径、约束、验收标准。
 
     Args:
-        worker: "dsh" 或 "workbuddy"
+        worker: "auto"、"claude"、"codex"、"dsh" 或 "workbuddy"
         prompt: 完整的任务描述
         cwd: worker 的工作目录（绝对路径），必须在允许的根目录之内
         isolate: 同仓并行写入时设为 true，cwd 传主控仓库根目录。Hub 返回独立 cwd 和 branch，提示词使用相对路径。
         timeout_s: 超时秒数，默认 1800
         model: 可选。本任务使用的模型，必须是 list_models 返回的可选值之一；不传则用配置页的默认模型。
-            dsh 的格式是 provider/model（如 bailian/deepseek-v4.1-flash），workbuddy 只写模型 ID。
+            dsh 的格式是 provider/model（如 bailian/deepseek-v4.1-flash），workbuddy 只写模型 ID。Codex 可直接指定本机可用的模型 ID。
     """
     return _safe(hub.delegate, worker, prompt, cwd, timeout_s, source="mcp", model=model, isolate=isolate)
 
@@ -63,7 +76,7 @@ def release_worktree(task_id: str) -> str:
 
 @mcp.tool()
 def list_models() -> str:
-    """列出 dsh 和 workbuddy 可选的模型，以及各自的默认模型（不调用模型）。
+    """列出 Codex、dsh 和 workbuddy 可选的模型，以及各自的默认模型（不调用模型）。
 
     派发前用它确认 delegate_task 的 model 参数能填哪些值。
     """
@@ -71,7 +84,7 @@ def list_models() -> str:
         data = models.available_models(settings)
         return {w: {"default": getattr(settings, f) or data[w].get("default") or "账号或 profile 默认",
                     "choices": data[w].get("choices", []), "error": data[w].get("error")}
-                for w, f in (("dsh", "dsh_model"), ("workbuddy", "wb_model"))}
+                for w, f in (("claude", "claude_model"), ("codex", "codex_model"), ("dsh", "dsh_model"), ("workbuddy", "wb_model"))}
     return _safe(run)
 
 
@@ -86,7 +99,9 @@ async def wait_task(task_id: str, wait_s: int = 45) -> str:
         wait_s: 本次最多等待的秒数
     """
     try:
-        return _dump(await hub.wait(task_id, wait_s, load_settings()))
+        settings = load_settings()
+        _check_task(task_id, settings)
+        return _dump(await hub.wait(task_id, wait_s, settings))
     except (hub.HubError, ConfigError) as exc:
         return _dump({"error": str(exc)})
 
@@ -125,7 +140,7 @@ def list_tasks(limit: int = 20) -> str:
 
 @mcp.tool()
 def check_workers() -> str:
-    """检查 dsh 和 WorkBuddy（以及 Kiro 主控）是否可用（可执行文件、API key、允许的目录），不调用模型。"""
+    """检查 Codex、dsh 和 WorkBuddy（以及 Kiro 主控）是否可用（可执行文件、API key、允许的目录），不调用模型。"""
     return _safe(hub.check_workers)
 
 

@@ -40,6 +40,7 @@ def stop_group(proc: subprocess.Popen) -> None:
 
 def run(task_dir: Path) -> int:
     meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+    lead = meta["worker"] == "kiro" or meta.get("role") == "lead"
     stdin_file = task_dir / "stdin.txt"
     started = time.time()
     cancelled = False
@@ -118,29 +119,50 @@ def run(task_dir: Path) -> int:
     if status == "succeeded" and _auth_failed(task_dir):
         result["status"] = "failed"
         result["error"] = "worker 未登录或凭据无效（Authentication required），请先登录"
-    if meta.get("worker") == "claude" and meta.get("review_of") and result["status"] == "succeeded":
+    if meta.get("worker") in ("workbuddy", "claude", "dsh", "codex"):
+        # 记下 worker 自己的会话 id（列表页显示、以后可用于续接）
+        try:
+            from agent_hub.workers import parse_output
+            out_text = (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace")
+            output = parse_output(meta["worker"], out_text)
+            parsed = output["extra"]
+            if result["status"] == "succeeded" and (
+                (meta["worker"] == "workbuddy" and parsed.get("is_error") is True)
+                or (meta["worker"] == "dsh" and parsed.get("finish_reason") == "error")
+            ):
+                reason = output["text"].strip()[:1000] or "CLI 返回错误标记"
+                result.update(status="failed", error=f"{meta['worker']} 执行失败：{reason}")
+            if meta["worker"] == "codex" and result["status"] in ("succeeded", "failed"):
+                if result["status"] == "succeeded" and parsed.get("codex_error"):
+                    result.update(status="failed", error=parsed["codex_error"])
+                elif result["status"] == "failed" and meta.get("parent_id"):
+                    errors = (task_dir / "stderr.log").read_text(errors="replace")
+                    if "initialize in-process app-server" in errors and "Operation not permitted" in errors:
+                        result["error"] = "Codex 在主控沙箱内初始化失败，请使用 Hub 直接派发，避免重复重试"
+            if meta["worker"] == "claude" and result["status"] == "succeeded":
+                if parsed.get("is_error") is not False or not output["text"].strip():
+                    result.update(status="failed", error="百炼执行失败或未返回有效的 CLI 结果")
+            for field in ("usage", "total_cost_usd"):
+                if parsed.get(field) is not None:
+                    result[field] = parsed[field]
+            sid = parsed.get("session_id")
+            if sid:
+                result["session_id"] = str(sid)
+        except OSError:
+            pass
+    if meta.get("review_of") and result["status"] == "succeeded":
         # 审查不通过时自动交回 Kiro 修复；需要人决定的问题只记录
         try:
             from agent_hub import hub
             from agent_hub.config import load_settings
             from agent_hub.workers import parse_output
-            v = parse_output("claude", (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"))["extra"].get("verdict")
+            v = parse_output(meta["worker"], (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"))["extra"].get("verdict")
             if v and any(i.get("needs_human") for i in v["issues"]):
                 result["needs_human"] = True
             result["verdict_value"] = v["verdict"] if v else None
             result.update(hub.after_review(task_dir.name, load_settings()))
         except Exception as exc:  # noqa: BLE001
             result["autofix_skipped"] = f"启动自动修复出错: {exc}"
-    if meta.get("worker") in ("workbuddy", "claude", "dsh"):
-        # 记下 worker 自己的会话 id（列表页显示、以后可用于续接）
-        try:
-            from agent_hub.workers import parse_output
-            out_text = (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace")
-            sid = parse_output(meta["worker"], out_text)["extra"].get("session_id")
-            if sid:
-                result["session_id"] = str(sid)
-        except OSError:
-            pass
     if meta.get("worker") == "kiro":
         session_id = session_id or _find_kiro_session(meta)
         if session_id:
@@ -156,7 +178,7 @@ def run(task_dir: Path) -> int:
             if reason:
                 result["error"] = f"Kiro 网络中断：{reason}" + (f"（已自动续跑 {len(resumes)} 次）" if resumes else "")
                 result["resumable"] = bool(session_id)
-    if meta["worker"] == "kiro" and not result.get("resumable"):
+    if lead and not result.get("resumable"):
         stopped = _stop_children(task_dir)
         if stopped:
             result.update(cancelled_children=stopped)
@@ -195,16 +217,16 @@ def run(task_dir: Path) -> int:
             agent.unlink()
         except OSError:
             pass
-    if meta.get("worker") == "kiro" and result["status"] == "succeeded":
+    if lead and result["status"] == "succeeded":
         try:
             from agent_hub.hub import report_human_items
             from agent_hub.workers import parse_output
-            report = parse_output("kiro", (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"))["text"]
+            report = parse_output(meta["worker"], (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"))["text"]
             if report_human_items(report):
                 result["needs_human"] = True
         except OSError:
             pass
-    if meta.get("worker") == "kiro" and result["status"] == "succeeded":
+    if lead and result["status"] == "succeeded":
         # 独立审查：用另一个模型家族、新的上下文看 diff；失败只记录原因，不影响 Kiro 任务本身的状态
         try:
             from agent_hub import hub
@@ -212,7 +234,7 @@ def run(task_dir: Path) -> int:
             result.update(hub.start_review(task_dir.name, load_settings()))
         except Exception as exc:  # noqa: BLE001  审查出错不能让结果写不出来
             result["review_skipped"] = f"启动审查出错: {exc}"
-    if meta.get("worker") == "kiro" and meta.get("snapshot"):
+    if lead and meta.get("snapshot"):
         # 和派发前的快照对比：分支被切换、提交丢失、用户原有的未提交改动被改动，都提示并给出恢复命令
         try:
             from agent_hub import snapshot

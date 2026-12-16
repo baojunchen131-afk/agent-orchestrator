@@ -22,5 +22,5 @@ if "HUMANQ" in changes:
                    "evidence": "需求未说明", "needs_human": True})
 verdict = {"verdict": "fail" if issues else "pass", "summary": "检查完毕", "issues": issues}
 text = "审查结果如下\n```json\n" + json.dumps(verdict, ensure_ascii=False) + "\n```"
-print(json.dumps({"type": "result", "is_error": False, "result": text, "session_id": "c1",
+print(json.dumps({"type": "result", "is_error": False, "result": text, "session_id": "01234567-1234-1234-1234-0123456789ab",
                   "total_cost_usd": 0.01, "modelUsage": {"qwen4-max": {}}}))

@@ -102,4 +102,5 @@ def available_models(settings: Settings, refresh: bool = False) -> dict:
                    refresh)
     # 审查员（claude-bailian）走百炼的 Anthropic 兼容接口，没有列模型的命令；列出实测可用的
     review = {"default": "", "choices": ["qwen4-max", "qwen3.7-plus", "qwen3.8-flash"], "error": None}
-    return {"kiro": kiro, "dsh": dsh, "workbuddy": wb, "claude": review}
+    codex = {"default": settings.codex_model, "choices": [settings.codex_model] if settings.codex_model else [], "error": None}
+    return {"codex": codex, "kiro": kiro, "dsh": dsh, "workbuddy": wb, "claude": review}

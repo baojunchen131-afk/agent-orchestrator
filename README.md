@@ -1,30 +1,57 @@
 # agent-orchestrator
 
-让 [Kiro](https://kiro.dev) 作为主控 agent：接收任务、拆解，自己完成或派给 worker，最后亲自验收。
+网页派发时可选 Kiro、Codex、claude-bailian 或自动选主控。主控负责规划、派发、整合和验收。直接派发给执行者时不会额外启动主控。
 
-当前支持两个 worker：
+当前支持四个 worker：
 
 | worker | 是什么 | 适合 |
 |---|---|---|
+| `claude` | claude-bailian | 默认裁判，可手动指定为主控或执行者 |
+| `codex` | Codex CLI | 编码、跨文件重构、测试 |
 | `dsh` | DeepSeek Harness（headless profile） | 边界清楚的编码、修 bug、写测试、批量修改 |
 | `workbuddy` | 腾讯 WorkBuddy（CodeBuddy CLI） | 文档、报告、数据整理 |
 
 ```
-你（网页“派发”页）
-  │ kiro-cli chat --no-interactive --agent orchestrator
-  ▼
-Kiro（主控：拆解、派发、验收）
-  │ MCP stdio
-  ▼
-agent-hub（本项目）
-  ├─ dsh --profile headless "<prompt>"                    → DeepSeek Harness
-  └─ codebuddy -p --output-format json（prompt 走 stdin）  → WorkBuddy
+网页 → Kiro / Codex / 百炼主控 → Agent Hub MCP → DSH / WorkBuddy / Codex / 百炼
+                         → 项目测试 → 独立审查 → 原主控续接修复
 ```
 
-有两种用法：
+### 指定主控、执行者与裁判
 
-- **网页派发给 Kiro（推荐）**：在网页“派发”页写任务，agent-hub 在后台启动 Kiro。任务详情里能看到 Kiro 的汇报和它派出的子任务。
-- **在 Kiro CLI 里对话**：Kiro 按编排规则调用 agent-hub 的 MCP 工具派发任务。
+派发页先选主控，再选子任务执行者和裁判。主控可自行完成简单任务；一旦派发，Hub 强制使用指定执行者。选“百炼执行”会直接给百炼一个任务，不启动主控和裁判。百炼仅在显式指定时参与实现。
+
+POST /api/tasks 示例：
+
+```json
+{
+  "controller": "kiro",
+  "preferred_worker": "dsh",
+  "reviewer": "claude-bailian",
+  "cwd": "/absolute/path/to/project",
+  "prompt": "实现需求并验证"
+}
+```
+
+| 字段 | 可选值 |
+|---|---|
+| controller | auto、kiro、codex、claude-bailian |
+| preferred_worker | auto、dsh、workbuddy、codex、claude-bailian |
+| reviewer | auto、claude-bailian、codex |
+
+百炼的内部标识是 `claude`。直接执行时省略 controller 并传 `worker: "claude"`。MCP 只允许派发执行者。续接和自动修复保留原主控、执行者偏好与裁判选择。自动裁判优先百炼，尽量避开实际参与的 Worker。若主控和裁判相同或模型同家族，明确指定时拒绝派发，自动模式尝试另一裁判。全局关闭审查、没有 Git 变更时不启动裁判。
+
+百炼共用 AGENT_HUB_CLAUDE_CMD。AGENT_HUB_CLAUDE_MODEL 配置主控和执行者，AGENT_HUB_REVIEW_MODEL 单独配置裁判。百炼主控和执行者可读取和编辑文件，不提供通用 Shell。主控另有四个 Hub 工具，执行者不能递归派发。裁判使用独立会话及审查工具列表，不提供 Write 或 Edit。
+
+显式运行 `.venv/bin/python scripts/live_bailian.py` 会在新的临时仓库使用真实模型额度，验证百炼主控派发百炼 Worker 并交给 Codex 裁判。加主控任务 ID 可复核现有结果，不重复派发。
+
+### 派发、审查与成本
+
+- 网页默认保留 Kiro。POST /api/tasks 的 worker 传 `kiro`、`codex-lead`、`claude-lead` 或 `auto` 选择主控。传 `codex` 仍表示直接执行。三个主控共享 max_kiro_running 并发额度。
+- 自动选主控使用本地规则，代码请求优先 Codex，综合任务优先 Kiro，结合 Git 目录和 CLI 可用性选择。MCP 的 `delegate_task(worker="auto")` 只选择执行者。文档优先 WorkBuddy，常规编码优先 DSH，复杂重构优先 Codex。沙箱内的 Kiro 自动路由避开已知不兼容的 Codex 子进程。可手动指定，详情页显示选择理由。
+- Codex 主控按进程配置本仓库的 MCP 服务，预授权 delegate_task、wait_task、get_task、release_worktree 四个工具，不更改用户全局 Codex 配置。仅对自己的项目派发，查询和释放自己的子任务。Codex 默认 workspace-write。非交互模式可能无法提交 Git 变更，可让隔离的子任务只读分析、由主控在项目目录整合并测试。
+- reviewer 传 `auto`、`claude` 或 `codex`。全局审查配置优先。自动审查优先使用 Claude Code 配置的审查模型，其次是只读 Codex。按配置的模型标识推断家族，默认 Codex 推断为 OpenAI，未知 Kiro 模型标为 unknown。模型别名和代理可能影响判断。明确同家族或不可用的手动选项会被拒绝。审查失败续接原主控，沿用原 Git 基线。
+- economy 默认为 false。启用后同一主控会话含续接最多派发两次，自动修复上限降至一次，原配置关闭时保持关闭。Codex 使用 low 推理强度。仅合计已有上报的 Token 和美元金额，供应商对缓存输入口径有差异，不代表账单或固定节省比例。历史任务可能缺少统计。
+- 运行 `.venv/bin/python scripts/live_controller.py` 会实际使用模型额度，在新测试仓库验证 Codex 主控、两个并行只读子任务、主控整合和独立审查。附加任务 ID 可以复核已有结果。
 
 所有任务都异步执行，每个任务在独立的后台进程里运行。重启 MCP server 或网页服务不会中断正在运行的任务。
 
@@ -242,3 +269,16 @@ uv run pytest -q
 在项目根目录执行 `.venv/bin/python scripts/live_parallel.py`。该脚本使用当前 Kiro、DSH、WorkBuddy 及独立审查配置，会消耗模型额度，需要至少三个可用 Worker 名额、已启用独立审查和允许写入的 Kiro 工作空间。普通 pytest 不会启动此测试。
 
 脚本在工作空间新建 hub-live-* 测试仓库，请 Kiro 同时派发两个 DSH 和一个 WorkBuddy，分别实现加法、减法和示例文档。主控负责在临时仓库提交、合并、运行 check.py 并释放子工作树。监控脚本检查三者运行时间重叠、各分支文件范围、提交合入、工作树释放、工作区状态和独立审查结论。保留测试仓库和分支供复核。输出任务 ID 后可用 `.venv/bin/python scripts/live_parallel.py <主控任务ID>` 再次核验，带 ID 时不会重新派发。监控超时不会终止后台任务。
+
+### Codex Worker
+
+先从运行 Hub 的用户环境执行 `codex login status` 检查本机登录。在网页派发页选择 Codex，指定 Git 项目目录。也可通过 MCP 使用 `delegate_task(worker="codex", prompt="...", cwd="...")`。Hub 使用 `codex exec --json --sandbox workspace-write`，任务通过 stdin 传入。直接任务支持会话续接，任务详情显示 CLI 返回的会话 ID 和 token 统计。只有 CLI 正常退出且 JSONL 包含完成事件和最终消息时才判定执行成功，代码验收仍需独立完成。
+
+网页 Worker 配置支持命令、模型 ID、推理强度和代理，环境变量为 AGENT_HUB_CODEX_CMD、AGENT_HUB_CODEX_MODEL、AGENT_HUB_CODEX_EFFORT 和 AGENT_HUB_CODEX_PROXY。模型及推理强度留空使用 CLI 默认设置。Codex 不自动继承 Kiro 专用代理。
+
+本机 macOS 环境中，Kiro 的子进程启动 Codex 时出现过 app-server 初始化权限错误。出现该错误时使用 Web 直派，不要反复重试。总览中的命令检测不验证登录或嵌套沙箱兼容性。
+
+- `.venv/bin/python scripts/live_workers.py` 使用 Hub 直接并行派发 Codex、DSH、WorkBuddy，检查各自的变更并在独立测试仓库合并。
+- `.venv/bin/python scripts/live_parallel.py --codex` 额外验证 Kiro 经 MCP 派发、合并和独立审查。省略 --codex 保留原双 DSH 测试。
+
+两种命令都会调用真实模型并在工作空间保留测试仓库，不推送。

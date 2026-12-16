@@ -72,7 +72,7 @@ def test_config_change_takes_effect_immediately(client, env, tmp_path):
     # 网页把并发上限改成 1，不重启任何进程，下一次派发就受新上限约束
     r = client.put("/api/config", json={"max_running": 1})
     assert r.status_code == 200, r.text
-    assert r.json()["fields"]["max_running"] == {"value": 1, "source": "config_file", "label": "dsh / WorkBuddy 同时运行任务上限", "type": "int"}
+    assert r.json()["fields"]["max_running"] == {"value": 1, "source": "config_file", "label": "百炼 / Codex / dsh / WorkBuddy 同时运行任务上限", "type": "int"}
     first = client.post("/api/tasks", json={"worker": "dsh", "prompt": "SLEEP", "cwd": str(env)}).json()["task_id"]
     second = client.post("/api/tasks", json={"worker": "dsh", "prompt": "SLEEP", "cwd": str(env)})
     assert second.status_code == 400 and "上限" in second.json()["error"]
@@ -152,3 +152,58 @@ def test_workdirs_dropdown(client, env):
     assert "proj-a" in d and d["proj-a"]["usable"] and not d["proj-a"]["git"]
     assert ".hidden" not in d
     assert client.get("/api/workdirs", params={"worker": "nope"}).status_code == 400
+
+
+def test_codex_dispatch(client, env, monkeypatch):
+    monkeypatch.setenv("AGENT_HUB_CODEX_CMD", f"{sys.executable} {Path(FAKE).with_name('fake_codex.py')}")
+    cfg = client.put("/api/config", json={"codex_effort": "medium", "codex_model": "test-model"})
+    assert cfg.status_code == 200, cfg.text
+    assert "high" in cfg.json()["fields"]["codex_effort"]["choices"]
+    assert client.put("/api/config", json={"codex_effort": "invalid"}).status_code == 400
+    result = client.post("/api/tasks", json={"worker": "codex", "cwd": str(env), "prompt": "web-code"})
+    assert result.status_code == 200, result.text
+    task = result.json()["task_id"]
+    for _ in range(50):
+        detail = client.get(f"/api/tasks/{task}").json()
+        if detail["status"] != "running":
+            break
+        time.sleep(0.2)
+    assert detail["status"] == "succeeded" and detail["output"] == "web-code"
+    assert detail["model"] == "test-model" and detail["can_continue"]
+    assert client.get("/api/overview").json()["stats"]["workers"]["codex"]["total"] == 1
+
+
+def test_controller_form(client, env, monkeypatch):
+    monkeypatch.setenv("AGENT_HUB_CODEX_CMD", f"{sys.executable} {Path(FAKE).with_name('fake_codex.py')}")
+    assert client.get("/api/workdirs?worker=codex-lead").status_code == 200
+    payload = {"worker":"codex-lead", "cwd":str(env), "prompt":"hello", "economy":True}
+    assert client.post("/api/tasks", json={**payload, "reviewer":"bad"}).status_code == 400
+    assert client.post("/api/tasks", json={**payload, "economy":"false"}).status_code == 400
+    t = client.post("/api/tasks", json=payload).json()
+    for _ in range(50):
+        d = client.get(f"/api/tasks/{t['task_id']}").json()
+        if d["status"] != "running":
+            break
+        time.sleep(0.2)
+    assert d["role"] == "lead" and d["worker"] == "codex"
+    assert d["budget"]["input"] == 30 and d["budget"]["priced"] == 0
+    assert d["budget"]["dispatched"] == 0 and d["economy"]
+
+
+def test_bailian_role_selection(client, env, monkeypatch):
+    monkeypatch.setenv("AGENT_HUB_CLAUDE_CMD", f"{sys.executable} {Path(FAKE).with_name('fake_claude.py')}")
+    monkeypatch.setenv("AGENT_HUB_KIRO_SANDBOX", "false")
+    payload = {"controller":"claude-bailian", "reviewer":"claude-bailian", "prompt":"test", "cwd":str(env)}
+    assert client.post("/api/tasks", json=payload).status_code == 400
+    assert client.post("/api/tasks", json={**payload, "controller":"dsh"}).status_code == 400
+    payload.update(controller="claude", reviewer="auto", preferred_worker="dsh")
+    r = client.post("/api/tasks", json=payload)
+    assert r.status_code == 200, r.text
+    task = r.json()["task_id"]
+    for _ in range(40):
+        d = client.get(f"/api/tasks/{task}").json()
+        if d["status"] != "running":
+            break
+        time.sleep(0.2)
+    assert d["role"] == "lead" and d["preferred_worker"] == "dsh"
+    assert d["worker"] == "claude" and d["status"] == "succeeded"

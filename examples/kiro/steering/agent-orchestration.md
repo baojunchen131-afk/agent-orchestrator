@@ -4,10 +4,12 @@ inclusion: always
 
 # 多 agent 编排规则
 
-你（Kiro）是主控。通过 MCP server `agent-hub` 可以把任务派给两个 worker：
+你（Kiro）是主控。通过 MCP server `agent-hub` 可以把任务派给四个 worker：
 
 | worker | 擅长 | 不适合 |
 |---|---|---|
+| `claude`（claude-bailian） | 用户指定时执行编程、整理文件 | 需要 shell 的任务 |
+| `codex`（Codex CLI） | 复杂编码、跨文件重构、测试 | 需要人工交互的操作 |
 | `dsh`（DeepSeek Harness） | 边界清楚的编码任务：实现函数/模块、修 bug、写测试、跑测试、批量重复修改 | 需要全局判断的架构决策 |
 | `workbuddy`（腾讯 WorkBuddy） | 文档、报告、周报、数据整理、表格处理等办公类任务 | 需要执行 shell 命令的任务（非交互模式下默认不放行命令） |
 
@@ -34,9 +36,12 @@ worker 看不到这里的对话，prompt 必须自包含，包含以下几项：
 
 ## 选择模型
 
+未指定执行者时可使用 `worker="auto"` 让 Hub 依据任务类型和工具可用性路由。用户明确指定时优先按指定执行。节省模式下最多派发两次，超出后主控自己完成。
+
 `delegate_task` 的 `model` 参数可以按子任务指定 worker 的模型。可选值先用 `list_models` 查，只能填列表里的值。
 
 - 不确定时不传 `model`，用配置页的默认模型。
+- codex：默认沿用本机模型和推理强度，使用 Git 项目目录。若初始化报 Operation not permitted，停止重试，建议用户在 Hub 直派 Codex。
 - dsh：
   - 改动小、模式固定的任务（批量重命名、补注释、按模板生成文件、跑测试并汇报）用 flash 类模型，例如 `bailian/deepseek-v4.1-flash`。
   - 需要读懂较多代码、设计实现或排查 bug 的任务用默认模型或 pro 类模型。
@@ -50,7 +55,7 @@ worker 看不到这里的对话，prompt 必须自包含，包含以下几项：
 - 隔离任务从干净的 HEAD 起步。等同批子任务都结束，再逐个在返回的 cwd 验收、提交，回主控目录合并对应 branch，并重新执行集成测试。冲突时保留现场，报告用户。通过后调用 release_worktree(task_id) 释放已合入的子工作树。清理失败时报告保留路径，不强制删除。
 - 目录不干净、非 Git 仓库或没有 Hub 主控会话时，改为串行派发（不传 isolate）。不要混用串行写入和并行隔离批次。
 - 提交由你负责，worker 不提交：worker 改完把改动留在工作区；你验收通过后再 `git add` / `git commit`（中文 commit message）。验收不通过就不提交，把问题写进重新派发的 prompt。不要 `git push`。
-- 同时运行的 dsh / workbuddy 任务不超过 4 个（Kiro 主控任务单独计数）。
+- 同时运行的 codex / dsh / workbuddy 任务不超过 4 个（Kiro 主控任务单独计数）。
 
 ## 等待和验收
 

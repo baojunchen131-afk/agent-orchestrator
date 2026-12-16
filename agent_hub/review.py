@@ -56,10 +56,12 @@ def baseline(cwd: Path) -> dict | None:
             return subprocess.run(["git", *args], cwd=cwd, env=env, check=True,
                                   capture_output=True, text=True, timeout=60).stdout.strip()
 
-        index("read-tree", _git(cwd, "write-tree").strip())
-        index("add", "-u", "--", ".")
+        index_tree = _git(cwd, "write-tree").strip()
+        index("read-tree", index_tree)
+        if index("ls-files", "-z", "--", "."):
+            index("add", "-u", "--", ".")
         tree = index("write-tree")
-    return {"root": root, "head": head, "tree": tree, "untracked": _untracked(cwd)}
+    return {"root": root, "head": head, "tree": tree, "index_tree": index_tree, "untracked": _untracked(cwd)}
 
 
 def collect_changes(cwd: Path, base: dict) -> dict:
@@ -69,9 +71,19 @@ def collect_changes(cwd: Path, base: dict) -> dict:
     new = sorted(k for k in current if current[k] != previous.get(k))
     removed = sorted(previous.keys() - current.keys())
     args = ["diff", "--relative", "--no-renames", "--no-ext-diff", "--no-textconv"]
-    names = _git(cwd, *args, "--name-only", "-z", tree, "--", ".")
-    tracked = [n for n in names.split("\0") if n and not _is_artifact(n)]
-    diff = _git(cwd, "--literal-pathspecs", *args, tree, "--", *tracked) if tracked else ""
+    def changes_since(*revision):
+        names = _git(cwd, *args, "--name-only", "-z", *revision, "--", ".")
+        files = [n for n in names.split("\0") if n and not _is_artifact(n)]
+        patch = _git(cwd, "--literal-pathspecs", *args, *revision, "--", *files) if files else ""
+        return files, patch
+
+    tracked, diff = changes_since(tree)
+    # 旧任务没有独立索引基线，不能把派发前已暂存的改动归给本轮。
+    if base.get("index_tree"):
+        staged, staged_diff = changes_since("--cached", base["index_tree"])
+        tracked.extend(staged)
+        if staged_diff and staged_diff != diff:
+            diff += "\n暂存区相对派发时索引的改动：\n" + staged_diff
     if removed:
         diff += "\n原未跟踪文件已删除或纳入版本控制：" + repr(removed)
     return {"files": sorted(set(tracked + new + removed)), "untracked": new,
@@ -82,6 +94,8 @@ def build_prompt(task: str, cwd: Path, base: dict, changes: dict) -> str:
     untracked = "\n".join(f"- {f}" for f in changes["untracked"]) or "（无）"
     note = ("\n（diff 超过长度上限已截断，其余部分用 `git diff " + base.get("tree", base["head"])[:12] + " -- <文件>` 查看）"
             if changes["truncated"] else "")
+    if base.get("index_tree"):
+        note += f"（暂存区可用 git diff --cached {base['index_tree']} -- . 单独核对）"
     return f"""你是独立代码审查员。另一个 agent 刚刚按下面的任务修改了代码，你看不到它的思路和汇报，只看结果。
 你的目标是找出不通过的证据，而不是证明它没问题。不要修改任何文件（你也没有写权限）。
 

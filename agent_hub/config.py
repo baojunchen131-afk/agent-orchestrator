@@ -13,6 +13,7 @@ import json
 import re
 import os
 import shlex
+from .codex import default_command
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,7 +29,7 @@ DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 WRITE_SCOPES = ("target", "allowed")
 # off：不审查；changed：Kiro 任务成功且目标目录（git 仓库）有改动时，自动启动独立审查
 REVIEW_MODES = ("changed", "off")
-CHOICES = {"wb_permission_mode": None, "kiro_write_scope": WRITE_SCOPES, "review_mode": REVIEW_MODES}
+CHOICES = {"codex_effort": ("", "low", "medium", "high", "xhigh"), "wb_permission_mode": None, "kiro_write_scope": WRITE_SCOPES, "review_mode": REVIEW_MODES}
 PERMISSION_MODES = ("acceptEdits", "default", "plan", "dontAsk", "auto", "bypassPermissions")
 # 从 env 文件注入 worker 环境的变量。CODEBUDDY_INTERNET_ENVIRONMENT 不是密钥，
 # 但 WorkBuddy 用 API key 认证时必须和 key 一起设置（国内版为 internal），所以放在一起。
@@ -48,9 +49,14 @@ EDITABLE = {
     "kiro_proxy": ("url", "Kiro 代理地址（留空不使用代理）"),
     "dsh_cmd": ("cmd", "dsh 命令"),
     "dsh_model": ("model", "dsh 模型（留空用 headless profile 默认）"),
+    "codex_proxy": ("url", "Codex 代理地址"),
+    "codex_cmd": ("cmd", "Codex CLI 命令"),
+    "codex_model": ("model", "Codex 模型（留空跟随本机）"),
+    "codex_effort": ("choice", "Codex 推理强度"),
     "wb_cmd": ("cmd", "WorkBuddy（codebuddy）命令"),
     "review_mode": ("choice", "独立审查"),
-    "claude_cmd": ("cmd", "审查员命令（Claude Code）"),
+    "claude_cmd": ("cmd", "claude-bailian 命令（三种角色共用）"),
+    "claude_model": ("model", "百炼主控和 Worker 模型（留空跟随命令）"),
     "review_model": ("model", "审查员模型（留空用命令自带的默认模型）"),
     "review_timeout_s": ("int", "审查超时（秒）"),
     "review_fix_rounds": ("int", "审查不通过时自动修复的轮数（0 表示不自动修复）"),
@@ -58,8 +64,8 @@ EDITABLE = {
     "wb_model": ("model", "WorkBuddy 模型（留空用账号默认）"),
     "default_timeout_s": ("int", "默认超时（秒）"),
     "max_timeout_s": ("int", "最大超时（秒）"),
-    "max_running": ("int", "dsh / WorkBuddy 同时运行任务上限"),
-    "max_kiro_running": ("int", "Kiro 主控任务同时运行上限"),
+    "max_running": ("int", "百炼 / Codex / dsh / WorkBuddy 同时运行任务上限"),
+    "max_kiro_running": ("int", "主控共享并发上限"),
 }
 MODEL_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 INT_RANGES = {"default_timeout_s": (1, 86400), "max_timeout_s": (1, 86400), "max_running": (1, 32), "max_kiro_running": (1, 8), "review_timeout_s": (60, 7200), "review_fix_rounds": (0, 5)}
@@ -86,11 +92,16 @@ class Settings:
     kiro_sandbox: bool = True
     dsh_cmd: list[str] = field(default_factory=list)
     dsh_model: str = ""
+    codex_cmd: list[str] = field(default_factory=default_command)
+    codex_proxy: str = ""
+    codex_model: str = ""
+    codex_effort: str = ""
     wb_cmd: list[str] = field(default_factory=list)
     wb_permission_mode: str = "acceptEdits"
     wb_model: str = ""
     review_mode: str = "changed"
     claude_cmd: list[str] = field(default_factory=list)
+    claude_model: str = "qwen4-max"
     review_model: str = "qwen4-max"
     review_timeout_s: int = 900
     review_fix_rounds: int = 2
@@ -220,10 +231,15 @@ def _env_layer() -> dict:
         layer["dsh_cmd"] = env["AGENT_HUB_DSH_CMD"]
     if env.get("AGENT_HUB_CLAUDE_CMD"):
         layer["claude_cmd"] = env["AGENT_HUB_CLAUDE_CMD"]
+    if "AGENT_HUB_CLAUDE_MODEL" in env:
+        layer["claude_model"] = env["AGENT_HUB_CLAUDE_MODEL"]
     if "AGENT_HUB_REVIEW_MODEL" in env:
         layer["review_model"] = env["AGENT_HUB_REVIEW_MODEL"]
     if env.get("AGENT_HUB_REVIEW_MODE"):
         layer["review_mode"] = env["AGENT_HUB_REVIEW_MODE"]
+    for name in ("codex_cmd", "codex_model", "codex_effort", "codex_proxy"):
+        if value := env.get("AGENT_HUB_" + name.upper()):
+            layer[name] = value
     if env.get("AGENT_HUB_WB_CMD"):
         layer["wb_cmd"] = env["AGENT_HUB_WB_CMD"]
     if env.get("AGENT_HUB_WB_PERMISSION_MODE"):
@@ -256,11 +272,16 @@ def _defaults() -> dict:
         "kiro_proxy": "",
         "dsh_cmd": shlex.join(_default_dsh()),
         "dsh_model": "",
+        "codex_cmd": shlex.join(default_command()),
+        "codex_proxy": "",
+        "codex_model": "",
+        "codex_effort": "",
         "wb_cmd": shlex.join(_default_workbuddy()),
         "wb_permission_mode": "acceptEdits",
         "wb_model": "",
         "review_mode": "changed",
         "claude_cmd": shlex.join(_default_claude()),
+        "claude_model": "qwen4-max",
         "review_model": "qwen4-max",
         "review_timeout_s": 900,
         "review_fix_rounds": 2,
@@ -380,6 +401,7 @@ def effective_config() -> dict:
     result["wb_permission_mode"]["choices"] = list(PERMISSION_MODES)
     result["kiro_write_scope"]["choices"] = list(WRITE_SCOPES)
     result["review_mode"]["choices"] = list(REVIEW_MODES)
+    result["codex_effort"]["choices"] = list(CHOICES["codex_effort"])
     return result
 
 
@@ -470,11 +492,16 @@ def load_settings() -> Settings:
         kiro_proxy=str(values["kiro_proxy"] or "").strip(),
         dsh_cmd=shlex.split(values["dsh_cmd"]),
         dsh_model=str(values["dsh_model"] or "").strip(),
+        codex_cmd=shlex.split(values["codex_cmd"]),
+        codex_proxy=values["codex_proxy"],
+        codex_model=values["codex_model"],
+        codex_effort=values["codex_effort"],
         wb_cmd=shlex.split(values["wb_cmd"]),
         wb_permission_mode=str(values["wb_permission_mode"]),
         wb_model=str(values["wb_model"] or "").strip(),
         review_mode=str(values["review_mode"]),
         claude_cmd=shlex.split(values["claude_cmd"]),
+        claude_model=str(values["claude_model"] or "").strip(),
         review_model=str(values["review_model"] or "").strip(),
         review_timeout_s=int(values["review_timeout_s"]),
         review_fix_rounds=int(values["review_fix_rounds"]),

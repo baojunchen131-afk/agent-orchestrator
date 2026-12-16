@@ -17,6 +17,11 @@ if "PARALLEL_WRITE" in prompt:
     Path("old.py").write_text(Path.cwd().name)
     time.sleep(0.3)
 
+if "STRUCTURED_ERROR" in prompt:
+    print(json.dumps({"type": "result", "is_error": True, "result": "worker failure"} if wb_mode else
+                     {"type": "final", "reason": {"kind": "error"}, "text": "worker failure"}))
+    sys.exit(0)
+
 if "SLEEP" in prompt:
     time.sleep(60)
 if "FAIL" in prompt:
