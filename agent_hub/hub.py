@@ -546,7 +546,8 @@ def release_worktree(task_id: str, settings: Settings) -> dict:
             if other.is_dir() and _safe_meta(other).get("git_root") == str(path) and _status(other)["status"] == "running":
                 raise HubError("工作树仍有运行中的任务")
         try:
-            workspace.release(root, task_id, path)
+            head = workspace.release(root, task_id, path)
+            (directory / "released_head").write_text(head)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise HubError(str(exc)) from exc
         return {"task_id": task_id, "released": True, "branch": f"agent/{task_id}"}

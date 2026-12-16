@@ -23,7 +23,7 @@ REVIEW_ALLOWED = [
     "Bash(pytest:*)", "Bash(python3 -m pytest:*)", "Bash(python3 -m unittest:*)", "Bash(uv run pytest:*)",
     "Bash(npm test:*)", "Bash(go test:*)", "Bash(cargo test:*)",
 ]
-VERDICT_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.S)
+VERDICT_RE = re.compile(r"```json\s*(.*?)\s*```", re.S)
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 REPORT_FOOTER = """
@@ -253,17 +253,27 @@ def parse_verdict(text: str) -> dict | None:
         return None
     try:
         data = json.loads(blocks[-1])
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None
-    issues = [i for i in data.get("issues") or [] if isinstance(i, dict)]
+    if not isinstance(data, dict) or not isinstance(data.get("issues"), list):
+        return None
+    verdict = str(data.get("verdict", "")).strip().lower()
+    if verdict not in ("pass", "fail"):
+        return None
+    issues = data["issues"]
     for i in issues:
+        if not isinstance(i, dict):
+            return None
+        severity = str(i.get("severity", "")).strip().lower()
+        if severity not in ("high", "medium", "low"):
+            return None
+        i["severity"] = severity
         nh = i.get("needs_human")
         i["needs_human"] = nh is True or str(nh).lower() in ("true", "1", "yes")
-    verdict = str(data.get("verdict", "")).lower()
     # 有 high / medium 问题就不能算通过，防止审查员自相矛盾
-    if any(str(i.get("severity", "")).lower() in ("high", "medium") for i in issues):
+    if any(i["severity"] in ("high", "medium") for i in issues):
         verdict = "fail"
-    return {"verdict": verdict if verdict in ("pass", "fail") else "unknown",
+    return {"verdict": verdict,
             "summary": str(data.get("summary", "")), "issues": issues}
 
 

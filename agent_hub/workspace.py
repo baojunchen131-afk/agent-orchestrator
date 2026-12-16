@@ -1,4 +1,5 @@
 """Hub-managed Git worktrees. Call creation and release under the dispatch lock."""
+import hashlib
 import subprocess
 from pathlib import Path
 
@@ -52,7 +53,7 @@ def create(root: Path, task_id: str, child: bool) -> Path:
     return target
 
 
-def release(root: Path, task_id: str, path: Path, *, child=True, expected_head=None) -> None:
+def release(root: Path, task_id: str, path: Path, *, child=True, expected_head=None) -> str:
     if path != destination(root, task_id, child) or path.resolve() != path or not (path / ".git").is_file():
         raise ValueError("只能清理当前主控创建的子工作树")
     branch = f"agent/{task_id}"
@@ -66,3 +67,44 @@ def release(root: Path, task_id: str, path: Path, *, child=True, expected_head=N
     if git(root, "merge-base", head, "HEAD") != head:
         raise ValueError("子任务提交尚未合入主控，保留工作树")
     git(root, "worktree", "remove", str(path))
+    return head
+
+
+def _file_state(path: Path):
+    if path.is_symlink():
+        return ("symlink", path.readlink())
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise ValueError(f"无法核对特殊文件或子模块 {path.name}")
+    with path.open("rb") as stream:
+        return ("file", path.stat().st_mode & 0o100, hashlib.file_digest(stream, "sha256").digest())
+
+
+def verify_integration(root: Path, directory: Path, path: Path) -> None:
+    """核对已合入的提交及手动复制的文件，不修改索引或删除子工作树。"""
+    if path != destination(root, directory.name, True) or path.resolve() != path:
+        raise ValueError("子工作树路径不匹配")
+    released = not path.exists()
+    if released:
+        marker = directory / "released_head"
+        if not marker.exists():
+            raise ValueError("子工作树缺失且无释放记录")
+        head = marker.read_text().strip()
+    else:
+        if not (path / ".git").is_file() or git(path, "branch", "--show-current") != f"agent/{directory.name}":
+            raise ValueError("子工作树或分支已变更")
+        head = git(path, "rev-parse", "HEAD")
+    if git(root, "merge-base", head, "HEAD") != head:
+        raise ValueError("子任务提交尚未合入主控")
+    if released:
+        return
+    changes = git(path, "status", "--porcelain=v1", "--no-renames", "--untracked-files=all", "-z")
+    for entry in changes.split("\0"):
+        if not entry:
+            continue
+        xy, name = entry[:2], entry[3:]
+        if xy != "??" and " " not in xy:
+            raise ValueError(f"{name} 有冲突或不同的暂存与工作区版本，请先核对")
+        if _file_state(path / name) != _file_state(root / name):
+            raise ValueError(f"{name} 尚未整合到主工作区")

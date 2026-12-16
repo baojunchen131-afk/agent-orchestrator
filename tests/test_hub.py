@@ -963,7 +963,8 @@ async def test_required_optional_and_retry(settings, monkeypatch):
         await dispatch("late")
 
 
-def test_failed_child_blocks_validation(settings):
+@pytest.mark.parametrize("unintegrated", [False, True])
+def test_failed_child_blocks_validation(settings, unintegrated):
     import subprocess
     parent = _record(settings, 1, "codex", role="lead", tests=[[sys.executable, "-c", "pass"]])
     (parent / "stdin.txt").write_text("ok")
@@ -971,11 +972,25 @@ def test_failed_child_blocks_validation(settings):
     meta = json.loads((parent / "meta.json").read_text())
     meta["argv"] = [sys.executable, str(ROOT / "tests/fake_codex.py"), "exec", "--json", "--sandbox", "workspace-write", "-"]
     (parent / "meta.json").write_text(json.dumps(meta))
-    child = _record(settings, 2, result={"status": "failed"}, parent_id=parent.name)
+    if unintegrated:
+        from agent_hub import workspace
+        root = settings.allowed_roots[0]
+        _git_repo(root)
+        child = _record(settings, 2, result={"status": "succeeded"}, parent_id=parent.name, isolated_child=True)
+        path = workspace.create(root, child.name, True)
+        (path / "old.py").write_text("child only")
+        (child / "meta.json").write_text(json.dumps({**hub._read_meta(child), "cwd": str(path)}))
+    else:
+        child = _record(settings, 2, result={"status": "failed"}, parent_id=parent.name)
     subprocess.run([sys.executable, "-m", "agent_hub.runner", str(parent)], check=True)
     info = hub.get(parent.name, settings)
-    assert info["codex_completed"] and "必需子任务" in info["error"]
-    assert info["failed_children"] == [child.name]
+    assert info["codex_completed"]
+    if unintegrated:
+        assert child.name in info["unintegrated_children"] and "old.py" in info["error"]
+        assert (path / "old.py").read_text() == "child only"
+    else:
+        assert "必需子任务" in info["error"]
+        assert info["failed_children"] == [child.name]
     assert info["delivery"] == "failed" and "validation" not in info
 
 
@@ -1133,3 +1148,75 @@ async def test_unborn_kiro_review(kiro_settings, monkeypatch):
     check = await finish(info["review_id"], s)
     assert check["verdict"]["verdict"] == "pass"
     assert workspace.current_commit(root) is None
+
+
+@pytest.mark.parametrize("case", ["dirty", "untracked", "staged_only", "unmerged", "missing",
+                                  "readonly", "copied", "merged", "released"])
+def test_required_worktree_integration(settings, case):
+    import json
+    from agent_hub import workspace, runner
+    root = settings.allowed_roots[0]
+    _git_repo(root)
+    parent = _record(settings, 1, role="lead")
+    child = _record(settings, 2, result={"status": "succeeded"}, parent_id=parent.name, isolated_child=True)
+    path = workspace.destination(root, child.name, True)
+    meta = hub._read_meta(child)
+    meta["cwd"] = str(path)
+    (child / "meta.json").write_text(json.dumps(meta))
+    if case != "missing":
+        workspace.create(root, child.name, True)
+    if case in ("dirty", "staged_only", "unmerged", "merged", "released", "copied"):
+        (path / "old.py").write_text("new")
+    if case in ("untracked", "copied"):
+        (path / "new.py").write_text("added")
+    if case == "copied":
+        (root / "old.py").write_text("new")
+        (root / "new.py").write_text("added")
+    if case == "staged_only":
+        workspace.git(path, "add", "old.py")
+        (path / "old.py").write_text("y = 2\n")
+    if case in ("unmerged", "merged", "released"):
+        workspace.git(path, "commit", "-am", "child")
+    if case in ("merged", "released"):
+        workspace.git(root, "merge", "--ff-only", "agent/" + child.name)
+    if case == "released":
+        from unittest.mock import patch
+        with patch.dict("os.environ", {hub.PARENT_ENV: parent.name}):
+            hub.release_worktree(child.name, settings)
+    result = runner._finish_children(parent)
+    if case in ("readonly", "copied", "merged", "released"):
+        assert result == {}
+    else:
+        assert child.name in result["unintegrated_children"]
+        if case == "dirty":
+            assert (path / "old.py").read_text() == "new"
+
+
+@pytest.mark.parametrize("issues, expected", [
+    ([], "pass"), ([{"severity": " Medium "}], "fail"), ([{"severity": "HIGH"}], "fail"),
+    ({"severity": "high"}, None), (1, None), ([None], None), ([{"severity": "other"}], None),
+    (None, None),
+])
+def test_strict_review_verdict(issues, expected):
+    import json
+    from agent_hub.workers import parse_verdict
+    text = "```json\n" + json.dumps({"verdict": "pass", "issues": issues}) + "\n```"
+    verdict = parse_verdict(text)
+    assert (verdict and verdict["verdict"]) == expected
+
+
+def test_invalid_review_not_lost_or_accepted(settings):
+    import json
+    import subprocess
+    check = _record(settings, 1, "claude", role="review", review_of="parent")
+    parent = _record(settings, 2, "kiro", result={"status": "succeeded", "validation": "passed",
+                                               "review_id": check.name})
+    output = json.dumps({"is_error": False, "result": '```json\n{"verdict":"pass","issues":1}\n```'})
+    meta = hub._read_meta(check)
+    meta.update(argv=[sys.executable, "-c", f"print({output!r})"], review_of=parent.name)
+    (check / "meta.json").write_text(json.dumps(meta))
+    subprocess.run([sys.executable, "-m", "agent_hub.runner", str(check)], check=True)
+    result = hub.get(check.name, settings)
+    assert result["status"] == "failed" and "审查" in result["error"]
+    assert "issues" in result["output"] and "autofix_id" not in result
+    assert hub.get(parent.name, settings)["delivery"] == "unverified"

@@ -166,10 +166,13 @@ def run(task_dir: Path) -> int:
             from agent_hub.config import load_settings
             from agent_hub.workers import parse_output
             v = parse_output(meta["worker"], (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"))["extra"].get("verdict")
-            if v and any(i.get("needs_human") for i in v["issues"]):
-                result["needs_human"] = True
-            result["verdict_value"] = v["verdict"] if v else None
-            result.update(hub.after_review(task_dir.name, load_settings()))
+            if v is None:
+                result.update(status="failed", error="审查结论格式无效，请检查 verdict、issues 数组及问题严重度")
+            else:
+                if any(i["needs_human"] for i in v["issues"]):
+                    result["needs_human"] = True
+                result["verdict_value"] = v["verdict"]
+                result.update(hub.after_review(task_dir.name, load_settings()))
         except Exception as exc:  # noqa: BLE001
             result["autofix_skipped"] = f"启动自动修复出错: {exc}"
     if meta.get("worker") == "kiro":
@@ -195,6 +198,9 @@ def run(task_dir: Path) -> int:
                 result["status"] = "failed"
             reason = "等待子任务停止超时" if children.get("pending_children") else "必需子任务未成功"
             result.setdefault("error", reason + "：" + ", ".join(children.get("pending_children") or children["failed_children"]))
+        if children.get("unintegrated_children") and result["status"] == "succeeded":
+            reasons = "；".join(f"{name}：{msg}" for name, msg in children["unintegrated_children"].items())
+            result.update(status="failed", error="无法确认子任务已整合：" + reasons)
         if cancelled:
             result["status"] = "cancelled"
     if result["status"] == "succeeded" and meta.get("tests"):
@@ -330,6 +336,7 @@ def _find_kiro_session(meta: dict) -> str | None:
 
 def _finish_children(task_dir: Path) -> dict:
     from .hub import _safe_meta, _status
+    from . import workspace
 
     # 与派发共享锁，关闭入口后不会再有新子任务落在扫描窗口之外。
     with (task_dir.parent / ".lock").open("a") as lock:
@@ -366,8 +373,19 @@ def _finish_children(task_dir: Path) -> dict:
         while (name := children[name].get("retry_of")) in children and name not in resolved:
             resolved.add(name)
     failed = sorted(name for name, meta in children.items() if not meta.get("optional") and name not in resolved)
-    return {k: v for k, v in (("cancelled_children", stopped), ("pending_children", sorted(pending)),
-                              ("failed_children", failed)) if v}
+    unintegrated = {}
+    for name in sorted(succeeded):
+        meta = children[name]
+        if not meta.get("isolated_child") or meta.get("optional"):
+            continue
+        try:
+            root = Path(_safe_meta(task_dir)["cwd"])
+            workspace.verify_integration(root, task_dir.parent / name, Path(meta["cwd"]))
+        except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            unintegrated[name] = str(exc)
+    outcomes = {"unintegrated_children": unintegrated, "cancelled_children": stopped,
+                "pending_children": sorted(pending), "failed_children": failed}
+    return {key: value for key, value in outcomes.items() if value}
 
 
 def _auth_failed(task_dir: Path) -> bool:
