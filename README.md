@@ -142,7 +142,8 @@ uv run agent-hub-web            # 默认端口 8765，--port 可改
 - **允许把 Kiro 运行目录作为目标项目目录**：配置页开关，默认关闭。打开后，Kiro 主控任务可以用 Kiro 运行目录（或受保护目录的上级）作为目标，受保护目录仍写进 Kiro 的权限配置；dsh / WorkBuddy 没有可配置的禁止写入列表，始终不放开。
 - **git worktree**：worker 的工作目录是 git worktree（或仓库子目录）时，仓库的 git 元数据在工作目录之外。agent-hub 会自动给 dsh / WorkBuddy / 审查员加上 `--add-dir <主仓库>/.git`，否则 worker 的沙箱会拒绝 git 写操作。受保护目录里的 `.git` 不会加。
 - **提交**：按编排规则，worker 只改代码不提交，由 Kiro 验收通过后提交。
-- **系统沙箱**（配置页“用系统沙箱限制 Kiro 的写入”，默认开启）：Kiro 用 macOS `sandbox-exec` 启动，内核层面只允许写可写范围、目标仓库的 git 元数据目录和各 CLI 自己的状态/缓存/临时目录；受保护目录和只读参考目录始终禁止写。Kiro 拉起的 MCP server、dsh、WorkBuddy 继承同样的限制，所以 shell 重定向（`echo x > 文件`）、脚本写文件也被拦住（已实测）。每个任务的规则文件在任务目录的 `sandbox.sb`。关闭沙箱时只剩 Kiro 自己的工具规则，shell 重定向能绕过。并行 worktree 要建在项目目录里（`.worktrees/`），否则沙箱不允许写。
+- **仓库恢复点**：派发 Kiro 任务前，把目标仓库当前的工作区（含未跟踪文件）存成一个提交，挂在 `refs/agent-hub/snapshots/<task_id>`，不碰工作区、暂存区和分支；每个仓库保留最近 30 个。任务结束后对比：分支被切换、原来的提交丢失（reset/rebase）、派发前就有未提交改动的文件被改动或删除，都会在任务详情顶部显示“仓库状态有变化”，并给出恢复命令（`git switch` / `git restore --source=<快照>`），由你确认后手动执行。
+- **系统沙箱**（配置页“用系统沙箱限制 Kiro 的写入”，默认开启）：Kiro 用 macOS `sandbox-exec` 启动，内核层面只允许写可写范围、目标仓库的 git 元数据目录和各 CLI 自己的状态/缓存/临时目录；受保护目录和只读参考目录始终禁止写。Kiro 拉起的 MCP server、dsh、WorkBuddy 继承同样的限制，所以 shell 重定向（`echo x > 文件`）、脚本写文件也被拦住（已实测）。每个任务的规则文件在任务目录的 `sandbox.sb`。关闭沙箱时只剩 Kiro 自己的工具规则，shell 重定向能绕过。并行子工作树由 Hub 在主控目标目录内部创建。
 - 权限不使用 `--trust-all-tools`。以下行为在 headless 模式下实测过：
   - 在可写范围内写文件、执行普通 shell 命令、调用 agent-hub 工具：自动放行。
   - 在可写范围外写文件：被拒绝，因为没有人能确认。
@@ -226,3 +227,12 @@ uv run pytest -q
 - tests 为参数数组列表，按顺序在目标目录执行，不经过 shell。只配置可信项目。沿用任务超时和 Kiro 的沙箱配置。首次失败停止，详情显示末尾日志，完整输出在任务目录 validation.log。测试失败后可继续任务，自动修复仅由独立审查触发。
 - status 保留单次执行结果，Kiro 的 delivery 汇总审查和后续自动修复。validating、reviewing、fixing 分别代表测试、审查、修复中。passed 表示配置的测试通过且审查通过、关闭或没有变更。reviewed 表示审查通过但未配置测试。unverified 表示缺少验收证据。rejected 表示审查未通过。needs_human 表示需要人工决策。独立审查不占普通 Worker 并发名额。
 - 任务开始时用临时 Git 索引记录已跟踪文件内容，未跟踪文件记录摘要。审查只读变动后的未跟踪文件，无法还原其原文。项目配置变更在下次派发时生效。
+
+
+### 并行子任务
+
+在 Hub 启动的 Kiro 会话里，使用 `delegate_task(worker="dsh", prompt="修改 src/main.py", cwd="<主控仓库根目录>", isolate=true)`。无需开启项目级 worktree。Hub 统一处理两层工作树：
+
+- 项目级 worktree 可选，用于隔离不同主控会话。每个并行子任务在当前主控目录的 `.agent-hub-worktrees/<任务ID>` 下从干净 HEAD 创建独立分支。Hub 通过 Git 解析共享的 info/exclude，加入该保留目录的忽略规则。
+- 派发结果包含实际 cwd 和 branch。Worker 使用相对路径，不自行提交。主控验收后在子目录提交、在主控目录合并，再运行集成测试。未完成合并时不要宣告任务完成。
+- 主控调用 `release_worktree(task_id)` 释放已合入、无遗留文件的子工作树，保留 Git 分支。冲突、任务失败、取消或存在忽略文件时保留现场。没有主控会话或仓库不干净时使用普通串行派发。

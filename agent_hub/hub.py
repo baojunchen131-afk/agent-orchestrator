@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from . import lifecycle, models, review, sandbox
+from . import lifecycle, models, review, sandbox, snapshot, workspace
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
                       kiro_prompt,
@@ -238,6 +238,7 @@ def resolve_model(worker: str, model: str | None, settings: Settings) -> tuple[S
 def delegate(
     worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp",
     model: str | None = None, review_of: str | None = None, continue_info: dict | None = None,
+    isolate: bool = False,
 ) -> dict:
     allowed = SUB_WORKERS if source == "mcp" else tuple(w for w in WORKERS if w != "claude")
     if worker == "claude" and source == "review":
@@ -272,7 +273,6 @@ def delegate(
         if worker == "claude":
             timeout = min(timeout_s or settings.review_timeout_s, settings.max_timeout_s)
             used_model = settings.review_model
-        argv, stdin_text = build_command(worker, prompt, settings, cwd=workdir)
     parent_id = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
     if parent_id and not TASK_ID_RE.match(parent_id):
         parent_id = ""
@@ -287,20 +287,7 @@ def delegate(
         project = Path((continue_info or {}).get("project", workdir))
         try:
             cfg = lifecycle.policy(settings.home, project) if is_kiro else {}
-            if cfg.get("worktree") and not continue_info:
-                if review._git(workdir, "rev-parse", "--show-prefix").strip() or review._git(
-                    workdir, "status", "--porcelain"
-                ):
-                    raise HubError("独立工作树需要从干净的仓库根目录启动")
-                target = workdir.parent / f"agent-{task_id}"
-                if not any(target.is_relative_to(r) for r in settings.allowed_roots):
-                    raise HubError("独立工作树的同级目录需要在 allowed_roots 内")
-                check_not_protected(target, settings, worker)
-                if any(target.is_relative_to(r) for r in settings.read_only_roots):
-                    raise HubError("工作树位于只读目录")
-                review._git(workdir, "worktree", "add", "-b", f"agent/{task_id}", str(target), "HEAD")
-                workdir = target
-            git_root = next((d for d in (workdir, *workdir.parents) if (d / ".git").exists()), None)
+            parent = {}
             if parent_id:
                 parent = _safe_meta(task_path(parent_id, settings))
                 if parent and _status(task_path(parent_id, settings))["status"] != "running":
@@ -308,6 +295,32 @@ def delegate(
                 if parent.get("project") != parent.get("cwd") and parent.get("project"):
                     if not workdir.is_relative_to(Path(parent["cwd"])):
                         raise HubError("子任务必须在父任务独立工作树内执行")
+            if isolate and (not parent or parent.get("worker") != "kiro" or
+                            workdir != Path(parent["cwd"]) or worker not in SUB_WORKERS):
+                raise HubError("隔离派发需要运行中的 Kiro 主控，cwd 必须是主控项目根目录")
+            if parent_id:
+                for sibling in tasks_dir(settings).iterdir():
+                    if not sibling.is_dir():
+                        continue
+                    existing = _safe_meta(sibling)
+                    if (existing.get("parent_id") == parent_id
+                            and bool(existing.get("isolated_child")) != isolate
+                            and _status(sibling)["status"] == "running"):
+                        raise HubError("同一主控不能混用并行隔离和共享写入，请等当前批次结束")
+            if isolate or (cfg.get("worktree") and not continue_info):
+                if any(workdir.is_relative_to(r) for r in settings.read_only_roots):
+                    raise HubError("不能从只读目录创建工作树")
+                target = workspace.destination(workdir, task_id, isolate)
+                if not any(target.is_relative_to(r) for r in settings.allowed_roots):
+                    raise HubError("独立工作树目录需要在 allowed_roots 内")
+                check_not_protected(target, settings, worker)
+                if any(target.is_relative_to(r) for r in settings.read_only_roots):
+                    raise HubError("工作树位于只读目录")
+                workdir = workspace.create(workdir, task_id, isolate)
+            git_root = workspace.root_of(workdir)
+            if not is_kiro:
+                run_dir = workdir
+                argv, stdin_text = build_command(worker, prompt, settings, cwd=workdir)
             if git_root and not review_of:
                 for other in tasks_dir(settings).iterdir():
                     if not other.is_dir() or other.name == parent_id:
@@ -336,6 +349,12 @@ def delegate(
             else:
                 argv, stdin_text = build_command(worker, kiro_prompt(prompt, str(workdir), task_id), settings,
                                                  kiro_agent=task_agent_name(task_id))
+        snap = None
+        if is_kiro:
+            try:  # 恢复点：存在目标仓库的 refs/agent-hub/snapshots/<task_id>，不碰工作区和暂存区
+                snap = snapshot.take(workdir, task_id)
+            except (OSError, subprocess.SubprocessError):
+                snap = None
         sandboxed = False
         if is_kiro and settings.kiro_sandbox and sandbox.available():
             # 系统沙箱：shell 重定向、子进程写文件都受限。可写范围和 Kiro 权限配置一致，另加 git 元数据目录
@@ -354,6 +373,7 @@ def delegate(
             "timeout_s": timeout, "created_at": time.time(), "source": source, "model": used_model,
             "run_dir": str(run_dir), "parent_id": parent_id or None,
             "agent_file": str(agent_file) if agent_file else None,
+            "isolated_child": isolate,
             "project": str(project), "tests": cfg.get("tests", []), "git_root": str(git_root) if git_root else None,
             "git_base": git_base, "review_of": review_of,
             "continue_of": (continue_info or {}).get("task_id"),
@@ -362,6 +382,7 @@ def delegate(
             "kiro_session_id": (continue_info or {}).get("session_id"),
             "fix_round": (continue_info or {}).get("fix_round", 0),
             "sandboxed": sandboxed if is_kiro else None,
+            "snapshot": snap,
         }
         (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         # 密钥只通过环境变量传给 runner/worker，不写进任何文件
@@ -374,7 +395,34 @@ def delegate(
                  else worker_env({**os.environ, **settings.extra_env})),
         )
     return {"task_id": task_id, "worker": worker, "cwd": str(workdir), "timeout_s": timeout,
+            **({"branch": f"agent/{task_id}"} if isolate else {}),
             "model": used_model or "默认", "status": "running"}
+
+
+def release_worktree(task_id: str, settings: Settings) -> dict:
+    """Only the owning Kiro process may release a completed, integrated child."""
+    parent_id = os.environ.get(PARENT_ENV, "")
+    with _lock(settings):
+        directory = task_path(task_id, settings)
+        meta = _read_meta(directory)
+        if not parent_id or meta.get("parent_id") != parent_id or not meta.get("isolated_child"):
+            raise HubError("只能清理当前主控创建的子工作树")
+        parent = task_path(parent_id, settings)
+        if _status(parent)["status"] != "running" or _status(directory)["status"] != "succeeded":
+            raise HubError("主控未运行或子任务未成功")
+        root = resolve_cwd(_read_meta(parent)["cwd"], settings)
+        path = resolve_cwd(meta["cwd"], settings)
+        check_not_protected(path, settings, meta["worker"])
+        if any(path.is_relative_to(r) for r in settings.read_only_roots):
+            raise HubError("工作树位于只读目录")
+        for other in tasks_dir(settings).iterdir():
+            if other.is_dir() and _safe_meta(other).get("git_root") == str(path) and _status(other)["status"] == "running":
+                raise HubError("工作树仍有运行中的任务")
+        try:
+            workspace.release(root, task_id, path)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise HubError(str(exc)) from exc
+        return {"task_id": task_id, "released": True, "branch": f"agent/{task_id}"}
 
 
 def _claude_path_env(base: dict[str, str]) -> dict[str, str]:
@@ -550,6 +598,7 @@ def detail(task_id: str, settings: Settings) -> dict:
             "run_dir": meta.get("run_dir", meta["cwd"]), "children": children,
             "review_of": meta.get("review_of"), "review": _review_info(info.get("review_id"), settings),
             "continue_of": meta.get("continue_of"),
+            "snapshot": {k: v for k, v in (meta.get("snapshot") or {}).items() if k in ("ref", "commit", "branch", "head")} or None,
             "fix_round": meta.get("fix_round") or 0,
             "human_items": human_items(task_id, info, settings),
             "continued_by": [d.name for d in sorted(tasks_dir(settings).iterdir())

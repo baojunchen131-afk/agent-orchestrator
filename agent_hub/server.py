@@ -33,7 +33,7 @@ def _safe(fn, *args, **kwargs) -> str:
 @mcp.tool()
 def delegate_task(
     worker: Literal["dsh", "workbuddy"], prompt: str, cwd: str, timeout_s: int | None = None,
-    model: str | None = None,
+    model: str | None = None, isolate: bool = False,
 ) -> str:
     """把一个任务派发给 worker agent，在后台执行，立即返回 task_id。
 
@@ -47,11 +47,18 @@ def delegate_task(
         worker: "dsh" 或 "workbuddy"
         prompt: 完整的任务描述
         cwd: worker 的工作目录（绝对路径），必须在允许的根目录之内
+        isolate: 同仓并行写入时设为 true，cwd 传主控仓库根目录。Hub 返回独立 cwd 和 branch，提示词使用相对路径。
         timeout_s: 超时秒数，默认 1800
         model: 可选。本任务使用的模型，必须是 list_models 返回的可选值之一；不传则用配置页的默认模型。
             dsh 的格式是 provider/model（如 bailian/deepseek-v4.1-flash），workbuddy 只写模型 ID。
     """
-    return _safe(hub.delegate, worker, prompt, cwd, timeout_s, source="mcp", model=model)
+    return _safe(hub.delegate, worker, prompt, cwd, timeout_s, source="mcp", model=model, isolate=isolate)
+
+
+@mcp.tool()
+def release_worktree(task_id: str) -> str:
+    """主控合并后释放已成功子任务的干净工作树，保留分支。"""
+    return _safe(hub.release_worktree, task_id)
 
 
 @mcp.tool()

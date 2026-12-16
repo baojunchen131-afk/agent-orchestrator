@@ -234,6 +234,7 @@ function viewTask(taskId) {
   const childCard = h("div", { class: "card", hidden: true });
   const reviewCard = h("div", { class: "card", hidden: true });
   const humanCard = h("div", { class: "card attention", hidden: true });
+  const repoCard = h("div", { class: "card danger-card", hidden: true });
   // 继续任务：在原 Kiro 会话上追加要求，Kiro 保留之前读过的代码和做过的事
   const contText = h("textarea", { rows: 4, placeholder: "可选：补充要求。留空则让 Kiro 接着完成上一轮没做完的工作。" });
   const contSubmit = h("button", { class: "primary", onclick: async () => {
@@ -311,6 +312,7 @@ function viewTask(taskId) {
       if (!body.childElementCount) {
         body.append(
           h("div", { class: "card" }, h("h3", {}, "任务内容（prompt）"), h("pre", {}, t.prompt)),
+          repoCard,
           humanCard,
           resultCard,
           reviewCard,
@@ -326,6 +328,15 @@ function viewTask(taskId) {
           h("pre", {}, t.output || "(空)")].filter(Boolean));
       }
       renderReview(reviewCard, t);
+      const rc = t.repo_changes;
+      repoCard.hidden = !(rc && rc.warnings && rc.warnings.length);
+      if (!repoCard.hidden) {
+        repoCard.replaceChildren(
+          h("h3", {}, "仓库状态有变化"),
+          h("p", { class: "muted section-desc" }, `和派发前的恢复点对比发现以下变化。恢复点保存在目标仓库的 ${t.snapshot?.ref || "refs/agent-hub/snapshots/…"}，下面的恢复命令需要你确认后手动执行。`),
+          h("ul", { class: "human-list" }, rc.warnings.map((w) => h("li", {}, w))),
+          rc.restore.length ? h("pre", {}, rc.restore.join("\n")) : null);
+      }
       humanCard.hidden = !(t.human_items || []).length;
       if (!humanCard.hidden) {
         humanCard.replaceChildren(

@@ -110,7 +110,7 @@ async def test_mcp_server_lists_tools(tmp_path):
     )
     async with Client(params) as client:
         names = {t.name for t in (await client.list_tools()).tools}
-        assert names == {"delegate_task", "wait_task", "get_task", "cancel_task", "list_tasks", "check_workers", "list_models"}
+        assert names == {"delegate_task", "release_worktree", "wait_task", "get_task", "cancel_task", "list_tasks", "check_workers", "list_models"}
         r = await client.call_tool("delegate_task", {"worker": "dsh", "prompt": "x", "cwd": "/"})
         assert "不在允许的范围内" in r.content[0].text
 
@@ -688,3 +688,70 @@ async def test_isolated_validation(kiro_settings, monkeypatch, exit_code):
     else:
         await finish(info["review_id"], s)
         assert hub.get(t["task_id"], s)["delivery"] == "passed"
+
+
+async def test_parallel_hub_worktrees(settings, monkeypatch):
+    import json
+    from agent_hub import workspace
+    base = settings.allowed_roots[0] / "repo"
+    base.mkdir()
+    _git_repo(base)
+    root = workspace.create(base, "integration", False)
+    parent = "20261216-110000-kiro-abcdef"
+    directory = hub.tasks_dir(settings) / parent
+    directory.mkdir()
+    (directory / "meta.json").write_text(json.dumps({
+        "worker": "kiro", "cwd": str(root), "project": str(base), "git_root": str(root)
+    }))
+    with pytest.raises(hub.HubError, match="主控"):
+        hub.delegate("dsh", "x", str(root), None, settings, isolate=True)
+    monkeypatch.setenv(hub.PARENT_ENV, parent)
+    jobs = [hub.delegate(w, "PARALLEL_WRITE", str(root), None, settings, isolate=True)
+            for w in ("dsh", "workbuddy")]
+    assert jobs[0]["cwd"] != jobs[1]["cwd"]
+    for job in jobs:
+        info = await finish(job["task_id"], settings)
+        assert info["status"] == "succeeded", info
+        assert (Path(job["cwd"]) / "old.py").read_text() == job["branch"].split("/")[1]
+    assert (root / "old.py").read_text() == "y = 2\n"
+    assert not workspace.git(root, "status", "--porcelain")
+    child = Path(jobs[0]["cwd"])
+    task = jobs[0]["task_id"]
+    with pytest.raises(hub.HubError, match="遗留"):
+        hub.release_worktree(task, settings)
+    workspace.git(child, "commit", "-am", "done")
+    with pytest.raises(hub.HubError, match="尚未合入"):
+        hub.release_worktree(task, settings)
+    workspace.git(root, "merge", "--ff-only", jobs[0]["branch"])
+    assert hub.release_worktree(task, settings)["released"]
+    assert not child.exists() and Path(jobs[1]["cwd"]).exists()
+    assert (base / "old.py").read_text() == "y = 2\n"
+
+
+async def test_snapshot_detects_repo_changes(kiro_settings):
+    import subprocess as sp
+    from dataclasses import replace
+    s = replace(kiro_settings, kiro_sandbox=False)
+    _git_repo(workdir(s))
+    Path(workdir(s), "mine.txt").write_text("我没提交的改动\n")
+    # 正常任务：只新增文件，不报变化；快照不改动工作区
+    t1 = hub.delegate("kiro", "WRITE 加文件", workdir(s), None, s, source="web")
+    i1 = await finish(t1["task_id"], s)
+    assert not i1.get("repo_changes"), i1.get("repo_changes")
+    assert Path(workdir(s), "mine.txt").read_text() == "我没提交的改动\n"
+    ref = hub.detail(t1["task_id"], s)["snapshot"]["ref"]
+    assert sp.run(["git", "-C", workdir(s), "rev-parse", "--verify", ref], capture_output=True).returncode == 0
+    # 切分支 + 覆盖用户的未提交改动：都报出来，并给出恢复命令
+    t2 = hub.delegate("kiro", "MESSREPO", workdir(s), None, s, source="web")
+    rc = (await finish(t2["task_id"], s))["repo_changes"]
+    assert any("分支" in w for w in rc["warnings"]) and any("mine.txt" in w for w in rc["warnings"])
+    restore = next(c for c in rc["restore"] if "restore --source" in c)
+    sp.run(["git", "-C", workdir(s), "switch", "-q", "-"], check=True)
+    sp.run(restore.split(" -- ")[0].split() + ["--", "mine.txt"], check=True)
+    assert Path(workdir(s), "mine.txt").read_text() == "我没提交的改动\n"   # 能恢复
+
+
+async def test_snapshot_skipped_for_non_git(kiro_settings):
+    t = hub.delegate("kiro", "只读", workdir(kiro_settings), None, kiro_settings, source="web")
+    await finish(t["task_id"], kiro_settings)
+    assert hub.detail(t["task_id"], kiro_settings)["snapshot"] is None

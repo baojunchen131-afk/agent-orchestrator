@@ -49,6 +49,11 @@ if "WRITE" in prompt:
     target = prompt.split("目标项目目录：", 1)[1].split("\n", 1)[0].strip()
     tags = " ".join(t for t in ("BUGGY", "HUMANQ") if t in prompt) or "ok"
     Path(target, "new_file.py").write_text("x = 1  # " + tags + "\n")
+if "MESSREPO" in prompt:  # 模拟 agent 切分支、覆盖用户自己没提交的改动
+    import subprocess
+    target = prompt.split("目标项目目录：", 1)[1].split("\n", 1)[0].strip()
+    Path(target, "mine.txt").write_text("被 agent 覆盖\n")
+    subprocess.run(["git", "-C", target, "switch", "-qc", "agent-branch"], capture_output=True)
 if "SHELLWRITE" in prompt:  # 模拟 Kiro 用 shell 重定向往目标目录外写文件
     import subprocess
     dest = prompt.split("SHELLWRITE", 1)[1].split()[0]

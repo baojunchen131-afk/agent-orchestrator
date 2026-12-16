@@ -12,6 +12,11 @@ args = sys.argv[1:]
 wb_mode = "-p" in args
 prompt = sys.stdin.read() if wb_mode else args[-1]
 
+if "PARALLEL_WRITE" in prompt:
+    from pathlib import Path
+    Path("old.py").write_text(Path.cwd().name)
+    time.sleep(0.3)
+
 if "SLEEP" in prompt:
     time.sleep(60)
 if "FAIL" in prompt:

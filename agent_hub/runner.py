@@ -212,6 +212,15 @@ def run(task_dir: Path) -> int:
             result.update(hub.start_review(task_dir.name, load_settings()))
         except Exception as exc:  # noqa: BLE001  审查出错不能让结果写不出来
             result["review_skipped"] = f"启动审查出错: {exc}"
+    if meta.get("worker") == "kiro" and meta.get("snapshot"):
+        # 和派发前的快照对比：分支被切换、提交丢失、用户原有的未提交改动被改动，都提示并给出恢复命令
+        try:
+            from agent_hub import snapshot
+            changes = snapshot.check(Path(meta["cwd"]), meta["snapshot"])
+            if changes["warnings"]:
+                result["repo_changes"] = changes
+        except Exception as exc:  # noqa: BLE001
+            result["repo_changes"] = {"warnings": [f"检查仓库状态出错: {exc}"], "restore": []}
     result.update(finished_at=time.time(), duration_s=round(time.time() - started, 1))
     write_json(task_dir / "result.json", result)
     return 0
