@@ -366,7 +366,8 @@ def _review_settings(kiro_settings, monkeypatch):
 
 @pytest.mark.parametrize("bug, verdict", [(False, "pass"), (True, "fail")])
 async def test_kiro_change_triggers_independent_review(kiro_settings, monkeypatch, bug, verdict):
-    import json as _json
+    # 单独检查首轮结论，自动修复与复审由 test_review_fail_autofix_then_pass 验证。
+    monkeypatch.setenv("AGENT_HUB_REVIEW_FIX_ROUNDS", "0")
     s = _review_settings(kiro_settings, monkeypatch)
     _git_repo(workdir(s))
     prompt = "WRITE 加一个文件" + (" BUGGY" if bug else "")
@@ -576,6 +577,9 @@ async def test_review_fail_autofix_then_pass(kiro_settings, monkeypatch):
     assert {a["main_id"] for a in (k1, r1, k2, r2)} == {t["task_id"]}
     group, = hub.main_tasks.rebuild(s)["tasks"]
     assert len(group["attempts"]) == 4
+    final = hub.detail(t["task_id"], s)
+    assert final["review"]["verdict"]["verdict"] == "pass"
+    assert final["review_history"][0]["verdict"]["verdict"] == "fail"
     rp = (hub.task_path(k2["review_id"], s) / "stdin.txt").read_text()
     assert "独立审查" not in rp.split("## 目标目录")[0]  # 审查问题没有混进“原始任务”
 
@@ -1775,3 +1779,74 @@ def test_web_startup_preserves_pending_review(settings, monkeypatch, stdout):
     assert result.read_text() == original
     parent = {"status": "succeeded", "validation": "passed", "review_id": directory.name}
     assert hub.lifecycle.delivery(directory.parent / "parent", parent, hub._status) == "needs_human"
+
+
+@pytest.mark.parametrize("final,expected", [("pass", "passed"), ("fail", "rejected"),
+                                            ("running", "fixing"), ("failed", "failed")])
+def test_delivery_chain_latest_and_counted_once(settings, final, expected):
+    import json
+
+    def finish_record(directory, **fields):
+        (directory / "result.json").write_text(json.dumps({"status": "succeeded", **fields}))
+
+    def review(number, lead, verdict):
+        directory = _record(settings, number, "claude", role="review", review_of=lead.name)
+        issues = [] if verdict == "pass" else [dict(severity="high", problem=f"bug {number}")]
+        data = json.dumps(dict(verdict=verdict, issues=issues))
+        (directory / "stdout.log").write_text(json.dumps({"is_error": False, "result": "```json\n" + data + "\n```"}))
+        finish_record(lead, validation="passed", review_id=directory.name, total_cost_usd=0.25)
+        return directory
+
+    first = _record(settings, 1, "kiro", role="lead")
+    initial = review(2, first, "fail")
+    fix = _record(settings, 3, "kiro", role="lead", source="autofix", fix_round=1, continue_of=first.name)
+    finish_record(initial, verdict_value="fail", autofix_id=fix.name, total_cost_usd=0.1)
+    if final in ("pass", "fail"):
+        latest = review(4, fix, final)
+        finish_record(latest, verdict_value=final, total_cost_usd=0.2)
+    else:
+        finish_record(fix, status=final)
+    _record(settings, 5, "kiro", role="lead", result={"status": "failed"})
+    info = hub.detail(first.name, settings)
+    assert info["delivery"] == expected and info["latest_lead_id"] == fix.name
+    assert info["review_id"] == initial.name
+    assert [r["task_id"] for r in info["review_history"]] == [initial.name]
+    workers = hub.stats(settings)["workers"]
+    stats = workers["kiro"]
+    assert stats["total"] == 3
+    assert stats["deliveries"] == (1 if final == "running" else 2)
+    assert stats["delivery_rate"] == (0.5 if final == "pass" else 0)
+    if final in ("pass", "fail"):
+        assert info["review"]["task_id"] == info["latest_review_id"] == latest.name
+        assert info["review"]["verdict"]["verdict"] == final
+        assert workers["claude"]["cost_usd"] == 0.3
+        assert stats["cost_usd"] == 0.5
+    else:
+        assert info["review"] is info["latest_review_id"] is None
+
+
+@pytest.mark.parametrize("cycle", [True, False])
+def test_unfinished_review_chain_does_not_restore_old_rejection(settings, cycle):
+    import json
+    first = _record(settings, 1, "kiro", role="lead")
+    target = first.name if cycle else "20261217-123456-kiro-000000"
+    review = _record(settings, 2, "claude", role="review", review_of=first.name,
+                     result={"status": "succeeded", "verdict_value": "fail", "autofix_id": target})
+    (first / "result.json").write_text(json.dumps({"status": "succeeded", "review_id": review.name}))
+    info = hub.detail(first.name, settings)
+    assert info["delivery"] == ("failed" if cycle else "unverified")
+    assert info["latest_review_id"] is None and info["review"] is None
+    assert [r["task_id"] for r in info["review_history"]] == [review.name]
+
+
+def test_manual_continuation_supersedes_old_repair_action(settings):
+    review = _record(settings, 2, "claude", result={"status": "succeeded", "verdict_value": "fail"})
+    first = _record(settings, 1, "kiro", role="lead", result={"status": "succeeded", "review_id": review.name})
+    latest = _record(settings, 3, "kiro", role="lead", continue_of=first.name,
+                     result={"status": "succeeded", "validation": "passed"})
+    historical = hub.detail(first.name, settings)
+    assert historical["delivery"] == "rejected" and historical["main_delivery"] == "passed"
+    assert historical["superseded_by"] == latest.name
+    assert not hub.detail(latest.name, settings).get("superseded_by")
+    stats = hub.stats(settings)["workers"]["kiro"]
+    assert stats["deliveries"] == stats["passed"] == 1

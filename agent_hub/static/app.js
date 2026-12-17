@@ -161,9 +161,9 @@ function renderOverview(box, data) {
       problem ? h("div", { class: "alert" }, problem, " · ", h("a", { href: "#/config" }, "去配置")) : null,
       h("dl", { class: "facts" }, facts[name].flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, v)])),
       h("div", { class: "stats" },
-        stat(x.total, "近 7 天任务"),
+        stat(x.total, "近 7 天执行次数"),
         stat(x.success_rate === null ? "-" : `${Math.round(x.success_rate * 100)}%`, "执行成功率"),
-        x.deliveries ? stat(Math.round(x.delivery_rate * 100) + "%", "主控交付通过率") : null,
+        x.deliveries ? stat(Math.round(x.delivery_rate * 100) + "%", `主任务交付率（${x.passed}/${x.deliveries}）`) : null,
         stat(fmtDur(x.avg_duration_s), "平均耗时"),
         x.running ? stat(x.running, "运行中") : null));
   };
@@ -223,6 +223,7 @@ function mainCard(row, expanded, reload) {
   return h("details", {class:"card main-preview", open:expanded},
     h("summary", {}, h("strong", {}, row.prompt || row.main_id),
       h("div", {class:"row muted small"}, h("span", {title:row.project}, shortPath(row.project)),
+        row.delivery ? deliveryBadge(row) : null,
         row.direct ? "直接执行 · 未经主控验收" : row.unit_count + " 个逻辑子任务",
         row.attempts.length + " 条执行", fmtShort(row.updated_at),
         row.flagged ? h("span", {class:"pill pill-warn"}, "含历史人工标记") : null)),
@@ -394,7 +395,7 @@ function viewTask(taskId) {
           try { await api(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST" }); toast("已取消"); loadDetail(); }
           catch (e) { toast(e.message, true); ev.target.disabled = false; }
         } }, "取消任务") : null;
-    const contBtn = t.can_continue
+    const contBtn = t.can_continue && !t.superseded_by
       ? h("button", { class: t.resumable ? "primary" : "", onclick: () => { contBox.hidden = !contBox.hidden; if (!contBox.hidden) contText.focus(); } }, "继续这个任务") : null;
     const rerunBtn = t.review_of
       ? (t.review_of ? h("a", { class: "btn", href: `#/tasks/${encodeURIComponent(t.review_of)}` }, "打开被审查的主控任务") : null)
@@ -549,24 +550,50 @@ function renderReview(card, t) {
   if (t.role !== "lead" && !t.review_of) { card.hidden = true; return; }
   const v = t.review_of ? t.verdict : t.review?.verdict;
   const reviewTask = t.review_of ? null : t.review;
-  if (t.role === "lead" && !reviewTask && !t.review_skipped) { card.hidden = true; return; }
+  const history = (t.review_history || []).filter(Boolean);
+  const skipped = t.latest_review_skipped || t.review_skipped;
+  if (t.superseded_by) {
+    card.hidden = false;
+    card.replaceChildren(h("h3", {}, "本轮已被后续执行替代"),
+      h("div", {class:"row"}, deliveryBadge({delivery:t.main_delivery}),
+        h("a", {href:"#/tasks/" + encodeURIComponent(t.superseded_by)}, "查看当前主控和审查")),
+      ...[...history, reviewTask].filter(Boolean).map(r => h("p", {},
+        h("a", {href:"#/tasks/" + encodeURIComponent(r.task_id)}, "历史审查 · " + r.task_id))));
+    return;
+  }
+  const current = t.latest_lead_id || t.task_id;
+  if (t.role === "lead" && !reviewTask && !skipped && !history.length && !t.missing_task) {
+    card.hidden = true;
+    return;
+  }
   card.hidden = false;
+  const link = (id, text) => h("a", {href: "#/tasks/" + encodeURIComponent(id)}, text);
   const head = h("div", { class: "card-head" }, h("h3", {}, "独立审查"),
-    reviewTask ? h("a", { href: `#/tasks/${encodeURIComponent(reviewTask.task_id)}` }, "查看审查任务") : null);
-  if (t.review_skipped) { card.replaceChildren(head, h("p", { class: "muted" }, "未审查：", t.review_skipped)); return; }
-  if (!v) {
-    const st = reviewTask ? reviewTask.status : t.status;
-    card.replaceChildren(head, h("p", { class: "muted" }, st === "running" ? "审查中…" : "审查没有给出结构化结论，请查看审查任务的输出。"));
+    reviewTask ? link(reviewTask.task_id, "查看审查任务") : null);
+  const previous = history.length ? h("details", {},
+    h("summary", {}, `历史审查（${history.length}）`),
+    ...history.map(r => h("p", {}, link(r.task_id, r.task_id), " · ",
+      VERDICT_CN[r.verdict?.verdict] || STATUS_CN[r.status] || "无有效结论"))) : null;
+  const top = [head, current !== t.task_id ? link(current, "查看最新修复执行") : null, previous].filter(Boolean);
+  if (!v || reviewTask && reviewTask.status !== "succeeded") {
+    const st = reviewTask?.status || t.status;
+    const reason = t.missing_task ? "记录缺失，无法确认最新审查结果。"
+      : skipped ? (history.length ? "返工后未复审：" : "未审查：") + skipped
+      : t.delivery === "fixing" ? "自动修复中，等待复审。"
+      : t.delivery === "validating" ? "正在验证修复结果。"
+      : st === "running" ? "审查中…"
+      : "当前执行没有有效审查结论，请查看执行记录。";
+    card.replaceChildren(...top, h("p", { class: "muted" }, reason));
     return;
   }
   const sev = { high: "pill-bad", medium: "pill-warn", low: "" };
-  const fixBtn = t.role === "lead" && v.verdict === "fail" ? h("button", { class: "primary", onclick: () => {
+  const fixBtn = t.role === "lead" && t.delivery === "rejected" && v.verdict === "fail" ? h("button", { class: "primary", onclick: () => {
     const issues = v.issues.map((i, n) => `${n + 1}. [${i.severity}] ${i.file || ""}${i.line ? ":" + i.line : ""} ${i.problem}\n   证据：${i.evidence || ""}`).join("\n");
     sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: t.worker === "kiro" ? "kiro" : t.worker + "-lead", reviewer:t.reviewer, preferred_worker:t.preferred_worker, economy:t.economy, cwd: t.cwd, timeout_s: t.timeout_s,
-      prompt: `${t.prompt}\n\n---\n上一轮（任务 ${t.task_id}）完成后，独立审查发现以下问题。先逐条复现确认是否真实存在，再修复真实的问题，不属实的说明理由：\n${issues}` }));
+      prompt: `${t.prompt}\n\n---\n上一轮（任务 ${current}）完成后，独立审查发现以下问题。先逐条复现确认是否真实存在，再修复真实的问题，不属实的说明理由：\n${issues}` }));
     location.hash = "#/new";
   } }, "按审查意见继续修改") : null;
-  card.replaceChildren(...[head,
+  card.replaceChildren(...[...top,
     h("div", { class: "row" }, h("span", { class: `pill ${v.verdict === "pass" ? "pill-ok" : "pill-bad"}` }, VERDICT_CN[v.verdict] || v.verdict),
       reviewTask?.models?.length ? h("span", { class: "muted small mono" }, reviewTask.models.join(", ")) : null),
     v.summary ? h("p", {}, v.summary) : null,

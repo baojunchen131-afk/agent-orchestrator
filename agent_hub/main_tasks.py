@@ -3,7 +3,7 @@ from collections import defaultdict, deque
 import json
 import math
 
-from . import config, plan, routing
+from . import config, lifecycle, plan, routing
 
 
 def identity(meta, root):
@@ -139,6 +139,31 @@ def _role(meta):
     return meta.get("role") or ("lead" if routing.lead(meta) else "worker")
 
 
+def _lead_delivery(main, attempts, metas, results, mains, root):
+    """最新一次非自动修复主控，并沿其自动修复链取交付结论。直接执行或没有主控时为空。"""
+    lead = None
+    for attempt in attempts:
+        meta = metas[attempt["task_id"]]
+        round_no = meta.get("fix_round") or 0
+        if (attempt["role"] != "lead" or "autofix_id" in attempt["links"] or meta.get("source") == "autofix"
+                or (isinstance(round_no, (int, float)) and not isinstance(round_no, bool) and round_no > 0)):
+            continue
+        lead = attempt
+    if lead is None:
+        return {"delivery": None, "lead_id": None, "lead_worker": None, "lead_created_at": None}
+
+    def read_status(path):
+        # 复用本次读到的结果。缺失、未归属或属于别的主任务时不能当成通过。
+        tid = path.name
+        if mains.get(tid) != main:
+            return {"status": "lost", "missing": tid}
+        return results[tid]
+
+    state = lifecycle.delivery(root / lead["task_id"], results[lead["task_id"]], read_status)
+    return {"delivery": state, "lead_id": lead["task_id"], "lead_worker": lead["worker"],
+            "lead_created_at": lead["created_at"]}
+
+
 def _archives(home):
     path = home / "main-archives.json"
     if not path.exists():
@@ -152,6 +177,14 @@ def _archives(home):
 def rebuild(settings, *, search=""):
     root = settings.home / "tasks"
     return _project(root, *_read(root), _archives(settings.home), search)
+
+
+def statistics_snapshot(settings):
+    """从一次读取生成交付记录与原始执行，避免统计两个时点的数据。"""
+    root = settings.home / "tasks"
+    metas, results, errors = _read(root)
+    index = _project(root, metas, results, errors, set(), "")
+    return index["tasks"], ((root / tid, metas[tid], result) for tid, result in results.items())
 
 
 def _project(root, metas, results, errors, archived, search):
@@ -191,6 +224,7 @@ def _project(root, metas, results, errors, archived, search):
             "unit_count": len({a["unit_id"] for a in attempts if a["unit_id"]}),
             "updated_at": attempts[-1]["created_at"], "attempts": attempts,
             "flagged": has_flag,
+            **_lead_delivery(main, attempts, metas, results, mains, root),
         })
     rows.sort(key=lambda row: (row["updated_at"], row["main_id"]), reverse=True)
     return {"tasks": rows, "projects": sorted(projects),

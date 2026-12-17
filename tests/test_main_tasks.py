@@ -73,6 +73,55 @@ def test_full_text_and_project_filter_keep_global_counts(tmp_path):
     assert main_tasks.query(s, q="needle", project="/b")["total"] == 0
 
 
+def test_autofix_delivery_stays_on_the_original_lead(tmp_path):
+    record(tmp_path, 1, "lead", {"review_id": key(2), "validation": "passed"}, worker="kiro")
+    record(tmp_path, 2, "review", {"verdict_value": "fail", "autofix_id": key(3)}, review_of=key(1))
+    record(tmp_path, 3, "lead", {"validation": "passed", "review_skipped": "独立审查已关闭"},
+           source="autofix", continue_of=key(1))
+    record(tmp_path, 4, "lead", {"review_id": key(5)})
+    record(tmp_path, 5, "review", {"verdict_value": "pass", "autofix_id": key(6)}, review_of=key(4))
+    record(tmp_path, 6, "lead", {"validation": "passed", "review_skipped": "没有代码改动"},
+           fix_round=1, continue_of=key(4))
+    record(tmp_path, 7, "lead", {"review_id": key(8)})
+    record(tmp_path, 8, "review", {"verdict_value": "fail", "autofix_id": key(9)}, review_of=key(7))
+    record(tmp_path, 9, "lead", {"review_id": key(10), "validation": "passed"}, continue_of=key(7))
+    record(tmp_path, 10, "review", {"verdict_value": "pass"}, review_of=key(9))
+    rows = {r["main_id"]: r for r in main_tasks.rebuild(SimpleNamespace(home=tmp_path))["tasks"]}
+    assert [(rows[i]["lead_id"], rows[i]["lead_created_at"], rows[i]["lead_worker"], rows[i]["delivery"])
+            for i in (key(1), key(4), key(7))] == [
+        (key(1), 1, "kiro", "unverified"), (key(4), 4, "codex", "unverified"), (key(7), 7, "codex", "passed")]
+
+
+def test_manual_continue_replaces_autofix_as_delivery_entry(tmp_path):
+    record(tmp_path, 1, "lead", {"status": "failed"})
+    record(tmp_path, 2, "lead", {"validation": "passed", "review_skipped": "独立审查已关闭"},
+           source="autofix", fix_round=1, continue_of=key(1))
+    record(tmp_path, 3, "lead", {"status": "failed"}, source="web", continue_of=key(2), fix_round=0, worker="kiro")
+    row, = main_tasks.rebuild(SimpleNamespace(home=tmp_path))["tasks"]
+    assert (row["delivery"], row["lead_id"], row["lead_worker"], row["lead_created_at"]) == (
+        "failed", key(3), "kiro", 3)
+
+
+def test_direct_execution_and_planner_without_lead_have_no_delivery(tmp_path):
+    record(tmp_path, 1, result={"validation": "passed"})
+    record(tmp_path, 2, "planner", {"status": "failed"})
+    rows = main_tasks.rebuild(SimpleNamespace(home=tmp_path))["tasks"]
+    assert len(rows) == 2
+    assert all(r["delivery"] is r["lead_id"] is r["lead_worker"] is r["lead_created_at"] is None for r in rows)
+
+
+def test_missing_or_foreign_review_cannot_pass_delivery(tmp_path):
+    record(tmp_path, 1, "lead", {"validation": "passed", "review_id": key(3)})
+    record(tmp_path, 2, "lead", {"validation": "passed", "review_skipped": "没有代码改动"})
+    record(tmp_path, 3, "review", {"verdict_value": "pass"}, review_of=key(2))
+    record(tmp_path, 4, "lead", {"validation": "passed", "review_id": key(5)})
+    record(tmp_path, 5, "review", {"verdict_value": "fail", "autofix_id": key(99)}, review_of=key(4))
+    rows = {r["main_id"]: r for r in main_tasks.rebuild(SimpleNamespace(home=tmp_path))["tasks"]}
+    assert set(rows) == {key(1), key(2), key(4)}
+    assert rows[key(1)]["delivery"] == rows[key(4)]["delivery"] == "unverified"
+    assert rows[key(1)]["lead_id"] == key(1) and rows[key(2)]["delivery"] == "passed"
+
+
 def test_reverse_link_points_to_wrong_attempt(tmp_path):
     record(tmp_path, 1, "lead", {"review_id": key(3)})
     record(tmp_path, 2, "lead", continue_of=key(1))

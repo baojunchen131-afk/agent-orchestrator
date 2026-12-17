@@ -949,16 +949,22 @@ def detail(task_id: str, settings: Settings) -> dict:
         chain = meta.get("agent_root") or task_id
         spent = {"dispatched": 0, "input": 0, "output": 0, "cached": 0, "usd": 0, "priced": 0, "metered": 0}
         planner_id = _safe_meta(root / chain).get("planner_id") if TASK_ID_RE.match(chain) else None
-        for folder in tasks_dir(settings).iterdir():
-            if not folder.is_dir():
+        rows, records = main_tasks.statistics_snapshot(settings)
+        # 旧链接保留本次执行和日志。手动续跑后不允许将历史驳回当作当前待修问题。
+        for row in rows:
+            if not row["lead_id"]:
                 continue
-            m = _safe_meta(folder)
+            ids = [a["task_id"] for a in row["attempts"]]
+            if task_id in ids and ids.index(task_id) < ids.index(row["lead_id"]):
+                info["superseded_by"] = row["lead_id"]
+                info["main_delivery"] = row["delivery"]
+                break
+        for folder, m, res in records:
             # 规划阶段的用量计入同一条链，但不算派发次数
             if chain not in (m.get("agent_root"), m.get("budget_root"), m.get("review_root")) and folder.name != planner_id:
                 continue
             if m.get("budget_root"):
                 spent["dispatched"] += 1
-            res = _status(folder)
             usage = res.get("usage") or {}
             if usage:
                 spent["metered"] += 1
@@ -976,10 +982,11 @@ def detail(task_id: str, settings: Settings) -> dict:
             info["patrol"] = patrol.view(root, chain)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             info["patrol"] = {"error": f"巡检记录不可用：{exc}"}
+    review, review_history = _review_view(info, settings)
     return {**info, "prompt": meta["prompt"], "argv": meta["argv"], "timeout_s": meta["timeout_s"],
             "created_at": meta["created_at"], "source": meta.get("source", "mcp"),
             "run_dir": meta.get("run_dir", meta["cwd"]), "children": children,
-            "review_of": meta.get("review_of"), "review": _review_info(info.get("review_id"), settings),
+            "review_of": meta.get("review_of"), "review": review, "review_history": review_history,
             "continue_of": meta.get("continue_of"),
             "stage": meta.get("stage"), "planner": meta.get("planner"), "planner_id": meta.get("planner_id"),
             "adopts": meta.get("adopts"), "handed_over_to": _handover_target(task_dir),
@@ -1065,6 +1072,21 @@ def _review_info(review_id: str | None, settings: Settings) -> dict | None:
     except HubError:
         return None
     return {"task_id": review_id, "status": r["status"], "verdict": r.get("verdict"), "models": r.get("models")}
+
+
+def _review_view(info: dict, settings: Settings) -> tuple[dict | None, list]:
+    """当前审查用交付链上的最新一轮；没有链信息时仍用本任务自己的 review_id。更早的轮次放进历史。"""
+    if "latest_review_id" in info:
+        current = info.get("latest_review_id")
+        prior = [rid for rid in info.get("review_ids") or [] if rid != current]
+    else:
+        current, prior = info.get("review_id"), []
+    history = []
+    for rid in prior:
+        item = _review_info(rid, settings)
+        if item:
+            history.append(item)
+    return _review_info(current, settings), history
 
 
 def read_log(task_id: str, stream: str, offset: int, settings: Settings) -> dict:
@@ -1285,36 +1307,45 @@ def list_tasks(
 
 
 def stats(settings: Settings, days: int = 7) -> dict:
-    """按 worker 和按天汇总：数量、状态分布、成功率、平均耗时、WorkBuddy 费用。"""
+    """按主任务统计交付，按实际执行统计次数、耗时及已知费用。"""
     now = time.time()
     since = now - days * 86400
     per_worker = {w: {"total": 0, "deliveries": 0, "passed": 0, **{s: 0 for s in STATUSES}, "durations": [], "cost_usd": 0.0} for w in WORKERS}
     day_keys = [time.strftime("%Y-%m-%d", time.localtime(now - i * 86400)) for i in reversed(range(days))]
     per_day = {k: {w: 0 for w in WORKERS} for k in day_keys}
-    for d in tasks_dir(settings).iterdir():
-        if not d.is_dir():
+    rows, records = main_tasks.statistics_snapshot(settings)
+    for row in rows:
+        delivery = row["delivery"]
+        if not delivery or delivery in ("running", "validating", "reviewing", "fixing"):
             continue
-        item = _summary(d)
-        if item is None or item["created_at"] < since or item["worker"] not in per_worker:
+        if row["lead_created_at"] < since or row["lead_worker"] not in per_worker:
             continue
-        w = per_worker[item["worker"]]
+        w = per_worker[row["lead_worker"]]
+        w["deliveries"] += 1
+        w["passed"] += int(delivery == "passed")
+
+    # 归档或关联待核对不影响真实调用次数，自动修复和每轮审查均有独立成本。
+    for d, meta, item in records:
+        created = meta.get("created_at")
+        if (not isinstance(created, (int, float)) or created < since or meta.get("worker") not in per_worker
+                or item["status"] not in STATUSES):
+            continue
+        w = per_worker[meta["worker"]]
         w["total"] += 1
-        if item["delivery"] and item["delivery"] not in ("running", "validating", "reviewing", "fixing"):
-            w["deliveries"] += 1
-            w["passed"] += int(item["delivery"] == "passed")
-        w[item["status"]] = w.get(item["status"], 0) + 1
-        if item["duration_s"] is not None:
+        w[item["status"]] += 1
+        if item.get("duration_s") is not None:
             w["durations"].append(item["duration_s"])
-        if item["worker"] == "workbuddy" and item["status"] != "running":
+        cost = item.get("total_cost_usd")
+        if cost is None and meta["worker"] == "workbuddy" and item["status"] != "running":
             try:
-                cost = get(item["task_id"], settings, tail_chars=0).get("total_cost_usd")
-                if isinstance(cost, (int, float)):
-                    w["cost_usd"] += cost
+                cost = get(d.name, settings, tail_chars=0).get("total_cost_usd")
             except HubError:
                 pass
-        day = time.strftime("%Y-%m-%d", time.localtime(item["created_at"]))
+        if isinstance(cost, (int, float)):
+            w["cost_usd"] += cost
+        day = time.strftime("%Y-%m-%d", time.localtime(created))
         if day in per_day:
-            per_day[day][item["worker"]] += 1
+            per_day[day][meta["worker"]] += 1
     result = {}
     for name, w in per_worker.items():
         durations = w.pop("durations")

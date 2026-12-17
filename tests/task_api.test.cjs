@@ -104,3 +104,35 @@ test("main preview groups retries and links every attempt to its original record
   const text = JSON.stringify(card);
   for (const id of ["lead", "job", "retry"]) assert.ok(text.includes("#/tasks/" + id));
 });
+
+test("only the current rejected review offers a repair action", () => {
+  const code = source.slice(source.indexOf("function renderReview("), source.indexOf("// ---------- 派发 ----------"));
+  const h = (tag, attrs, ...children) => ({tag, attrs, children:children.flat()});
+  const render = vm.runInNewContext(code + "\nrenderReview", {h, VERDICT_CN:{pass:"通过",fail:"驳回"}, STATUS_CN:{}});
+  const card = {replaceChildren(...children){this.nodes=children;}};
+  const review = (id, verdict) => ({task_id:id, status:"succeeded", verdict:{verdict, issues:[{severity:"high", problem:id+"问题"}]}});
+  const base = {role:"lead", task_id:"original", latest_lead_id:"fix", review_history:[review("old","fail")]};
+  for (const delivery of ["passed","rejected","fixing","needs_human","unverified"]) {
+    const current = delivery === "fixing" ? null : review("new", delivery === "passed" ? "pass" : "fail");
+    render(card, {...base, delivery, review:current});
+    const text = JSON.stringify(card.nodes);
+    assert.match(text, /历史审查/);
+    assert.match(text, /#\/tasks\/old/);
+    assert.doesNotMatch(text, /old问题/);
+    assert.equal(text.includes("按审查意见继续修改"), delivery === "rejected");
+    if (current) assert.match(text, /new问题/);
+  }
+});
+
+test("manual continuation and skipped re-review never offer a stale repair", () => {
+  const code = source.slice(source.indexOf("function renderReview("), source.indexOf("// ---------- 派发 ----------"));
+  const h = (tag, attrs, ...children) => ({tag, attrs, children:children.flat()});
+  const render = vm.runInNewContext(code + "\nrenderReview", {h, deliveryBadge: t => t.delivery, VERDICT_CN:{fail:"驳回"}});
+  const card = {replaceChildren(...children){this.nodes=children;}};
+  const review = {task_id:"old", status:"succeeded", verdict:{verdict:"fail", issues:[]}};
+  render(card, {role:"lead", delivery:"rejected", review, superseded_by:"next", main_delivery:"passed"});
+  assert.match(JSON.stringify(card.nodes), /#\/tasks\/next/);
+  assert.doesNotMatch(JSON.stringify(card.nodes), /按审查意见继续修改/);
+  render(card, {role:"lead", delivery:"unverified", review_history:[review], latest_review_skipped:"没有代码改动"});
+  assert.match(JSON.stringify(card.nodes), /返工后未复审：没有代码改动/);
+});

@@ -25,10 +25,18 @@ DELIVERY_STATES = ("validating", "reviewing", "fixing", "needs_human", "unverifi
 def delivery(directory, result, read_status, details=None):
     seen = set()
     human = False
+    review_ids = []
+    if details is not None:
+        details["review_ids"] = review_ids
     while True:
+        if details is not None:
+            details["latest_review_id"] = None
         if directory in seen:
             return "failed"
         seen.add(directory)
+        if details is not None:
+            details["latest_lead_id"] = directory.name
+            details["latest_review_skipped"] = result.get("review_skipped")
         if result.get("missing"):
             if details is not None:
                 details["missing_task"] = result["missing"]
@@ -45,12 +53,22 @@ def delivery(directory, result, read_status, details=None):
         if not review:
             if human:
                 return "needs_human"
+            # 返工前已有驳回；只有新的独立结论能解除驳回。
+            if review_ids:
+                return "unverified"
             if result.get("review_skipped") not in (None, "没有代码改动", "独立审查已关闭"):
                 return "unverified"
             return "passed" if result.get("validation") == "passed" else "unverified"
+        if review in review_ids:
+            return "failed"
         check = read_status(directory.parent / review)
-        if check.get("missing") and details is not None:
-            details["missing_task"] = check["missing"]
+        if check.get("missing"):
+            if details is not None:
+                details["missing_task"] = check["missing"]
+            return "unverified"
+        review_ids.append(review)
+        if details is not None:
+            details["latest_review_id"] = review
         if check["status"] == "running":
             return "reviewing"
         if check["status"] != "succeeded":
