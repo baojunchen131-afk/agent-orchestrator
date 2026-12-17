@@ -7,6 +7,13 @@ import json
 import sys
 
 prompt = sys.stdin.read()
+if "Agent Hub 规划者" in prompt:  # 只读规划者：输出执行计划
+    assert "Write" not in sys.argv and "Edit" not in sys.argv and "Bash" not in sys.argv
+    plan = {"summary": "百炼规划", "steps": [{"id": "S1", "title": "实现", "acceptance": "pytest -q"}]}
+    text = "```json\n" + json.dumps(plan, ensure_ascii=False) + "\n```"
+    print(json.dumps({"type": "result", "is_error": False, "result": text,
+                      "session_id": "01234567-1234-1234-1234-0123456789ab", "modelUsage": {"qwen4-max": {}}}))
+    sys.exit(0)
 changes = prompt.split("## 新增的未跟踪文件", 1)[-1]  # 只看改动，不看“原始任务”
 untracked = [ln[2:].strip() for ln in changes.split("## diff", 1)[0].splitlines() if ln.startswith("- ")]
 import os  # noqa: E402

@@ -49,13 +49,22 @@ def reviewer(meta, settings, contributors=()):
     author = family(meta.get("model"), {"codex": "openai", "claude": "bailian"}.get(meta["worker"], "unknown"))
     families = {"claude": family(settings.review_model, "anthropic"),
                 "codex": family(settings.codex_model, "openai")}
+    # 双阶段模式下规划者也是作者：裁判不能是它，也不能和它同家族（禁止自审）
+    planner = meta.get("planner")
+    planned = {"codex": family(settings.codex_model, "openai"),
+               "claude": family(settings.claude_model, "bailian")}.get(planner)
     wanted = meta.get("reviewer", "auto")
+    if wanted != "auto" and wanted == planner:
+        raise ValueError("裁判不能与规划者相同（禁止自审），请换一个裁判或规划者")
     options = [wanted] if wanted != "auto" else ["claude", "codex"]
+    used = {m["worker"] for m in contributors}
+    models = {family(m.get("model"), "unknown") for m in contributors}
     if wanted == "auto":
-        used = {m["worker"] for m in contributors}
-        models = {family(m.get("model"), "unknown") for m in contributors}
         options.sort(key=lambda name: name in used or families[name] in models)
     for name in options:
-        if name != meta["worker"] and families[name] != author and available(getattr(settings, name + "_cmd")):
+        if planner and (name in used or families[name] in models):
+            continue
+        if (name not in (meta["worker"], planner) and families[name] not in (author, planned)
+                and available(getattr(settings, name + "_cmd"))):
             return name, f"{author} → {families[name]}"
     raise ValueError("没有可用的不同家族审查模型，请检查审查命令和模型设置")

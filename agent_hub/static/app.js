@@ -77,7 +77,7 @@ const badge = (s) => h("span", { class: `badge s-${s}` }, STATUS_CN[s] || s);
 // 键值网格：每一项都包成元素，否则相邻的纯文本会合并成一个格子，造成错位
 const kv = (...items) => h("div", { class: "kv" },
   items.flat().filter((x) => x !== null && x !== undefined).map((x) => (x instanceof Node ? x : h("span", {}, x))));
-const SOURCE_CN = (t) => (t.source === "web" ? "网页" : t.source === "verify" ? "手动验证" : t.source === "review" ? "独立审查" : t.source === "autofix" ? `自动修复 第 ${t.fix_round || "?"} 轮` : t.parent_id ? "主控派发" : "MCP");
+const SOURCE_CN = (t) => (t.source === "web" ? "网页" : t.source === "verify" ? "手动验证" : t.source === "review" ? "独立审查" : t.source === "plan" ? "规划完成后由 Hub 启动" : t.source === "autofix" ? `自动修复 第 ${t.fix_round || "?"} 轮` : t.parent_id ? "主控派发" : "MCP");
 const stat = (value, label) => h("div", { class: "stat" }, h("div", { class: "stat-v" }, value), h("div", { class: "stat-l" }, label));
 function pageHead(title, desc, ...actions) {
   return h("div", { class: "page-head" },
@@ -129,7 +129,7 @@ function viewOverview() {
   every(5000, load);
 }
 
-const actorName = name => ({claude:"claude-bailian",codex:"Codex",workbuddy:"WorkBuddy",auto:"自动",dsh:"DSH"}[name] || name || "自动");
+const actorName = name => ({kiro:"Kiro",claude:"claude-bailian",codex:"Codex",workbuddy:"WorkBuddy",auto:"自动",dsh:"DSH"}[name] || name || "自动");
 const ROLE = { claude:"主控、执行、裁判", codex: "主控、编码、只读审查", kiro: "主控：拆解、派发、验收", dsh: "编码、测试、批量修改", workbuddy: "文档、报告、数据整理" };
 const KEY_CN = { process_env: "已配置", env_file: "已配置", missing: "未配置" };
 
@@ -211,7 +211,7 @@ function viewTasks() {
         h("tr", { class: t.parent_id ? "clickable child" : "clickable", title: t.parent_id ? `由主控任务 ${t.parent_id} 派发` : null,
             onclick: () => (location.hash = `#/tasks/${encodeURIComponent(t.task_id)}`) },
           h("td", {}, deliveryBadge(t)),
-          h("td", {}, workerTag(t.worker), t.role === "lead" ? " 主控" : t.role === "review" ? " 审查" : ""),
+          h("td", {}, workerTag(t.worker), t.role === "lead" ? " 主控" : t.role === "review" ? " 审查" : t.role === "planner" ? " 规划" : ""),
           h("td", {}, t.parent_id ? "↳ " : "", t.needs_human ? h("span", { class: "pill pill-warn", style: "margin-right:6px" }, "待你决定") : null, t.prompt),
           h("td", {}, idCell(t.task_id, t.task_id.replace(/^\d{8}-/, ""))),
           h("td", {}, t.session_id ? idCell(t.session_id, t.session_id.slice(0, 8)) : h("span", { class: "muted" }, "-")),
@@ -233,11 +233,59 @@ function viewTasks() {
 }
 
 // ---------- 任务详情 ----------
+// 主控链的持久化计划（Hub 维护，存在任务目录里，不写进项目）
+function renderPlan(card, t) {
+  const plan = t.plan;
+  card.hidden = t.role !== "lead" || !plan;
+  if (card.hidden) return;
+  if (plan.error) { card.replaceChildren(h("h3", {}, "执行计划"), h("p", { class: "warn" }, plan.error)); return; }
+  const p = plan.progress || {};
+  const done = p.required ? `必需子任务 ${p.required_done}/${p.required}（${p.percent}%）` : "暂无必需子任务";
+  card.replaceChildren(
+    h("h3", {}, `执行计划（r${plan.revision}）`),
+    h("p", { class: "muted section-desc" }, `${done} · 运行中 ${(p.running || []).length} · 阻断 ${(p.blocking || []).length} · 下一步：${plan.handover?.next_step || "-"}`),
+    ...(plan.recovered || []).map((r) => h("p", { class: "warn" }, "计划文件曾损坏，已从任务记录重建" + (r.backup ? `，原文件备份为 ${r.backup}` : ""))),
+    h("pre", {}, plan.markdown || ""));
+}
+
+// 自动巡检（Hub 在主控 Runner 里定时做本地检查，只记录和提醒，不杀进程、不派发）
+const PATROL_LEVEL = { anomaly: "warn", milestone: "", recovered: "muted", info: "muted" };
+function renderPatrol(card, t) {
+  const p = t.patrol;
+  card.hidden = t.role !== "lead" || !p;
+  if (card.hidden) return;
+  if (p.error) { card.replaceChildren(h("h3", {}, "自动巡检"), h("p", { class: "warn" }, p.error)); return; }
+  const c = p.config || {};
+  const when = (ts) => (ts ? new Date(ts * 1000).toLocaleString() : "-");
+  const state = p.stopped_at ? `已停止（${p.stop_reason || "-"}，${when(p.stopped_at)}）` : `下次检查 ${when(p.next_due)}`;
+  const last = p.last_check || {};
+  card.replaceChildren(
+    h("h3", {}, `自动巡检（${p.ticks} 次）`),
+    h("p", { class: "muted section-desc" },
+      `每 ${c.interval_s}s 检查一次 · 日志 ${c.stall_s}s 无进展算停滞 · 失败 ${c.fail_threshold} 次算反复失败 · 冷却 ${c.cooldown_s}s · ${c.notify ? "异常和里程碑提醒主控" : "不提醒主控"} · ${state}`),
+    ...(p.recovered || []).map((r) => h("p", { class: "warn" }, "巡检记录曾损坏，已重新开始" + (r.backup ? `，原文件备份为 ${r.backup}` : ""))),
+    (p.open || []).length
+      ? h("ul", { class: "human-list" }, p.open.map((o) => h("li", { class: "warn" }, `[未恢复] ${o.message}（自 ${when(o.since)}，提醒 ${o.count} 次）`)))
+      : h("p", { class: "muted" }, "当前没有未恢复的异常"),
+    last.tasks ? h("table", {},
+      h("thead", {}, h("tr", {}, ["任务", "角色", "状态", "日志字节", "无进展（秒）"].map((x) => h("th", { class: "nowrap" }, x)))),
+      h("tbody", {}, last.tasks.map((x) => h("tr", {}, h("td", { class: "mono small" }, x.task_id), h("td", {}, x.role === "lead" ? "主控" : "子任务"),
+        h("td", {}, x.status), h("td", {}, String(x.log_bytes)), h("td", {}, String(x.quiet_s)))))) : h("p", { class: "muted" }, "暂无巡检快照"),
+    h("h4", {}, "巡检记录"),
+    (p.events || []).length
+      ? h("ul", { class: "human-list" }, p.events.map((e) => h("li", { class: PATROL_LEVEL[e.level] || "" },
+          `${when(e.at)} ${e.message}` + (e.notify ? " · 已提醒主控" : e.suppressed ? " · 冷却中未提醒" : ""),
+          Object.keys(e.evidence || {}).length ? h("div", { class: "mono small muted" }, JSON.stringify(e.evidence)) : null)))
+      : h("p", { class: "muted" }, "暂无"));
+}
+
 function viewTask(taskId) {
   const head = h("div"), body = h("div");
   const out = h("pre", {}, ""), err = h("pre", {}, "");
   const resultCard = h("div", { class: "card", hidden: true });
   const childCard = h("div", { class: "card", hidden: true });
+  const planCard = h("div", { class: "card", hidden: true });
+  const patrolCard = h("div", { class: "card", hidden: true });
   const reviewCard = h("div", { class: "card", hidden: true });
   const humanCard = h("div", { class: "card attention", hidden: true });
   const repoCard = h("div", { class: "card danger-card", hidden: true });
@@ -271,7 +319,7 @@ function viewTask(taskId) {
     const rerunBtn = t.review_of
       ? (t.review_of ? h("a", { class: "btn", href: `#/tasks/${encodeURIComponent(t.review_of)}` }, "打开被审查的主控任务") : null)
       : t.status !== "running"
-      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: t.requested || t.worker, reviewer: t.reviewer, preferred_worker:t.preferred_worker, economy: t.economy, prompt: t.prompt, cwd: t.project || t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
+      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify(t.role === "planner" && t.stage ? { worker: t.stage.worker, planner: t.worker, reviewer: t.stage.reviewer, preferred_worker: t.stage.preferred_worker, economy: t.stage.economy, prompt: t.prompt, cwd: t.cwd, timeout_s: t.stage.timeout_s } : { worker: t.requested || t.worker, planner: t.planner || "none", reviewer: t.reviewer, preferred_worker:t.preferred_worker, economy: t.economy, prompt: t.prompt, cwd: t.project || t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
     head.replaceChildren(
       h("div", { class: "page-head" },
         h("div", {}, h("div", { class: "row" }, workerTag(t.worker), deliveryBadge(t)),
@@ -284,7 +332,11 @@ function viewTask(taskId) {
         "模型", h("span", { class: "mono" }, t.model || "默认"),
         ...((t.kiro_session_id || t.session_id) ? ["会话 ID", idCell(t.kiro_session_id || t.session_id, t.kiro_session_id || t.session_id)] : []),
         "来源", SOURCE_CN(t),
-        ...(t.role ? ["角色", {lead:"主控", worker:"执行", review:"独立审查"}[t.role]] : []),
+        ...(t.role ? ["角色", {lead: t.planner_id ? "监工" : "主控", worker:"执行", review:"独立审查", planner:"规划者（只读）"}[t.role]] : []),
+        ...(t.planner_id ? ["规划任务", h("a", { href: `#/tasks/${encodeURIComponent(t.planner_id)}`, class: "mono" }, `${t.planner_id}（${actorName(t.planner)}）`)] : []),
+        ...(t.role === "planner" && t.stage ? ["监工", actorName(t.stage.worker.replace(/-lead$/, "")), "指定执行者", actorName(t.stage.preferred_worker), "裁判", actorName(t.stage.reviewer)] : []),
+        ...(t.supervisor_id ? ["已启动监工", h("a", { href: `#/tasks/${encodeURIComponent(t.supervisor_id)}`, class: "mono" }, t.supervisor_id)] : []),
+        ...(t.supervisor_skipped ? ["未启动监工", h("span", { class: "warn" }, t.supervisor_skipped)] : []),
         ...(t.route_reason ? ["路由", t.route_reason] : []),
         ...(t.role === "lead" ? ["指定执行者", actorName(t.preferred_worker), "裁判", actorName(t.review_worker || t.reviewer)] : []),
         ...(t.review_pair ? ["审查模型家族", t.review_pair] : []),
@@ -309,6 +361,8 @@ function viewTask(taskId) {
         ...(t.continued_by?.length ? ["已继续为", h("span", {}, t.continued_by.map((id) => h("a", { href: `#/tasks/${encodeURIComponent(id)}`, class: "mono", style: "margin-right:8px" }, id)))] : []),
         ...(t.resumes?.length ? ["自动续跑", h("span", { class: "warn" }, `网络中断后自动续接了 ${t.resumes.length} 次（${t.resumes.map((r) => r.reason).join("；")}）`)] : []),
         ...(t.resumable ? ["子任务", h("span", { class: "warn" }, "因网络中断退出，子任务没有取消；点“继续这个任务”让 Kiro 接着处理")] : []),
+        ...(t.adopts ? ["接管子任务自", h("a", { href: `#/tasks/${encodeURIComponent(t.adopts)}`, class: "mono" }, t.adopts)] : []),
+        ...(t.handed_over_to ? ["子任务已移交", h("a", { href: `#/tasks/${encodeURIComponent(t.handed_over_to)}`, class: "mono" }, t.handed_over_to)] : []),
         ...(t.fix_round ? ["自动修复", `第 ${t.fix_round} 轮（按独立审查意见）`] : []),
         ...(t.autofix_id ? ["已自动交回修复", h("a", { href: `#/tasks/${encodeURIComponent(t.autofix_id)}`, class: "mono" }, `${t.autofix_id}（第 ${t.autofix_round} 轮）`)] : []),
         ...(t.autofix_skipped ? ["未自动修复", h("span", { class: "warn" }, t.autofix_skipped)] : []),
@@ -330,6 +384,8 @@ function viewTask(taskId) {
           h("div", { class: "card" }, h("h3", {}, "任务内容（prompt）"), h("pre", {}, t.prompt)),
           repoCard,
           humanCard,
+          planCard,
+          patrolCard,
           resultCard,
           reviewCard,
           childCard,
@@ -360,6 +416,8 @@ function viewTask(taskId) {
           h("p", { class: "muted section-desc" }, "这些事项 agent 没有处理，其余不需要判断的部分已经继续完成。决定后点“继续这个任务”，把你的决定写进补充要求。"),
           h("ol", { class: "human-list" }, t.human_items.map((x) => h("li", { class: "pre-line" }, h("span", { class: "muted small" }, `[${x.source}] `), x.text))));
       }
+      renderPlan(planCard, t);
+      renderPatrol(patrolCard, t);
       childCard.hidden = t.role !== "lead";
       if (t.role === "lead") {
         const kids = t.children || [];
@@ -474,12 +532,23 @@ async function viewNew() {
   reviewer.value = draft.reviewer || "auto";
   const economy = h("input", {type:"checkbox"});
   economy.checked = !!draft.economy;
+  // 可选的规划阶段：规划者只读输出执行计划后退出，Hub 再启动上面选的主控作为监工
+  const planner = h("select", {}, h("option", {value:"none"}, "不规划（单阶段，原模式）"),
+    h("option", {value:"codex"}, "Codex（只读规划）"), h("option", {value:"claude"}, "claude-bailian（只读规划）"),
+    h("option", {value:"auto"}, "自动选择规划者"));
+  planner.value = draft.planner || "none";
+  const recommend = h("button", {type:"button", class:"link", onclick: () => {
+    planner.value = "codex"; preferred.value = "auto"; reviewer.value = "claude";
+    worker.value = "kiro"; worker.dispatchEvent(new Event("change"));
+  }}, "使用推荐配置：Codex 规划 · Kiro 监工 · 自动选 Worker · 百炼终审");
   const policies = h("div", {class:"field"},
     h("div", {class:"cols"},
+      h("label", {}, "规划者", planner),
       h("label", {}, "子任务执行者", preferred),
       h("label", {}, "裁判", reviewer)),
+    recommend,
     h("label", {}, economy, " 节省模式 · 最多派发两次、自动修复一次，Codex 使用低推理强度"),
-    h("div", {class:"hint"}, "指定执行者适用于主控派发的所有子任务。自动裁判优先使用百炼，避开相同模型家族。沿用全局审查开关。"));
+    h("div", {class:"hint"}, "选了规划者时先只读规划，计划通过校验后 Hub 再启动主控作为监工；规划失败不会启动监工。裁判不能与规划者或主控相同。指定执行者适用于主控派发的所有子任务。自动裁判优先使用百炼，避开相同模型家族。沿用全局审查开关。"));
   // 目标目录：下拉选择（来自“允许的工作目录”下一层的项目），最后一项“自定义路径”可以手填
   const cwd = h("input", { class: "full mono", value: draft.cwd || "", placeholder: "/Users/...", hidden: true });
   const cwdSel = h("select", { class: "mono" });
@@ -553,7 +622,7 @@ async function viewNew() {
   const submit = h("button", { class: "primary", onclick: async () => {
     submit.disabled = true;
     try {
-      const r = await api("/api/tasks", { method: "POST", body: { worker: worker.value, preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", economy:isLead() && economy.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_s: timeout.value === "" ? null : Number(timeout.value) } });
+      const r = await api("/api/tasks", { method: "POST", body: { worker: worker.value, preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", planner:isLead() ? planner.value : "none", economy:isLead() && economy.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_s: timeout.value === "" ? null : Number(timeout.value) } });
       toast("已派发：" + r.task_id);
       location.hash = `#/tasks/${encodeURIComponent(r.task_id)}`;
     } catch (e) { toast(e.message, true); submit.disabled = false; }
@@ -652,6 +721,9 @@ function renderConfig(box, cfg, reload, models) {
       review_fix_rounds: Number(inputs.review_fix_rounds.value), review_timeout_s: Number(inputs.review_timeout_s.value),
       default_timeout_s: Number(inputs.default_timeout_s.value), max_timeout_s: Number(inputs.max_timeout_s.value),
       max_running: Number(inputs.max_running.value), max_kiro_running: Number(inputs.max_kiro_running.value),
+      patrol_interval_s: Number(inputs.patrol_interval_s.value), patrol_stall_s: Number(inputs.patrol_stall_s.value),
+      patrol_fail_threshold: Number(inputs.patrol_fail_threshold.value), patrol_cooldown_s: Number(inputs.patrol_cooldown_s.value),
+      patrol_notify: inputs.patrol_notify.value === "true",
     };
     if (body.wb_permission_mode === "bypassPermissions" && f.wb_permission_mode.value !== "bypassPermissions" &&
         !confirm("bypassPermissions 会让 WorkBuddy 不经确认执行命令和修改文件。确定吗？")) return;
@@ -755,6 +827,19 @@ function renderConfig(box, cfg, reload, models) {
       field("max_timeout_s", h("input", { type: "number", min: 1, value: f.max_timeout_s.value })),
       field("max_running", h("input", { type: "number", min: 1, max: 32, value: f.max_running.value }))));
 
+  const patrolSection = section("自动巡检", "主控运行时由它的 Runner 定时做本地检查（存活、日志进展、反复失败、停滞），不调用模型、不杀进程、不重复派发。发现异常或里程碑时，随主控下一次查询子任务的结果提醒它。",
+    h("div", { class: "cols cols-3" },
+      field("patrol_interval_s", h("input", { type: "number", min: 0, max: 3600, value: f.patrol_interval_s.value }), "0 表示关闭"),
+      field("patrol_stall_s", h("input", { type: "number", min: 30, max: 86400, value: f.patrol_stall_s.value })),
+      field("patrol_fail_threshold", h("input", { type: "number", min: 1, max: 20, value: f.patrol_fail_threshold.value }))),
+    h("div", { class: "cols" },
+      field("patrol_cooldown_s", h("input", { type: "number", min: 0, max: 86400, value: f.patrol_cooldown_s.value })),
+      field("patrol_notify", (() => {
+        const el = h("select", {}, h("option", { value: "true" }, "提醒主控（推荐）"), h("option", { value: "false" }, "只记录"));
+        el.value = f.patrol_notify.value ? "true" : "false";
+        return el;
+      })(), "提醒附在主控已有的工具调用结果里，不额外消耗模型额度")));
+
   const KEYS = [
     ["BAILIAN_API_KEY", "百炼", "dsh 通过百炼调用模型"],
     ["DEEPSEEK_API_KEY", "DeepSeek", "dsh 使用 DeepSeek 官方接口时"],
@@ -782,7 +867,7 @@ function renderConfig(box, cfg, reload, models) {
   const keySection = section("密钥", `保存在 ${cfg.files.env}（权限 600，不提交到 git）。只能写入或删除，页面不会显示已保存的内容。单独保存，不需要点下方的“保存配置”。`,
     h("table", { class: "plain" }, h("tbody", {}, KEYS.map(keyRow))));
 
-  box.replaceChildren(envSection, kiroSection, workerSection, reviewSection, limitSection,
+  box.replaceChildren(envSection, kiroSection, workerSection, reviewSection, limitSection, patrolSection,
     h("div", { class: "savebar" }, h("span", { class: "muted" }, `配置文件：${cfg.files.config}`), h("span", { class: "spacer" }), save),
     keySection);
 }

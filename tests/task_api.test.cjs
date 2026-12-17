@@ -16,3 +16,60 @@ test("failed task details retain error and validation output", async () => {
   assert.deepEqual(await request(200, detail), detail);
   await assert.rejects(request(404, {error: "missing task"}), /missing task/);
 });
+
+test("lead detail renders persisted plan", () => {
+  const planSource = source.slice(source.indexOf("function renderPlan("), source.indexOf("function viewTask("));
+  const h = (tag, attrs, ...children) => ({tag, attrs, children: children.flat()});
+  const card = {hidden: false, replaceChildren(...nodes) { this.nodes = nodes; }};
+  const ctx = {h, card};
+  vm.runInNewContext(planSource + "\nthis.renderPlan = renderPlan;", ctx);
+  const plan = {revision: 3, markdown: "# 执行计划", progress: {required: 2, required_done: 1, percent: 50, running: ["a"], blocking: []},
+    handover: {next_step: "主控 x 正在执行"}, recovered: [{backup: "plan.json.corrupt-1"}]};
+  ctx.renderPlan(card, {role: "lead", plan});
+  assert.equal(card.hidden, false);
+  const text = JSON.stringify(card.nodes);
+  assert.match(text, /执行计划（r3）/);
+  assert.match(text, /必需子任务 1\/2（50%）/);
+  assert.match(text, /plan.json.corrupt-1/);
+  assert.match(text, /# 执行计划/);
+  ctx.renderPlan(card, {role: "worker"});
+  assert.equal(card.hidden, true);
+  ctx.renderPlan(card, {role: "lead", plan: {error: "计划不可用：x"}});
+  assert.match(JSON.stringify(card.nodes), /计划不可用/);
+});
+
+test("dispatch form sends optional planner and keeps single-stage default", () => {
+  const form = source.slice(source.indexOf("async function viewNew("), source.indexOf("// ---------- 配置 ----------"));
+  assert.match(form, /planner\.value = draft\.planner \|\| "none"/);
+  assert.match(form, /planner:isLead\(\) \? planner\.value : "none"/);
+  assert.match(form, /planner\.value = "codex"; preferred\.value = "auto"; reviewer\.value = "claude";\s*worker\.value = "kiro"/);
+});
+
+test("lead detail renders patrol evidence and stopped state", () => {
+  const src = source.slice(source.indexOf("const PATROL_LEVEL"), source.indexOf("function viewTask("));
+  const h = (tag, attrs, ...children) => ({tag, attrs, children: children.flat()});
+  const card = {hidden: false, replaceChildren(...nodes) { this.nodes = nodes; }};
+  const ctx = {h, card, Date, JSON, Object, String};
+  vm.runInNewContext(src + "\nthis.renderPatrol = renderPatrol;", ctx);
+  const patrol = {ticks: 4, config: {interval_s: 60, stall_s: 600, fail_threshold: 3, cooldown_s: 600, notify: true},
+    stopped_at: 2, stop_reason: "cancelled", recovered: [{backup: "patrol.json.corrupt-1"}],
+    open: [{message: "x 的日志 700 秒没有增长", since: 1, count: 1}],
+    last_check: {tasks: [{task_id: "lead-1", role: "lead", status: "running", log_bytes: 10, quiet_s: 700}]},
+    events: [{at: 1, level: "anomaly", message: "子任务反复失败", notify: true, evidence: {failed: ["a", "b"]}}]};
+  ctx.renderPatrol(card, {role: "lead", patrol});
+  assert.equal(card.hidden, false);
+  const text = JSON.stringify(card.nodes);
+  for (const s of [/自动巡检（4 次）/, /已停止（cancelled/, /未恢复/, /已提醒主控/, /patrol.json.corrupt-1/, /lead-1/, /failed/]) assert.match(text, s);
+  ctx.renderPatrol(card, {role: "worker"});
+  assert.equal(card.hidden, true);
+  ctx.renderPatrol(card, {role: "lead", patrol: {error: "巡检记录不可用：x"}});
+  assert.match(JSON.stringify(card.nodes), /巡检记录不可用/);
+});
+
+test("config page saves patrol settings", () => {
+  const cfg = source.slice(source.indexOf("function renderConfig("), source.indexOf("// ---------- 编排规则 ----------"));
+  for (const name of ["patrol_interval_s", "patrol_stall_s", "patrol_fail_threshold", "patrol_cooldown_s"]) {
+    assert.match(cfg, new RegExp(`${name}: Number\\(inputs\\.${name}\\.value\\)`));
+  }
+  assert.match(cfg, /patrol_notify: inputs\.patrol_notify\.value === "true"/);
+});

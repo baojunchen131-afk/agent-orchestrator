@@ -66,9 +66,16 @@ EDITABLE = {
     "max_timeout_s": ("int", "最大超时（秒）"),
     "max_running": ("int", "百炼 / Codex / dsh / WorkBuddy 同时运行任务上限"),
     "max_kiro_running": ("int", "主控共享并发上限"),
+    "patrol_interval_s": ("int", "自动巡检间隔（秒，0 表示关闭）"),
+    "patrol_stall_s": ("int", "日志无进展多久算停滞（秒）"),
+    "patrol_fail_threshold": ("int", "子任务失败几次算反复失败"),
+    "patrol_cooldown_s": ("int", "同一异常再次提醒的冷却时间（秒）"),
+    "patrol_notify": ("bool", "巡检发现异常或里程碑时提醒主控"),
 }
 MODEL_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
-INT_RANGES = {"default_timeout_s": (1, 86400), "max_timeout_s": (1, 86400), "max_running": (1, 32), "max_kiro_running": (1, 8), "review_timeout_s": (60, 7200), "review_fix_rounds": (0, 5)}
+INT_RANGES = {"default_timeout_s": (1, 86400), "max_timeout_s": (1, 86400), "max_running": (1, 32), "max_kiro_running": (1, 8), "review_timeout_s": (60, 7200), "review_fix_rounds": (0, 5),
+              "patrol_interval_s": (0, 3600), "patrol_stall_s": (30, 86400), "patrol_fail_threshold": (1, 20),
+              "patrol_cooldown_s": (0, 86400)}
 
 
 class ConfigError(ValueError):
@@ -109,6 +116,12 @@ class Settings:
     max_timeout_s: int = 7200
     max_running: int = 4
     max_kiro_running: int = 2
+    # 自动巡检：主控的 Runner 按间隔做本地检查，只记录和提醒，不杀进程、不派发
+    patrol_interval_s: int = 60
+    patrol_stall_s: int = 600
+    patrol_fail_threshold: int = 3
+    patrol_cooldown_s: int = 600
+    patrol_notify: bool = True
     # 传给 worker 的额外环境变量（密钥），repr=False 防止被打印出来
     extra_env: dict[str, str] = field(default_factory=dict, repr=False)
 
@@ -252,7 +265,12 @@ def _env_layer() -> dict:
                       ("max_timeout_s", "AGENT_HUB_MAX_TIMEOUT_S"),
                       ("max_running", "AGENT_HUB_MAX_RUNNING"),
                       ("max_kiro_running", "AGENT_HUB_MAX_KIRO_RUNNING"),
-                      ("review_fix_rounds", "AGENT_HUB_REVIEW_FIX_ROUNDS")):
+                      ("review_fix_rounds", "AGENT_HUB_REVIEW_FIX_ROUNDS"),
+                      ("patrol_interval_s", "AGENT_HUB_PATROL_INTERVAL_S"),
+                      ("patrol_stall_s", "AGENT_HUB_PATROL_STALL_S"),
+                      ("patrol_fail_threshold", "AGENT_HUB_PATROL_FAIL_THRESHOLD"),
+                      ("patrol_cooldown_s", "AGENT_HUB_PATROL_COOLDOWN_S"),
+                      ("patrol_notify", "AGENT_HUB_PATROL_NOTIFY")):
         if env.get(var):
             layer[name] = env[var]
     return layer
@@ -289,6 +307,11 @@ def _defaults() -> dict:
         "max_timeout_s": 7200,
         "max_running": 4,
         "max_kiro_running": 2,
+        "patrol_interval_s": 60,
+        "patrol_stall_s": 600,
+        "patrol_fail_threshold": 3,
+        "patrol_cooldown_s": 600,
+        "patrol_notify": True,
     }
 
 
@@ -509,6 +532,11 @@ def load_settings() -> Settings:
         max_timeout_s=int(values["max_timeout_s"]),
         max_running=int(values["max_running"]),
         max_kiro_running=int(values["max_kiro_running"]),
+        patrol_interval_s=int(values["patrol_interval_s"]),
+        patrol_stall_s=int(values["patrol_stall_s"]),
+        patrol_fail_threshold=int(values["patrol_fail_threshold"]),
+        patrol_cooldown_s=int(values["patrol_cooldown_s"]),
+        patrol_notify=_to_bool(values["patrol_notify"]),
         extra_env=extra_env,
     )
 

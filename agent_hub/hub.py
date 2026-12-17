@@ -23,7 +23,7 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from pathlib import Path
 
-from . import bailian, codex, lifecycle, models, review, routing, sandbox, snapshot, workspace
+from . import bailian, codex, lifecycle, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
                       kiro_prompt,
@@ -192,6 +192,72 @@ def _read_meta(task_dir: Path) -> dict:
     return json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
 
 
+HANDOVER = "handover"  # 可续跑的中断主控目录里记录接管它子任务的续跑主控 ID
+
+
+def _handover_target(lead_dir: Path) -> str | None:
+    """lead_dir 的子任务已移交给哪个主控；只认对方 meta 里 adopts 指回来的记录。"""
+    try:
+        target = (lead_dir / HANDOVER).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not TASK_ID_RE.match(target) or _safe_meta(lead_dir.parent / target).get("adopts") != lead_dir.name:
+        return None
+    return target
+
+
+def child_owner(meta: dict, root: Path) -> str | None:
+    """子任务当前的有效主控：从来源 parent_id 出发，沿续跑移交记录走到最新一轮。"""
+    owner = meta.get("parent_id")
+    seen = set()
+    while owner and owner not in seen and TASK_ID_RE.match(owner):
+        seen.add(owner)
+        target = _handover_target(root / owner)
+        if not target:
+            break
+        owner = target
+    return owner
+
+
+def owned_children(lead_id: str, root: Path) -> dict[str, dict]:
+    """lead_id 当前负责的子任务（自己派发的和接管的）：{task_id: meta}。"""
+    found = {}
+    for child in root.iterdir():
+        if child.is_dir() and child.name != lead_id:
+            meta = _safe_meta(child)
+            if meta.get("parent_id") and child_owner(meta, root) == lead_id:
+                found[child.name] = meta
+    return found
+
+
+def check_owner(task_id: str, owner: str, settings: Settings) -> dict:
+    meta = _safe_meta(task_path(task_id, settings))
+    if child_owner(meta, tasks_dir(settings)) != owner:
+        raise HubError("主控只可查询自己的子任务")
+    return meta
+
+
+def _session_key(meta: dict) -> tuple[str, str] | None:
+    sid = meta.get("kiro_session_id") or meta.get("session_id")
+    return (meta.get("worker", ""), sid) if sid else None
+
+
+def _check_session_free(worker: str, continue_info: dict, settings: Settings) -> None:
+    """续跑互斥（在派发锁内调用）：同一 worker 的同一会话或同一任务链同时只能有一个运行中的任务。"""
+    sid = continue_info.get("session_id")
+    root = continue_info.get("agent_root")
+    prior = continue_info.get("task_id")
+    for d in tasks_dir(settings).iterdir():
+        if not d.is_dir():
+            continue
+        m = _safe_meta(d)
+        if not m or m.get("worker") != worker or _status(d)["status"] != "running":
+            continue
+        same_chain = bool(root) and (m.get("agent_root") or d.name) == root
+        if d.name == prior or same_chain or (sid and _session_key(m) == (worker, sid)):
+            raise HubError(f"同一会话的任务 {d.name} 正在运行，请等它结束")
+
+
 def _tail(path: Path, chars: int) -> str:
     if not path.exists():
         return ""
@@ -205,11 +271,17 @@ def _worker_of(task_dir: Path) -> str:
     return parts[2] if len(parts) == 4 else ""
 
 
-def running_count(settings: Settings, kiro: bool | None = None) -> int:
-    """kiro=None 统计全部；True 只统计 Kiro 主控任务；False 只统计 Codex / dsh / workbuddy。"""
+def running_count(settings: Settings, kiro: bool | None = None, exclude: str | None = None) -> int:
+    """kiro=None 统计全部；True 只统计主控和规划者；False 只统计 Codex / dsh / workbuddy。
+
+    exclude：规划者交接给监工时不计自己，名额在派发锁内直接转给监工。
+    """
     count = 0
     for d in tasks_dir(settings).iterdir():
-        if not d.is_dir() or (kiro is not None and routing.lead(_safe_meta(d)) != kiro):
+        if not d.is_dir() or d.name == exclude:
+            continue
+        meta = _safe_meta(d)
+        if kiro is not None and (routing.lead(meta) or meta.get("role") == "planner") != kiro:
             continue
         if kiro is False and _safe_meta(d).get("review_of"):
             continue
@@ -267,18 +339,30 @@ def delegate(
     worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp",
     model: str | None = None, review_of: str | None = None, continue_info: dict | None = None,
     isolate: bool = False, reviewer: str = "auto", economy: bool = False, preferred_worker: str = "auto",
-    optional: bool = False, retry_of: str | None = None,
+    optional: bool = False, retry_of: str | None = None, planner: str = "none",
+    planned: dict | None = None, stage: dict | None = None,
 ) -> dict:
+    """派发任务。planner 不为 none 时先派只读规划者，规划完成后由 Hub 启动监工（双阶段模式）。
+
+    planned（监工，由规划者的 runner 传入）和 stage（规划者自己的后续参数）只供 Hub 内部使用。
+    """
     aliases = {"claude-bailian": "claude", "claude-bailian-lead": "claude-lead"}
-    if not all(isinstance(x, str) for x in (worker, reviewer, preferred_worker)):
+    if not all(isinstance(x, str) for x in (worker, reviewer, preferred_worker, planner)):
         raise HubError("角色必须是字符串")
-    worker, reviewer, preferred_worker = (aliases.get(x, x) for x in (worker, reviewer, preferred_worker))
+    worker, reviewer, preferred_worker, planner = (aliases.get(x, x) for x in (worker, reviewer, preferred_worker, planner))
     if preferred_worker not in ("auto", *SUB_WORKERS):
         raise HubError("无效的执行者")
     if reviewer not in ("auto", "claude", "codex") or not isinstance(economy, bool):
         raise HubError("审查员或成本模式不合法")
+    if planner not in stages.PLANNER_CHOICES:
+        raise HubError("规划者只能是 none、auto、codex 或 claude-bailian（只读规划）")
+    if (planned and source != "plan") or (source == "plan" and not planned) or (stage and (
+            source != "web" or worker not in stages.PLANNERS or planner != "none")):
+        raise HubError("规划阶段参数只供 Hub 内部使用")
     requested = worker
-    controller = worker == "kiro" or (source in ("web", "autofix") and worker in ("codex-lead", "claude-lead", "auto"))
+    controller = worker == "kiro" or (source in ("web", "autofix", "plan") and worker in ("codex-lead", "claude-lead", "auto"))
+    if planner != "none" and (not controller or source != "web" or continue_info):
+        raise HubError("规划者只用于网页或 API 新派发的主控任务")
     reason = "手动选择"
     owner = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
     owner_meta = _safe_meta(task_path(owner, settings)) if owner and TASK_ID_RE.match(owner) else {}
@@ -296,6 +380,8 @@ def delegate(
             raise HubError(str(exc)) from exc
     elif controller and worker.endswith("-lead"):
         worker = worker.removesuffix("-lead")
+    if planned and planned.get("route_reason"):
+        reason = planned["route_reason"]  # 自动选择的监工在规划前已确定，保留当时的理由
     if economy and worker == "codex":
         settings = replace(settings, codex_effort="low")
     allowed = SUB_WORKERS if source == "mcp" else WORKERS
@@ -346,21 +432,46 @@ def delegate(
         getattr(settings, ("wb" if preferred_worker == "workbuddy" else preferred_worker) + "_cmd")
     ):
         raise HubError("指定执行者的命令不可用，请检查配置")
-    if controller and reviewer != "auto" and settings.review_mode != "off":
+    plan_worker = planner if planner != "none" else ((planned or {}).get("worker") or (continue_info or {}).get("planner"))
+    if planner != "none":
+        plan_worker = planner = _choose_planner(planner, reviewer, settings)
+    if controller and (plan_worker or reviewer != "auto") and settings.review_mode != "off":
         try:
-            routing.reviewer({"worker": worker, "model": used_model, "reviewer": reviewer}, settings)
+            contributors = []
+            if plan_worker and preferred_worker != "auto":
+                contributors.append({"worker": preferred_worker, "model": getattr(settings, preferred_worker + "_model", "")})
+            routing.reviewer({"worker": worker, "model": used_model, "reviewer": reviewer,
+                              "planner": plan_worker}, settings, contributors)
         except ValueError as exc:
             raise HubError(str(exc)) from exc
     if not isinstance(optional, bool) or ((optional or retry_of) and not parent_id):
         raise HubError("只有子任务可设置 optional 或 retry_of")
+    if planner != "none":
+        # 双阶段：先派只读规划者，监工参数记在规划任务里，规划成功后由 Hub 启动监工
+        lead_name = worker if worker == "kiro" else worker + "-lead"
+        return delegate(planner, prompt, str(workdir), timeout, settings, source="web", reviewer=reviewer,
+                        economy=economy, preferred_worker=preferred_worker,
+                        stage={"worker": lead_name, "preferred_worker": preferred_worker, "reviewer": reviewer,
+                               "economy": economy, "timeout_s": timeout, "route_reason": reason})
     with _lock(settings), ExitStack() as rollback:
-        if controller and running_count(settings, kiro=True) >= settings.max_kiro_running:
+        if planned and (tasks_dir(settings) / planned["task_id"] / "cancel_requested").exists():
+            raise HubError("规划任务已取消，不再启动监工")
+        if (controller or stage) and running_count(settings, kiro=True, exclude=(planned or {}).get("task_id")) >= settings.max_kiro_running:
             raise HubError(f"百炼 / Codex / Kiro 主控共享并发已达上限 {settings.max_kiro_running}，请等待已有任务结束")
-        if not controller and not review_of and running_count(settings, kiro=False) >= settings.max_running:
+        if not controller and not stage and not review_of and running_count(settings, kiro=False) >= settings.max_running:
             raise HubError(f"同时运行的百炼 / Codex / dsh / WorkBuddy 任务已达上限 {settings.max_running}，请等待已有任务结束")
         task_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{worker}-{secrets.token_hex(3)}"
         task_dir = tasks_dir(settings) / task_id
         project = Path((continue_info or {}).get("project", workdir))
+        adopts = None
+        if continue_info:
+            _check_session_free(worker, continue_info, settings)
+            if is_kiro:
+                prior_dir = task_path(continue_info["task_id"], settings)
+                # 只接管可续跑的中断轮次、同一任务链、尚未移交过的子任务
+                if (_status(prior_dir).get("resumable") and not _handover_target(prior_dir)
+                        and (_safe_meta(prior_dir).get("agent_root") or prior_dir.name) == continue_info.get("agent_root")):
+                    adopts = prior_dir.name
         try:
             cfg = lifecycle.policy(settings.home, project) if controller else {}
             parent = {}
@@ -373,7 +484,8 @@ def delegate(
                 if retry_of:
                     prior = task_path(retry_of, settings)
                     previous = _safe_meta(prior)
-                    if previous.get("parent_id") != parent_id or _status(prior)["status"] in ("running", "succeeded"):
+                    if (not previous.get("parent_id") or child_owner(previous, tasks_dir(settings)) != parent_id
+                            or _status(prior)["status"] in ("running", "succeeded")):
                         raise HubError("只能重试同一主控已失败的子任务")
                     optional = previous.get("optional", False)
                 if economy:
@@ -391,13 +503,9 @@ def delegate(
                             workdir != Path(parent["cwd"]) or worker not in SUB_WORKERS):
                 raise HubError("隔离派发需要运行中的主控，cwd 必须是主控项目根目录")
             if parent_id:
-                for sibling in tasks_dir(settings).iterdir():
-                    if not sibling.is_dir():
-                        continue
-                    existing = _safe_meta(sibling)
-                    if (existing.get("parent_id") == parent_id
-                            and bool(existing.get("isolated_child")) != isolate
-                            and _status(sibling)["status"] == "running"):
+                for sibling, existing in owned_children(parent_id, tasks_dir(settings)).items():
+                    if (bool(existing.get("isolated_child")) != isolate
+                            and _status(tasks_dir(settings) / sibling)["status"] == "running"):
                         raise HubError("同一主控不能混用并行隔离和共享写入，请等当前批次结束")
             if isolate or (cfg.get("worktree") and not continue_info):
                 if any(workdir.is_relative_to(r) for r in settings.read_only_roots):
@@ -415,13 +523,17 @@ def delegate(
                 workdir = workspace.create(root, task_id, isolate)
                 rollback.callback(_rollback_tree, root, task_id, workdir, isolate, head)
             git_root = workspace.root_of(workdir)
+            work_prompt = prompt + (f"\n\n{planned['brief']}" if planned and planned.get("brief") else "")
             if not is_kiro:
                 run_dir = workdir
-                if worker == "claude" and not review_of:
-                    argv, stdin_text = bailian.command(settings, prompt, workdir, task_id, controller,
+                if stage:
+                    argv, stdin_text = stages.command(worker, settings, stages.planner_prompt(
+                        prompt, str(workdir), stage["worker"].removesuffix("-lead"), preferred_worker, reviewer))
+                elif worker == "claude" and not review_of:
+                    argv, stdin_text = bailian.command(settings, work_prompt, workdir, task_id, controller,
                                                        (continue_info or {}).get("session_id"))
                 elif controller:
-                    argv, stdin_text = codex.lead_command(settings, prompt, workdir, task_id, economy)
+                    argv, stdin_text = codex.lead_command(settings, work_prompt, workdir, task_id, economy)
                 else:
                     argv, stdin_text = build_command(worker, prompt, settings, cwd=workdir)
                 if controller and preferred_worker != "auto":
@@ -431,9 +543,11 @@ def delegate(
                     stdin_text = prompt
                 if worker == "codex" and continue_info:
                     argv[-1:] = ["resume", continue_info["session_id"], "-"]
-            if git_root and not review_of:
+            if git_root and not review_of and not stage:
+                # 续跑主控接管的子任务可以继续使用共享目录；其他运行中的写入仍互斥
+                inherited = owned_children(adopts, tasks_dir(settings)) if adopts else {}
                 for other in tasks_dir(settings).iterdir():
-                    if not other.is_dir() or other.name == parent_id:
+                    if not other.is_dir() or other.name == parent_id or other.name in inherited:
                         continue
                     active = _safe_meta(other)
                     if active.get("git_root") != str(git_root) or _status(other)["status"] != "running":
@@ -452,7 +566,7 @@ def delegate(
             settings = replace(settings, kiro_write_scope="target")
         if is_kiro:
             agent_root = (continue_info or {}).get("agent_root") or task_id
-            instruction = ("节省模式，整条任务链最多派发两次子任务。\n" if economy else "") + prompt
+            instruction = ("节省模式，整条任务链最多派发两次子任务。\n" if economy else "") + work_prompt
             if preferred_worker != "auto":
                 instruction = f"用户指定执行者 {preferred_worker}，派发时只选它。\n" + instruction
             agent_file = write_task_agent(settings, task_id, workdir, agent_task_id=agent_root)
@@ -477,6 +591,8 @@ def delegate(
             writable = [workdir] if protect_bailian or settings.kiro_write_scope == "target" else list(settings.allowed_roots)
             from .workers import git_dirs_outside
             writable += [Path(d) for d in git_dirs_outside(workdir)]
+            if stage:
+                writable = []  # 规划者只读：只放行 CLI 自身的状态和临时目录
             denied = [*protected_dirs(settings), *settings.read_only_roots]
             profile = task_dir / "sandbox.sb"
             profile.write_text(sandbox.build_profile(writable, denied), encoding="utf-8")
@@ -489,23 +605,38 @@ def delegate(
             "timeout_s": timeout, "created_at": time.time(), "source": source, "model": used_model,
             "run_dir": str(run_dir), "parent_id": parent_id or None,
             "agent_file": str(agent_file) if agent_file else None,
-            "role": "lead" if controller else "review" if review_of else "worker",
+            "role": "lead" if controller else "review" if review_of else "planner" if stage else "worker",
+            "stage": stage, "planner": plan_worker if controller else None,
+            "planner_id": ((planned or {}).get("task_id") or (continue_info or {}).get("planner_id")) if controller else None,
             "preferred_worker": preferred_worker,
             "requested": requested, "route_reason": reason, "reviewer": reviewer, "economy": economy,
             "review_root": (_safe_meta(task_path(review_of, settings)).get("agent_root") or review_of) if review_of else None,
             "budget_root": (parent.get("agent_root") or parent_id) if parent_id else None,
             "isolated_child": isolate, "optional": optional, "retry_of": retry_of,
-            "project": str(project), "tests": cfg.get("tests", []), "git_root": str(git_root) if git_root else None,
+            "project": str(project), "tests": cfg.get("tests", []),
+            "git_root": str(git_root) if git_root and not stage else None,
             "git_base": git_base, "review_of": review_of,
             "continue_of": (continue_info or {}).get("task_id"),
+            # 本轮的补充需求（续接时由用户填写）；计划文件损坏时据此重建
+            "requirement": (continue_info or {}).get("requirement"),
             "original_prompt": (continue_info or {}).get("original_prompt"),
             "agent_root": (continue_info or {}).get("agent_root") or (task_id if controller else None),
             "kiro_session_id": (continue_info or {}).get("session_id") if is_kiro else None,
+            "session_id": (continue_info or {}).get("session_id") if not is_kiro else None,
+            "adopts": adopts,
             "fix_round": (continue_info or {}).get("fix_round", 0),
             "sandboxed": sandboxed if is_kiro or protect_bailian else None,
             "snapshot": snap,
+            # 自动巡检配置随任务固定下来，Runner 按它定时检查（只对主控）
+            "patrol": patrol.config_of(settings) if controller else None,
         }
         (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        if adopts:
+            # 先登记移交再启动，续跑主控一启动就能管理子任务；启动失败时撤销，子任务仍归原主控，可再次续跑
+            handover = tasks_dir(settings) / adopts / HANDOVER
+            handover.with_suffix(".tmp").write_text(task_id, encoding="utf-8")
+            handover.with_suffix(".tmp").replace(handover)
+            rollback.callback(handover.unlink, missing_ok=True)
         # 密钥只通过环境变量传给 runner/worker，不写进任何文件
         try:
             subprocess.Popen(
@@ -521,9 +652,52 @@ def delegate(
             _dispatch_failed(task_dir, exc)
             raise HubError(f"Runner 启动失败：{exc}") from exc
         rollback.pop_all()
+    refresh_plan(task_id, meta, settings)
     return {"task_id": task_id, "worker": worker, "cwd": str(workdir), "timeout_s": timeout,
-            **({"branch": f"agent/{task_id}"} if isolate else {}),
+            **({"branch": f"agent/{task_id}"} if isolate else {}), "role": meta["role"],
             "model": used_model or "默认", "status": "running"}
+
+
+def _choose_planner(planner: str, reviewer: str, settings: Settings) -> str:
+    """规划者必须可用；自动选择优先 Codex，避开指定的裁判（禁止自审）。"""
+    names = {"codex": "Codex CLI 命令", "claude": "claude-bailian 命令"}
+    options = list(stages.PLANNERS) if planner == "auto" else [planner]
+    for name in options:
+        if planner == "auto" and name == reviewer:
+            continue
+        if routing.available(getattr(settings, name + "_cmd")):
+            return name
+    if planner == "auto":
+        raise HubError("没有可用的规划者：Codex 和 claude-bailian 都不可用或与裁判相同，请检查配置页命令或改为不规划")
+    raise HubError(f"规划者 {planner} 不可用，请检查配置页的“{names[planner]}”，或改为不规划")
+
+
+def start_supervisor(planner_id: str, execution_plan: dict, settings: Settings) -> dict:
+    """规划者 runner 收尾时调用：按规划任务记录的参数启动监工。返回写进规划任务 result.json 的字段。"""
+    meta = _read_meta(task_path(planner_id, settings))
+    stage = meta.get("stage") or {}
+    if meta["worker"] == "codex" and settings.codex_proxy:
+        # 规划者 runner 的环境带着 Codex 专用代理，不传给监工
+        for key in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"):
+            if os.environ.get(key) == settings.codex_proxy:
+                os.environ.pop(key)
+    try:
+        t = delegate(stage["worker"], meta["prompt"], meta["cwd"], stage.get("timeout_s"), settings, source="plan",
+                     reviewer=stage.get("reviewer", "auto"), economy=stage.get("economy", False),
+                     preferred_worker=stage.get("preferred_worker", "auto"),
+                     planned={"task_id": planner_id, "worker": meta["worker"], "route_reason": stage.get("route_reason"),
+                              "brief": stages.brief(execution_plan, planner_id, meta["worker"])})
+    except (HubError, KeyError, ValueError, OSError) as exc:
+        return {"supervisor_error": f"监工启动失败：{exc}"}
+    return {"supervisor_id": t["task_id"], "supervisor_worker": t["worker"]}
+
+
+def refresh_plan(task_id: str, meta: dict | None, settings: Settings) -> None:
+    """任务记录变化后刷新所属主控链的计划。计划只是派生视图，失败不影响派发和收尾。"""
+    try:
+        plan.refresh_task(tasks_dir(settings), task_id, meta)
+    except (plan.PlanError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
 
 
 def release_worktree(task_id: str, settings: Settings) -> dict:
@@ -532,7 +706,8 @@ def release_worktree(task_id: str, settings: Settings) -> dict:
     with _lock(settings):
         directory = task_path(task_id, settings)
         meta = _read_meta(directory)
-        if not parent_id or meta.get("parent_id") != parent_id or not meta.get("isolated_child"):
+        if (not parent_id or not meta.get("parent_id") or not meta.get("isolated_child")
+                or child_owner(meta, tasks_dir(settings)) != parent_id):
             raise HubError("只能清理当前主控创建的子工作树")
         parent = task_path(parent_id, settings)
         if _status(parent)["status"] != "running" or _status(directory)["status"] != "succeeded":
@@ -570,6 +745,9 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
     meta = _read_meta(task_dir)
     if timeout_s is None:
         timeout_s = meta["timeout_s"]
+    if meta.get("role") == "planner":
+        raise HubError("规划任务只读且已退出，请继续它启动的监工任务")
+    chain_roles = {"planner": meta.get("planner"), "planner_id": meta.get("planner_id")}
     if meta["worker"] in ("codex", "claude"):
         result = _status(task_dir)
         sid = result.get("session_id")
@@ -578,7 +756,8 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
         if meta.get("parent_id") or meta.get("review_of"):
             raise HubError("子工作树由主控管理，不能从网页续接")
         original = meta.get("original_prompt") or meta["prompt"]
-        if as_requirement and extra:
+        requirement = extra.strip() if as_requirement and extra.strip() else None
+        if requirement:
             original += "\n补充要求：" + extra
         return delegate(meta["worker"] + ("-lead" if routing.lead(meta) else ""), extra or "继续上一轮任务", meta["cwd"], timeout_s,
                         settings, source=source, model=meta.get("model"),
@@ -586,7 +765,8 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
                         preferred_worker=meta.get("preferred_worker", "auto"),
                         continue_info={"task_id": task_id, "session_id": sid, "agent_root": meta.get("agent_root"),
                                        "project": meta.get("project", meta["cwd"]), "git_base": meta.get("git_base"),
-                                       "original_prompt": original, "fix_round": fix_round})
+                                       "original_prompt": original, "fix_round": fix_round,
+                                       "requirement": requirement, **chain_roles})
     if meta["worker"] != "kiro":
         raise HubError("只有 Kiro 或 Codex 任务可以继续")
     if _status(task_dir)["status"] == "running":
@@ -598,13 +778,7 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
     if not session_id:
         raise HubError("没有找到这个任务的 Kiro 会话，无法继续；请用“以此为模板重新派发”")
     root = meta.get("agent_root") or task_id
-    for d in tasks_dir(settings).iterdir():
-        if d.is_dir() and d.name != task_id and _worker_of(d) == "kiro" and _status(d)["status"] == "running":
-            try:
-                if (_read_meta(d).get("agent_root") or d.name) == root:
-                    raise HubError(f"同一会话的任务 {d.name} 正在运行，请等它结束")
-            except (FileNotFoundError, json.JSONDecodeError):
-                continue
+    # 同一会话 / 任务链的互斥在 delegate 的派发锁内检查
     # as_requirement=False：extra 是审查问题而不是新需求，不并入“原始任务”，下一轮审查仍按原需求判断
     original = (meta.get("original_prompt") or meta["prompt"]) + (
         f"\n\n补充要求：\n{extra.strip()}" if extra.strip() and as_requirement else "")
@@ -613,7 +787,8 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
                     preferred_worker=meta.get("preferred_worker", "auto"),
                     continue_info={"task_id": task_id, "session_id": session_id, "agent_root": root,
                                    "project": meta.get("project", meta["cwd"]), "git_base": meta.get("git_base"), "original_prompt": original,
-                                   "fix_round": fix_round})
+                                   "fix_round": fix_round, **chain_roles,
+                                   "requirement": extra.strip() if extra.strip() and as_requirement else None})
 
 
 REPORT_HUMAN_RE = re.compile(r"##\s*需要用户决定的事项\s*\n(.*?)(?=\n##\s|\Z)", re.S)
@@ -748,16 +923,19 @@ def detail(task_id: str, settings: Settings) -> dict:
     task_dir = task_path(task_id, settings)
     meta = _read_meta(task_dir)
     info = get(task_id, settings, tail_chars=200_000)
-    children = [s for s in (_summary(d) for d in sorted(tasks_dir(settings).iterdir()) if d.is_dir())
-                if s and s.get("parent_id") == task_id] if routing.lead(meta) else []
+    root = tasks_dir(settings)
+    owned = owned_children(task_id, root) if routing.lead(meta) else {}
+    children = [s for s in (_summary(root / name) for name in sorted(owned)) if s]
     if routing.lead(meta):
         chain = meta.get("agent_root") or task_id
         spent = {"dispatched": 0, "input": 0, "output": 0, "cached": 0, "usd": 0, "priced": 0, "metered": 0}
+        planner_id = _safe_meta(root / chain).get("planner_id") if TASK_ID_RE.match(chain) else None
         for folder in tasks_dir(settings).iterdir():
             if not folder.is_dir():
                 continue
             m = _safe_meta(folder)
-            if chain not in (m.get("agent_root"), m.get("budget_root"), m.get("review_root")):
+            # 规划阶段的用量计入同一条链，但不算派发次数
+            if chain not in (m.get("agent_root"), m.get("budget_root"), m.get("review_root")) and folder.name != planner_id:
                 continue
             if m.get("budget_root"):
                 spent["dispatched"] += 1
@@ -771,11 +949,21 @@ def detail(task_id: str, settings: Settings) -> dict:
                 spent["priced"] += 1
                 spent["usd"] += res["total_cost_usd"]
         info["budget"] = spent
+        try:
+            info["plan"] = plan.view(root, chain)
+        except (plan.PlanError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            info["plan"] = {"error": f"计划不可用：{exc}"}
+        try:
+            info["patrol"] = patrol.view(root, chain)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            info["patrol"] = {"error": f"巡检记录不可用：{exc}"}
     return {**info, "prompt": meta["prompt"], "argv": meta["argv"], "timeout_s": meta["timeout_s"],
             "created_at": meta["created_at"], "source": meta.get("source", "mcp"),
             "run_dir": meta.get("run_dir", meta["cwd"]), "children": children,
             "review_of": meta.get("review_of"), "review": _review_info(info.get("review_id"), settings),
             "continue_of": meta.get("continue_of"),
+            "stage": meta.get("stage"), "planner": meta.get("planner"), "planner_id": meta.get("planner_id"),
+            "adopts": meta.get("adopts"), "handed_over_to": _handover_target(task_dir),
             "snapshot": {k: v for k, v in (meta.get("snapshot") or {}).items() if k in ("ref", "commit", "branch", "head")} or None,
             "fix_round": meta.get("fix_round") or 0,
             "human_items": human_items(task_id, info, settings),
@@ -783,10 +971,20 @@ def detail(task_id: str, settings: Settings) -> dict:
                              if d.is_dir() and _worker_of(d) == meta["worker"]
                              and _safe_meta(d).get("continue_of") == task_id] if meta["worker"] in ("kiro", "codex", "claude") else [],
             "can_continue": bool(meta["worker"] in ("codex", "claude") and not meta.get("parent_id") and not meta.get("review_of")
-                                 and info.get("session_id") and info["status"] != "running")
+                                 and meta.get("role") != "planner" and info.get("session_id") and info["status"] != "running")
                             or meta["worker"] == "kiro" and info["status"] not in ("running", "succeeded")
                             or bool(meta["worker"] == "kiro" and info["status"] == "succeeded"
                                     and (info.get("kiro_session_id") or meta.get("kiro_session_id")))}
+
+
+def patrol_alerts(owner: str, settings: Settings) -> list[dict]:
+    """当前主控尚未收到的巡检提示（异常和里程碑），随它的 wait_task / get_task 结果返回，只交付一次。"""
+    if not TASK_ID_RE.match(owner or "") or not routing.lead(_safe_meta(tasks_dir(settings) / owner)):
+        return []
+    try:
+        return patrol.notices(tasks_dir(settings), owner)
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
 
 
 def human_items(task_id: str, info: dict, settings: Settings) -> list[dict]:

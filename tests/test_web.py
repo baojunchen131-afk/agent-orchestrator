@@ -212,3 +212,22 @@ def test_bailian_role_selection(client, env, monkeypatch):
 def test_zero_timeout_not_defaulted(client, env):
     response = client.post("/api/tasks", json={"worker": "dsh", "prompt": "test", "cwd": str(env), "timeout_s": 0})
     assert response.status_code == 400 and "timeout_s" in response.json()["error"]
+
+
+def test_lead_detail_shows_plan(client, env, monkeypatch):
+    monkeypatch.setenv("AGENT_HUB_CODEX_CMD", f"{sys.executable} {Path(FAKE).with_name('fake_codex.py')}")
+    t = client.post("/api/tasks", json={"worker": "codex-lead", "cwd": str(env), "prompt": "计划目标"}).json()
+    for _ in range(50):
+        d = client.get(f"/api/tasks/{t['task_id']}").json()
+        if d["status"] != "running":
+            break
+        time.sleep(0.2)
+    plan = d["plan"]
+    assert plan["chain"] == t["task_id"] and plan["goal"] == "计划目标"
+    assert plan["handover"]["status"] == d["status"] and "## 目标" in plan["markdown"]
+    assert not list(env.rglob("PLAN.md")) and not list(env.rglob("plan.json"))
+    task_dir = config.home_dir() / "tasks" / t["task_id"]
+    assert (task_dir / "plan" / "PLAN.md").read_text(encoding="utf-8") == plan["markdown"]
+    # 直接派发的执行者不属于主控链，没有计划
+    w = client.post("/api/tasks", json={"worker": "dsh", "prompt": "x", "cwd": str(env)}).json()
+    assert "plan" not in client.get(f"/api/tasks/{w['task_id']}").json()

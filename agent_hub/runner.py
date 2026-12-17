@@ -39,6 +39,21 @@ def stop_group(proc: subprocess.Popen) -> None:
             continue
 
 
+def revert_handover(task_dir: Path, meta: dict) -> None:
+    """续跑主控没能真正运行时撤销移交：子任务归还原主控，原轮次仍可续跑接管。"""
+    source = meta.get("adopts")
+    if not source:
+        return
+    handover = task_dir.parent / source / "handover"
+    with (task_dir.parent / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if handover.read_text(encoding="utf-8").strip() == task_dir.name:
+                handover.unlink()
+        except OSError:
+            pass
+
+
 def run(task_dir: Path) -> int:
     meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
     lead = meta["worker"] == "kiro" or meta.get("role") == "lead"
@@ -59,6 +74,7 @@ def run(task_dir: Path) -> int:
     pid.with_suffix(".tmp").write_text(str(os.getpid()))
     pid.with_suffix(".tmp").replace(pid)
     if cancelled or (task_dir / "cancel_requested").exists():
+        revert_handover(task_dir, meta)
         if meta.get("agent_file"):
             Path(meta["agent_file"]).unlink(missing_ok=True)
         write_json(task_dir / "result.json", {"status": "cancelled", "exit_code": None,
@@ -75,6 +91,7 @@ def run(task_dir: Path) -> int:
                 meta["argv"], cwd=meta.get("run_dir") or meta["cwd"], stdin=inp, stdout=out, stderr=err, start_new_session=True
             )
         except OSError as exc:
+            revert_handover(task_dir, meta)
             if meta.get("agent_file"):
                 Path(meta["agent_file"]).unlink(missing_ok=True)
             write_json(task_dir / "result.json", {
@@ -86,7 +103,9 @@ def run(task_dir: Path) -> int:
         if cancelled:  # 取消信号在 worker 启动前到达
             stop_group(proc)
         deadline = started + meta["timeout_s"]
-        exit_code, timed_out = _wait(proc, deadline)
+        # 自动巡检在本进程里随等待循环执行，不另起常驻进程；取消后不再检查
+        patrol_tick = _patrol_ticker(task_dir, meta if lead else {}, lambda: cancelled)
+        exit_code, timed_out = _wait(proc, deadline, patrol_tick)
         resumes: list[dict] = []
         session_id = meta.get("kiro_session_id")
         # Kiro 因网络错误退出时，续接原会话继续跑（子任务不取消，续跑后的 Kiro 接着等它们）
@@ -112,7 +131,7 @@ def run(task_dir: Path) -> int:
                 break
             if cancelled:
                 stop_group(proc)
-            exit_code, timed_out = _wait(proc, deadline)
+            exit_code, timed_out = _wait(proc, deadline, patrol_tick)
 
     if cancelled:
         status = "cancelled"
@@ -159,6 +178,8 @@ def run(task_dir: Path) -> int:
                 result["session_id"] = str(sid)
         except OSError:
             pass
+    if meta.get("role") == "planner":
+        result.update(_finish_planning(task_dir, meta, result))
     if meta.get("review_of") and result["status"] == "succeeded":
         # 审查不通过时自动交回 Kiro 修复；需要人决定的问题只记录
         try:
@@ -263,21 +284,88 @@ def run(task_dir: Path) -> int:
         except Exception as exc:  # noqa: BLE001
             result["repo_changes"] = {"warnings": [f"检查仓库状态出错: {exc}"], "restore": []}
     result.update(finished_at=time.time(), duration_s=round(time.time() - started, 1))
+    if patrol_tick:
+        patrol_tick.stop(result["status"])
     write_json(task_dir / "result.json", result)
     return 0
 
 
-def _wait(proc: subprocess.Popen, deadline: float) -> tuple[int | None, bool]:
-    """用墙上时间判断截止：proc.wait(timeout) 基于 monotonic 时钟，macOS 睡眠期间不计时。"""
+def _finish_planning(task_dir: Path, meta: dict, result: dict) -> dict:
+    """规划者退出后：校验执行计划，成功才由 Hub 启动监工；任何失败都不启动监工，原因写进结果。"""
+    if result["status"] != "succeeded":
+        return {"supervisor_skipped": "规划未成功，没有启动监工"}
+    try:
+        from agent_hub import hub, stages
+        from agent_hub.config import load_settings
+        from agent_hub.workers import parse_output
+        text = parse_output(meta["worker"], (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"))["text"]
+        plan, reason = stages.parse_plan(text)
+        if plan is None:
+            return {"status": "failed", "error": f"规划输出不是可验证的执行计划：{reason}",
+                    "supervisor_skipped": "执行计划无效，没有启动监工"}
+        started = hub.start_supervisor(task_dir.name, plan, load_settings())
+    except Exception as exc:  # noqa: BLE001  结果必须写得出来
+        return {"status": "failed", "error": f"监工启动失败：{exc}"}
+    out = {"execution_plan": plan, **started}
+    if started.get("supervisor_error"):
+        out.update(status="failed", error=started["supervisor_error"])
+    return out
+
+
+def _wait(proc: subprocess.Popen, deadline: float, tick=None) -> tuple[int | None, bool]:
+    """用墙上时间判断截止：proc.wait(timeout) 基于 monotonic 时钟，macOS 睡眠期间不计时。
+
+    tick：每次醒来时调用的巡检（自己判断是否到期），步长不超过巡检间隔。
+    """
+    step = min(5.0, tick.step) if tick else 5.0
     while True:
         remaining = deadline - time.time()
         if remaining <= 0:
             stop_group(proc)
             return proc.returncode, True
+        if tick:
+            tick(proc)
         try:
-            return proc.wait(timeout=min(remaining, 5)), False
+            return proc.wait(timeout=min(remaining, step)), False
         except subprocess.TimeoutExpired:
             continue
+
+
+class _PatrolTicker:
+    """把巡检挂在主控 Runner 的等待循环上；巡检出错只记在 patrol_error.log，不影响任务。"""
+
+    def __init__(self, task_dir: Path, cfg: dict, is_cancelled):
+        self.task_dir, self.cfg, self.is_cancelled = task_dir, cfg, is_cancelled
+        self.step = max(0.2, min(float(cfg["interval_s"]), 5.0))
+
+    def _guard(self, fn, *args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                with (self.task_dir / "patrol_error.log").open("a", encoding="utf-8") as fh:
+                    fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {type(exc).__name__}: {exc}\n")
+            except OSError:
+                pass
+            return None
+
+    def __call__(self, proc: subprocess.Popen) -> None:
+        # 主控进程已退出时由 Runner 收尾，不再巡检
+        if self.is_cancelled() or proc.poll() is not None or (self.task_dir / "cancel_requested").exists():
+            return
+        from agent_hub import patrol
+        self._guard(patrol.tick, self.task_dir.parent, self.task_dir.name, self.cfg)
+
+    def stop(self, reason: str) -> None:
+        from agent_hub import patrol
+        self._guard(patrol.stop, self.task_dir.parent, self.task_dir.name, reason)
+
+
+def _patrol_ticker(task_dir: Path, meta: dict, is_cancelled) -> _PatrolTicker | None:
+    cfg = meta.get("patrol")
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("interval_s"), int) or cfg["interval_s"] <= 0:
+        return None  # 非主控、旧记录或已关闭巡检
+    return _PatrolTicker(task_dir, cfg, is_cancelled)
 
 
 def _transient_error(task_dir: Path, _size: int) -> str:
@@ -335,19 +423,15 @@ def _find_kiro_session(meta: dict) -> str | None:
 
 
 def _finish_children(task_dir: Path) -> dict:
-    from .hub import _safe_meta, _status
+    from .hub import _safe_meta, _status, owned_children
     from . import workspace
 
     # 与派发共享锁，关闭入口后不会再有新子任务落在扫描窗口之外。
     with (task_dir.parent / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         (task_dir / "closing").touch()
-    children = {}
-    for child in task_dir.parent.iterdir():
-        if child.is_dir() and child != task_dir:
-            meta = _safe_meta(child)
-            if meta.get("parent_id") == task_dir.name:
-                children[child.name] = meta
+        # 包括续跑时从中断主控接管的子任务，它们保留原 parent_id
+        children = owned_children(task_dir.name, task_dir.parent)
 
     pending = set()
     for name in children:
@@ -397,5 +481,33 @@ def _auth_failed(task_dir: Path) -> bool:
     return not stdout.strip() and "authentication required" in stderr.lower()
 
 
+def main(task_dir: Path) -> int:
+    try:
+        return run(task_dir)
+    except BaseException:
+        # 异常退出且没写结果：撤销移交，避免子任务归属停在已退出的主控上
+        if not (task_dir / "result.json").exists():
+            try:
+                revert_handover(task_dir, json.loads((task_dir / "meta.json").read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                pass
+        raise
+    finally:
+        _refresh_plan(task_dir)
+
+
+def _refresh_plan(task_dir: Path) -> None:
+    """任务结束后按真实记录刷新所属主控链的计划；失败不影响结果。"""
+    try:
+        from agent_hub import plan
+        plan.refresh_task(task_dir.parent, task_dir.name)
+        # 规划者不属于主控链；它的结果（执行计划）写进所启动监工的链计划
+        supervisor = json.loads((task_dir / "result.json").read_text(encoding="utf-8")).get("supervisor_id")
+        if supervisor:
+            plan.refresh_task(task_dir.parent, supervisor)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 if __name__ == "__main__":
-    sys.exit(run(Path(sys.argv[1])))
+    sys.exit(main(Path(sys.argv[1])))

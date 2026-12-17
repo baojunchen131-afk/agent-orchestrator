@@ -135,7 +135,7 @@ async def task_create(request, settings):
     return hub.delegate(
         worker, str(data.get("prompt", "")), str(data.get("cwd", "")),
         timeout, settings, source="web", reviewer=data.get("reviewer", "auto"), economy=data.get("economy", False),
-        preferred_worker=data.get("preferred_worker", "auto"),
+        preferred_worker=data.get("preferred_worker", "auto"), planner=data.get("planner") or "none",
     )
 
 

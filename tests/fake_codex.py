@@ -8,7 +8,19 @@ assert scope in ("workspace-write", "read-only")
 assert args[-1] == "-"
 sid = "01a27dd3-2b7c-7793-b6ca-ea9d6a5ca061"
 prompt = sys.stdin.read()
-if scope == "read-only":
+if "Agent Hub 规划者" in prompt:  # 只读规划：输出执行计划；BADPLAN 给出无法验证的计划，PLANFAIL 让本轮失败
+    import os
+    assert scope == "read-only" and "--skip-git-repo-check" in args and "mcp_servers" not in " ".join(args)
+    assert "AGENT_HUB_PARENT_TASK" not in os.environ
+    step = {"id": "S1", "title": "实现", "owner": "dsh", "acceptance": "pytest -q"}
+    if "SLOWPLAN" in prompt:
+        import time
+        time.sleep(10)
+    if "BADPLAN" in prompt:
+        step.pop("acceptance")
+    plan = {"summary": "先实现再测试", "steps": [step], "acceptance": ["pytest -q"], "risks": []}
+    prompt = "FAIL" if "PLANFAIL" in prompt else "计划如下\n```json\n" + json.dumps(plan, ensure_ascii=False) + "\n```"
+elif scope == "read-only":
     prompt = '```json' + chr(10) + '{"verdict":"pass","summary":"ok","issues":[]}' + chr(10) + '```'
 elif "WRITE_DEMO" in prompt:
     from pathlib import Path

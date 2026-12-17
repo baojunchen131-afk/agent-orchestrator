@@ -24,9 +24,23 @@ def _dump(data) -> str:
 
 
 def _check_task(task_id, settings):
+    # 当前有效主控：自己派发的子任务，以及续跑时从中断轮次接管的子任务
     owner = os.environ.get(hub.PARENT_ENV)
-    if owner and hub._safe_meta(hub.task_path(task_id, settings)).get("parent_id") != owner:
-        raise hub.HubError("主控只可查询自己的子任务")
+    if owner:
+        hub.check_owner(task_id, owner, settings)
+
+
+PATROL_HINT = "Hub 自动巡检提示，仅供判断；不要仅因日志安静就取消或重复派发子任务"
+
+
+def _with_alerts(data, settings):
+    """主控查询子任务时附上 Hub 巡检发现的异常和里程碑（不额外调用模型）。"""
+    owner = os.environ.get(hub.PARENT_ENV)
+    if owner and isinstance(data, dict) and "error" not in data:
+        alerts = hub.patrol_alerts(owner, settings)
+        if alerts:
+            data = {**data, "patrol_alerts": alerts, "patrol_hint": PATROL_HINT}
+    return data
 
 
 def _safe(fn, *args, **kwargs) -> str:
@@ -35,7 +49,8 @@ def _safe(fn, *args, **kwargs) -> str:
         settings = load_settings()
         if fn in (hub.get, hub.cancel):
             _check_task(args[0], settings)
-        return _dump(fn(*args, settings=settings, **kwargs))
+        result = fn(*args, settings=settings, **kwargs)
+        return _dump(_with_alerts(result, settings) if fn is hub.get else result)
     except (hub.HubError, ConfigError) as exc:
         return _dump({"error": str(exc)})
 
@@ -103,7 +118,7 @@ async def wait_task(task_id: str, wait_s: int = 45) -> str:
     try:
         settings = load_settings()
         _check_task(task_id, settings)
-        return _dump(await hub.wait(task_id, wait_s, settings))
+        return _dump(_with_alerts(await hub.wait(task_id, wait_s, settings), settings))
     except (hub.HubError, ConfigError) as exc:
         return _dump({"error": str(exc)})
 

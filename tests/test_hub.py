@@ -1220,3 +1220,485 @@ def test_invalid_review_not_lost_or_accepted(settings):
     assert result["status"] == "failed" and "审查" in result["error"]
     assert "issues" in result["output"] and "autofix_id" not in result
     assert hub.get(parent.name, settings)["delivery"] == "unverified"
+
+
+# ---- B14 / B15：会话连续性和续跑互斥 ----
+
+def _hold_runner(monkeypatch, match="-kiro-", fail=False):
+    """只替换匹配任务的 Runner 启动：不启动进程，任务在 30 秒内保持 running；fail=True 模拟启动失败。"""
+    from unittest.mock import Mock
+    original = hub.subprocess.Popen
+    launched = []
+
+    def launch(argv, *args, **kwargs):
+        if "agent_hub.runner" in argv and match in argv[-1]:
+            if fail:
+                raise OSError("mock launch")
+            launched.append(Path(argv[-1]).name)
+            return Mock()
+        return original(argv, *args, **kwargs)
+    monkeypatch.setattr(hub.subprocess, "Popen", launch)
+    return launched
+
+
+SID = "01a27dd3-2b7c-7793-b6ca-ea9d6a5ca061"
+
+
+@pytest.mark.parametrize("worker", ["codex", "claude", "kiro"])
+def test_concurrent_continue_accepted_once(kiro_settings, monkeypatch, worker):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    s = replace(kiro_settings, max_kiro_running=4, max_running=4,
+                codex_cmd=[sys.executable, str(Path(FAKE).with_name("fake_codex.py"))],
+                claude_cmd=[sys.executable, str(Path(FAKE).with_name("fake_claude.py"))])
+    assert not (s.allowed_roots[0] / ".git").exists()  # 非 Git 目录
+    key = "kiro_session_id" if worker == "kiro" else "session_id"
+    extra = {"agent_root": None} if worker != "kiro" else {}
+    first = _record(s, 1, worker, result={"status": "succeeded", key: SID}, **extra)
+    other = _record(s, 2, worker, result={"status": "succeeded", key: SID.replace("a", "b")}, **extra)
+    for d in (first, other):
+        if worker == "kiro":
+            m = hub._read_meta(d)
+            (d / "meta.json").write_text(json.dumps({**m, "agent_root": d.name}))
+    launched = _hold_runner(monkeypatch, f"-{worker}-")
+    errors = []
+
+    def attempt(_):
+        try:
+            return hub.continue_task(first.name, "继续", None, s)["task_id"]
+        except hub.HubError as exc:
+            errors.append(str(exc))
+    with ThreadPoolExecutor(4) as pool:
+        accepted = [t for t in pool.map(attempt, range(4)) if t]
+    assert len(accepted) == 1 and len(errors) == 3, (accepted, errors)
+    assert all("同一会话" in e for e in errors)
+    # 不同会话不受影响
+    assert hub.continue_task(other.name, "另一会话", None, s)["task_id"]
+    # 首个续跑结束后可以再次续跑
+    (hub.task_path(accepted[0], s) / "result.json").write_text(json.dumps({"status": "succeeded", key: SID}))
+    again = hub.continue_task(first.name, "再继续", None, s)
+    assert again["task_id"] not in accepted and len(launched) == 3
+    # 续跑中的任务同样占用会话：从它续跑也被拒绝
+    (hub.task_path(accepted[0], s) / "result.json").unlink()
+    with pytest.raises(hub.HubError, match="同一会话|仍在运行|还在运行"):
+        hub.continue_task(accepted[0], "x", None, s)
+
+
+class _Sleeper:
+    """给构造的任务记录一个存活的 runner.pid。"""
+    def __init__(self):
+        import subprocess
+        self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+
+    def attach(self, directory):
+        (directory / "runner.pid").write_text(str(self.proc.pid))
+
+    def stop(self):
+        self.proc.kill()
+        self.proc.wait()
+
+
+def _interrupted_lead(settings, number, sleeper, **extra):
+    """一个正在运行的 Kiro 主控记录，之后用 _interrupt 标为可续跑的网络中断。"""
+    lead = _record(settings, number, "kiro", role="lead", **extra)
+    import json
+    meta = hub._read_meta(lead)
+    (lead / "meta.json").write_text(json.dumps({**meta, "agent_root": meta.get("agent_root") or lead.name}))
+    sleeper.attach(lead)
+    return lead
+
+
+def _interrupt(lead, resumable=True):
+    import json
+    result = {"status": "failed", "error": "Kiro 网络中断", "kiro_session_id": "sess-9"}
+    if resumable:
+        result["resumable"] = True
+    (lead / "result.json").write_text(json.dumps(result))
+
+
+@pytest.mark.parametrize("retry", [True, False])
+async def test_resumed_lead_takes_over_children(kiro_settings, monkeypatch, retry):
+    from dataclasses import replace
+    from agent_hub import runner, server
+    s = replace(kiro_settings, max_kiro_running=4, max_running=4)
+    sleeper = _Sleeper()
+    try:
+        old = _interrupted_lead(s, 1, sleeper)
+        stranger = _interrupted_lead(s, 2, sleeper)
+        monkeypatch.setenv(hub.PARENT_ENV, stranger.name)
+        foreign = hub.delegate("dsh", "FAIL other", workdir(s), None, s)["task_id"]
+        monkeypatch.setenv(hub.PARENT_ENV, old.name)
+        failed = hub.delegate("dsh", "FAIL mine", workdir(s), None, s)["task_id"]
+        running = hub.delegate("dsh", "SLEEP mine", workdir(s), None, s)["task_id"]
+        await finish(failed, s)
+        await finish(foreign, s)
+        _interrupt(old)
+        _interrupt(stranger, resumable=False)
+        monkeypatch.delenv(hub.PARENT_ENV)
+        _hold_runner(monkeypatch)
+        new = hub.continue_task(old.name, "继续", None, s)["task_id"]
+        new_dir = hub.task_path(new, s)
+        assert hub._read_meta(new_dir)["adopts"] == old.name
+        # 只有当前有效主控可查询；保留来源 parent_id
+        monkeypatch.setenv(hub.PARENT_ENV, new)
+        for child in (failed, running):
+            server._check_task(child, s)
+            assert hub.get(child, s)["parent_id"] == old.name
+        with pytest.raises(hub.HubError, match="自己的子任务"):
+            server._check_task(foreign, s)
+        monkeypatch.setenv(hub.PARENT_ENV, old.name)
+        with pytest.raises(hub.HubError, match="自己的子任务"):
+            server._check_task(running, s)
+        # 展示：子任务出现在续跑主控下，原主控显示已移交
+        new_detail, old_detail = hub.detail(new, s), hub.detail(old.name, s)
+        assert {c["task_id"] for c in new_detail["children"]} == {failed, running}
+        assert new_detail["adopts"] == old.name and old_detail["handed_over_to"] == new
+        assert not old_detail["children"]
+        monkeypatch.setenv(hub.PARENT_ENV, new)
+        # 等待、取消运行中的接管子任务
+        assert (await hub.wait(running, 0, s))["status"] == "running"
+        assert hub.cancel(running, s)["status"] == "cancelled"
+        # 跨链重试被拒绝
+        with pytest.raises(hub.HubError, match="同一主控"):
+            hub.delegate("dsh", "ok", workdir(s), None, s, retry_of=foreign)
+        if retry:
+            fixed = hub.delegate("dsh", "ok", workdir(s), None, s, retry_of=failed)
+            assert (await finish(fixed["task_id"], s))["status"] == "succeeded"
+        result = runner._finish_children(new_dir)
+        blocked = [running] + ([] if retry else [failed])
+        assert result["failed_children"] == sorted(blocked)
+        assert foreign not in str(result)
+        # 其他链的子任务仍由其主控收尾
+        assert runner._finish_children(stranger)["failed_children"] == [foreign]
+    finally:
+        sleeper.stop()
+
+
+def test_takeover_rules_rollback_and_shared_lock(kiro_settings, monkeypatch):
+    import json
+    from dataclasses import replace
+    from agent_hub import workspace
+    s = replace(kiro_settings, max_kiro_running=4, max_running=4)
+    root = s.allowed_roots[0]
+    _git_repo(root)
+    sleeper = _Sleeper()
+    try:
+        old = _interrupted_lead(s, 1, sleeper, git_root=str(root))
+        normal = _interrupted_lead(s, 2, sleeper)
+        writer = _record(s, 3, parent_id=old.name, git_root=str(root))
+        sleeper.attach(writer)  # 共享目录里运行中的子任务
+        done = _record(s, 4, result={"status": "failed"}, parent_id=normal.name)
+        iso = _record(s, 5, result={"status": "succeeded"}, parent_id=old.name, isolated_child=True)
+        path = workspace.create(root, iso.name, True)
+        (iso / "meta.json").write_text(json.dumps({**hub._read_meta(iso), "cwd": str(path)}))
+        _interrupt(old)
+        (normal / "result.json").write_text(json.dumps({"status": "succeeded", "kiro_session_id": "sess-2"}))
+        # 启动失败：回滚移交记录，子任务仍归原主控
+        _hold_runner(monkeypatch, fail=True)
+        with pytest.raises(hub.HubError, match="mock launch"):
+            hub.continue_task(old.name, "继续", None, s)
+        assert not (old / hub.HANDOVER).exists()
+        assert hub.check_owner(writer.name, old.name, s)
+        failed_launch = [d for d in hub.tasks_dir(s).iterdir() if d.is_dir() and hub._safe_meta(d).get("adopts")]
+        assert all(hub._status(d)["status"] == "failed" for d in failed_launch)
+        # 合法接管：共享目录锁放行原主控保留的写入
+        _hold_runner(monkeypatch)
+        new = hub.continue_task(old.name, "继续", None, s)["task_id"]
+        assert hub.check_owner(writer.name, new, s)
+        # 其他写入仍互斥
+        monkeypatch.setenv(hub.PARENT_ENV, new)
+        with pytest.raises(hub.HubError, match="Git 工作区正由"):
+            hub.delegate("dsh", "x", str(root), None, s)
+        # 原主控和其他主控不能释放；续跑主控可以
+        monkeypatch.setenv(hub.PARENT_ENV, old.name)
+        with pytest.raises(hub.HubError, match="当前主控"):
+            hub.release_worktree(iso.name, s)
+        monkeypatch.setenv(hub.PARENT_ENV, new)
+        assert hub.release_worktree(iso.name, s)["released"] and not path.exists()
+        # 同一中断只移交一次：再次从原轮次续跑不会重复接管
+        (hub.task_path(new, s) / "result.json").write_text(json.dumps({"status": "succeeded"}))
+        with pytest.raises(hub.HubError, match="Git 工作区正由"):  # 不再接管时，保留的写入仍互斥
+            hub.continue_task(old.name, "再来", None, s)
+        (writer / "result.json").write_text(json.dumps({"status": "cancelled"}))
+        again = hub.continue_task(old.name, "再来", None, s)["task_id"]
+        assert hub._read_meta(hub.task_path(again, s))["adopts"] is None
+        assert hub.check_owner(writer.name, new, s)
+        # 普通已结束轮次不移交
+        monkeypatch.delenv(hub.PARENT_ENV)
+        (hub.task_path(again, s) / "result.json").write_text(json.dumps({"status": "succeeded"}))
+        follow = hub.continue_task(normal.name, "继续", None, s)["task_id"]
+        assert hub._read_meta(hub.task_path(follow, s))["adopts"] is None
+        assert hub.check_owner(done.name, normal.name, s)
+        with pytest.raises(hub.HubError):
+            hub.check_owner(done.name, follow, s)
+    finally:
+        sleeper.stop()
+
+
+@pytest.mark.parametrize("stage", ["worker_missing", "cancelled_early"])
+async def test_runner_start_failure_reverts_handover(kiro_settings, monkeypatch, stage):
+    """Runner 已启动但 Kiro 没能运行时，撤销移交，子任务归还原主控，可再次续跑接管。"""
+    from dataclasses import replace
+    s = replace(kiro_settings, max_kiro_running=4, max_running=4, kiro_sandbox=False,
+                kiro_cmd=["/nonexistent/kiro-cli"])
+    sleeper = _Sleeper()
+    try:
+        old = _interrupted_lead(s, 1, sleeper)
+        child = _record(s, 2, parent_id=old.name)
+        sleeper.attach(child)
+        _interrupt(old)
+        if stage == "cancelled_early":
+            original = hub.subprocess.Popen
+
+            def launch(argv, *args, **kwargs):  # Runner 启动前已收到取消请求
+                if "agent_hub.runner" in argv:
+                    (Path(argv[-1]) / "cancel_requested").touch()
+                return original(argv, *args, **kwargs)
+            monkeypatch.setattr(hub.subprocess, "Popen", launch)
+        new = hub.continue_task(old.name, "继续", None, s)["task_id"]
+        info = await finish(new, s)
+        assert info["status"] == ("failed" if stage == "worker_missing" else "cancelled"), info
+        assert not (old / hub.HANDOVER).exists()
+        assert hub.check_owner(child.name, old.name, s)
+        with pytest.raises(hub.HubError):
+            hub.check_owner(child.name, new, s)
+        _hold_runner(monkeypatch)
+        again = hub.continue_task(old.name, "再来", None, s)["task_id"]
+        assert hub._read_meta(hub.task_path(again, s))["adopts"] == old.name
+        assert hub.check_owner(child.name, again, s)
+    finally:
+        sleeper.stop()
+
+
+# ---- 阶段 2：持久化规划 ----
+
+def _plan_settings(kiro_settings):
+    from dataclasses import replace
+    return replace(kiro_settings, max_kiro_running=4, max_running=4, kiro_sandbox=False)
+
+
+def _plan_file(s, chain):
+    import json
+    return json.loads((hub.tasks_dir(s) / chain / "plan" / "plan.json").read_text(encoding="utf-8"))
+
+
+def _wait_plan(s, chain, check, rounds=50):
+    for _ in range(rounds):  # runner 写完结果后才刷新计划
+        try:
+            data = _plan_file(s, chain)
+            if check(data):
+                return data
+        except (FileNotFoundError, ValueError):
+            pass
+        time.sleep(0.1)
+    raise AssertionError("计划没有按任务记录刷新")
+
+
+async def test_plan_tracks_chain_continue_and_restart(kiro_settings, monkeypatch):
+    import json
+    import subprocess
+    from agent_hub import review
+    s = _plan_settings(kiro_settings)
+    root = s.allowed_roots[0]
+    _git_repo(root)
+    _hold_runner(monkeypatch)
+    lead = hub.delegate("kiro", "目标：实现登录\n细节见文档", str(root), None, s, source="web")["task_id"]
+    first = _plan_file(s, lead)
+    assert first["goal"].startswith("目标：实现登录") and first["revision"] == 1 and first["chain"] == lead
+    # 子任务：失败、成功、重试（依赖原失败任务）；runner 结束后计划按真实记录更新
+    monkeypatch.setenv(hub.PARENT_ENV, lead)
+    failed = hub.delegate("dsh", "FAIL 写接口", str(root), None, s)["task_id"]
+    await finish(failed, s)
+    ok = hub.delegate("dsh", "写页面", str(root), None, s, optional=True)["task_id"]
+    await finish(ok, s)
+    retry = hub.delegate("dsh", "写接口（重试）", str(root), None, s, retry_of=failed)["task_id"]
+    await finish(retry, s)
+    data = _wait_plan(s, lead, lambda d: {x["status"] for x in d["subtasks"]} == {"failed", "succeeded"}
+                      and len(d["subtasks"]) == 3)
+    subs = {x["task_id"]: x for x in data["subtasks"]}
+    assert subs[retry]["depends_on"] == [failed] and subs[failed]["superseded_by"] == [retry]
+    assert subs[failed]["resolved"] and subs[ok]["optional"]
+    assert all(x["owner"] == lead and x["source_lead"] == lead for x in subs.values())
+    assert data["progress"]["required"] == 2 and data["progress"]["required_done"] == 2
+    assert data["progress"]["blocking"] == [] and data["handover"]["current_lead"] == lead
+    # 内部文件不进项目，也不进审查 diff
+    status = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--ignored"],
+                            capture_output=True, text=True, check=True).stdout
+    assert "plan" not in status.lower() and not list(root.rglob("PLAN.md"))
+    assert not any("plan" in f.lower() for f in review.collect_changes(root, hub._read_meta(
+        hub.task_path(lead, s))["git_base"])["files"])
+    # 中断后续跑：复用同一计划，补充需求保留，记录移交
+    monkeypatch.delenv(hub.PARENT_ENV)
+    (hub.task_path(lead, s) / "result.json").write_text(json.dumps(
+        {"status": "failed", "resumable": True, "kiro_session_id": "sess-9", "error": "Kiro 网络中断"}))
+    second = hub.continue_task(lead, "补充：登录要支持短信", None, s)["task_id"]
+    data = hub.detail(second, s)["plan"]
+    assert data["chain"] == lead and data["revision"] > first["revision"] and data["created_at"] == first["created_at"]
+    assert [r["text"] for r in data["requirements"]] == ["补充：登录要支持短信"]
+    assert data["requirements"][0]["task_id"] == second
+    assert data["handover"]["handovers"] == [{"from": lead, "to": second}]
+    assert {x["owner"] for x in data["subtasks"]} == {second}
+    assert [r["task_id"] for r in data["rounds"]] == [lead, second]
+    md = data["markdown"]
+    for part in ("## 目标", "## 补充需求", "补充：登录要支持短信", "## 子任务", failed, "## 验收", "## 交接", f"{lead} → {second}"):
+        assert part in md, part
+    assert hub.detail(lead, s)["plan"]["revision"] == data["revision"]  # 同一条链只有一份计划
+    # 重启：新进程读取同一计划，修订号延续，需求不丢
+    (hub.task_path(second, s) / "result.json").write_text(json.dumps({"status": "succeeded", "kiro_session_id": "sess-9"}))
+    code = ("import json, sys; from pathlib import Path; from agent_hub import plan;"
+            "print(json.dumps(plan.view(Path(sys.argv[1]), sys.argv[2])))")
+    out = subprocess.run([sys.executable, "-c", code, str(hub.tasks_dir(s)), lead], cwd=str(ROOT),
+                         capture_output=True, text=True, check=True).stdout
+    restarted = json.loads(out)
+    assert restarted["revision"] == data["revision"] + 1 and restarted["created_at"] == first["created_at"]
+    assert restarted["handover"]["status"] == "succeeded"
+    third = hub.continue_task(second, "再补充：记录审计日志", None, s)["task_id"]
+    data = hub.detail(third, s)["plan"]
+    assert [r["text"] for r in data["requirements"]] == ["补充：登录要支持短信", "再补充：记录审计日志"]
+    assert hub._read_meta(hub.task_path(third, s))["requirement"] == "再补充：记录审计日志"
+
+
+def test_plan_corruption_rebuilt_from_records(kiro_settings, monkeypatch):
+    import json
+    s = _plan_settings(kiro_settings)
+    _hold_runner(monkeypatch)
+    lead = hub.delegate("kiro", "目标 A", workdir(s), None, s, source="web")["task_id"]
+    (hub.task_path(lead, s) / "result.json").write_text(json.dumps({"status": "succeeded", "kiro_session_id": "sess-1"}))
+    nxt = hub.continue_task(lead, "需求 B", None, s)["task_id"]
+    folder = hub.tasks_dir(s) / lead / "plan"
+    before = _plan_file(s, lead)
+    for garbage in ("{not json", json.dumps({"version": 1, "chain": "other", "revision": 1, "requirements": []}),
+                    json.dumps({**before, "requirements": [{"text": 3}]})):
+        (folder / "plan.json").write_text(garbage)
+        (folder / "PLAN.md").write_text("broken")
+        data = hub.detail(nxt, s)["plan"]
+        assert [r["text"] for r in data["requirements"]] == ["需求 B"] and data["goal"] == "目标 A"
+        assert data["recovered"][-1]["backup"] and "损坏" in data["markdown"]
+        assert (folder / data["recovered"][-1]["backup"]).read_text() == garbage
+        assert _plan_file(s, lead)["chain"] == lead
+    assert len(list(folder.glob("plan.json.corrupt-*"))) == 3  # 每份损坏的原文件都保留备份
+    # 恢复记录随计划保存，后续正常刷新仍会展示
+    assert _plan_file(s, lead)["recovered"] and hub.detail(lead, s)["plan"]["recovered"]
+
+
+def test_plan_concurrent_updates_not_lost(kiro_settings, monkeypatch):
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    from agent_hub import plan
+    s = _plan_settings(kiro_settings)
+    _hold_runner(monkeypatch)
+    lead = hub.delegate("kiro", "并发目标", workdir(s), None, s, source="web")["task_id"]
+    root = hub.tasks_dir(s)
+    code = ("import sys; from pathlib import Path; from agent_hub import plan\n"
+            "for i in range(5): plan.update(Path(sys.argv[1]), sys.argv[2], {'text': f'p{sys.argv[3]}-{i}', 'at': 1})")
+    procs = [subprocess.Popen([sys.executable, "-c", code, str(root), lead, str(n)], cwd=str(ROOT)) for n in range(3)]
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda i: plan.update(root, lead, {"text": f"t{i}", "at": 1}), range(16)))
+        list(pool.map(lambda _: plan.update(root, lead), range(8)))  # 纯刷新与写入交错
+    assert all(p.wait(60) == 0 for p in procs)
+    data = _plan_file(s, lead)
+    texts = {r["text"] for r in data["requirements"]}
+    assert texts == {f"t{i}" for i in range(16)} | {f"p{n}-{i}" for n in range(3) for i in range(5)}
+    assert data["revision"] == 1 + 16 + 15  # 每次新增需求恰好一次修订，纯刷新不改写
+    assert not [f for f in (root / lead / "plan").iterdir() if f.name.endswith(".tmp")]
+
+
+def test_plan_for_legacy_records(settings):
+    import json
+    from agent_hub import plan
+    def legacy(number, prompt, **extra):
+        d = _record(settings, number, "kiro", result={"status": "succeeded"}, agent_root=lead.name, **extra)
+        (d / "meta.json").write_text(json.dumps({**hub._read_meta(d), "prompt": prompt}))
+        return d
+    lead = _record(settings, 1, "kiro", result={"status": "succeeded"})  # 旧记录：没有 agent_root、计划和 requirement
+    web = legacy(2, "旧需求：加分页", continue_of=lead.name, source="web")
+    legacy(3, "审查问题：修空指针", continue_of=web.name, source="autofix")
+    legacy(4, "继续完成上一轮未完成的工作。", continue_of=web.name, source="web")
+    child = _record(settings, 5, result={"status": "failed"}, parent_id=web.name)  # 没有 budget_root
+    lost = _record(settings, 6, parent_id=lead.name, budget_root=lead.name)
+    import os
+    os.utime(lost, (time.time() - 60, time.time() - 60))  # 没有 runner.pid 的丢失任务
+    mtime = lost.stat().st_mtime
+    other = _record(settings, 7, "dsh", result={"status": "succeeded"})
+    data = hub.detail(lead.name, settings)["plan"]
+    assert [r["text"] for r in data["requirements"]] == ["旧需求：加分页"]
+    assert {x["task_id"]: x["status"] for x in data["subtasks"]} == {child.name: "failed", lost.name: "lost"}
+    assert data["progress"]["blocking"] == sorted([child.name, lost.name])
+    assert "必需子任务未成功" in data["handover"]["next_step"]
+    assert lost.stat().st_mtime == mtime and hub._status(lost)["status"] == "lost"
+    assert plan.refresh_task(hub.tasks_dir(settings), other.name) is None
+    assert not (other / "plan").exists()
+    # 同链的其他轮次看到同一份计划
+    assert hub.detail(web.name, settings)["plan"]["chain"] == lead.name
+    # 链根缺失时详情仍可用，只提示计划不可用
+    orphan = _record(settings, 8, "kiro", result={"status": "succeeded"}, agent_root="20261216-151515-kiro-ffffff")
+    assert "计划不可用" in hub.detail(orphan.name, settings)["plan"]["error"]
+    assert json.loads((lead / "plan" / "plan.json").read_text())["revision"] >= 1
+
+
+def test_plan_acceptance_follows_review(settings):
+    review = _record(settings, 2, "claude", result={"status": "succeeded", "verdict_value": "fail"})
+    lead = _record(settings, 1, "kiro", role="lead", tests=[["make", "test"]],
+                   result={"status": "succeeded", "validation": "passed", "review_id": review.name})
+    import json
+    (review / "meta.json").write_text(json.dumps({**hub._read_meta(review), "review_of": lead.name,
+                                                  "review_root": lead.name, "role": "review"}))
+    data = hub.detail(lead.name, settings)["plan"]
+    acc = data["acceptance"]
+    assert acc["tests"] == [["make", "test"]] and acc["validation"] == "passed"
+    assert acc["review"] == {"task_id": review.name, "worker": "claude", "review_of": lead.name,
+                             "status": "succeeded", "verdict": "fail"}
+    assert acc["delivery"] == "rejected" and [r["task_id"] for r in data["rounds"]] == [lead.name]
+    assert "make test" in data["markdown"] and f"{review.name}（succeeded，结论 fail）" in data["markdown"]
+
+
+@pytest.mark.parametrize("bad", [5, True, "x", {"a": 1}, [5], [{"at": "x"}]])
+def test_plan_invalid_recovered_rebuilt(settings, bad):
+    import json
+    lead = _record(settings, 1, "kiro", result={"status": "succeeded"})
+    hub.detail(lead.name, settings)
+    path = lead / "plan" / "plan.json"
+    good = json.loads(path.read_text())
+    path.write_text(json.dumps({**good, "recovered": bad}))
+    data = hub.detail(lead.name, settings)["plan"]  # 不抛异常，按损坏重建并提示
+    assert "error" not in data and data["recovered"][-1]["file"] == "plan.json"
+    assert "损坏" in data["markdown"] and json.loads(path.read_text())["recovered"] == data["recovered"]
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "stale", "missing"])
+def test_plan_markdown_repaired_when_json_valid(settings, damage):
+    import json
+    lead = _record(settings, 1, "kiro", result={"status": "succeeded"})
+    first = hub.detail(lead.name, settings)["plan"]
+    md = lead / "plan" / "PLAN.md"
+    if damage == "corrupt":
+        md.write_bytes(b"\xff\xfe broken")
+    elif damage == "stale":  # 两次原子写之间崩溃：PLAN.md 停在上一修订
+        md.write_text(first["markdown"].replace(f"r{first['revision']}", "r0"))
+    else:
+        md.unlink()
+    data = hub.detail(lead.name, settings)["plan"]
+    assert md.read_text(encoding="utf-8") == data["markdown"] and data["revision"] == first["revision"] + 1
+    from agent_hub import plan
+    assert data["markdown"] == plan.render(json.loads((lead / "plan" / "plan.json").read_text()))
+    if damage == "missing":
+        assert "recovered" not in data
+    else:
+        assert data["recovered"][-1]["file"] == "PLAN.md" and "PLAN.md 损坏" in data["markdown"]
+        assert (lead / "plan" / data["recovered"][-1]["backup"]).exists()
+    assert hub.detail(lead.name, settings)["plan"]["revision"] == data["revision"]  # 修复后不再改写
+
+
+def test_plan_view_uses_same_revision(settings, monkeypatch):
+    from agent_hub import plan
+    root = hub.tasks_dir(settings)
+    lead = _record(settings, 1, "kiro", role="lead")
+    snapshot = plan.update(root, lead.name)
+
+    def interleaved_update(*args):
+        (plan.plan_dir(root, lead.name) / "PLAN.md").write_text("next revision")
+        return snapshot
+
+    monkeypatch.setattr(plan, "update", interleaved_update)
+    assert plan.view(root, lead.name)["markdown"] == plan.render(snapshot)
