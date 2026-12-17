@@ -129,7 +129,7 @@ function viewOverview() {
   every(5000, load);
 }
 
-const actorName = name => ({kiro:"Kiro",claude:"claude-bailian",codex:"Codex",workbuddy:"WorkBuddy",auto:"自动",dsh:"DSH"}[name] || name || "自动");
+const actorName = name => ({kiro:"Kiro",claude:"claude-bailian",codex:"Codex",workbuddy:"WorkBuddy",auto:"自动",random:"随机",dsh:"DSH"}[name] || name || "自动");
 const ROLE = { claude:"主控、执行、裁判", codex: "主控、编码、只读审查", kiro: "主控：拆解、派发、验收", dsh: "编码、测试、批量修改", workbuddy: "文档、报告、数据整理" };
 const KEY_CN = { process_env: "已配置", env_file: "已配置", missing: "未配置" };
 
@@ -319,7 +319,7 @@ function viewTask(taskId) {
     const rerunBtn = t.review_of
       ? (t.review_of ? h("a", { class: "btn", href: `#/tasks/${encodeURIComponent(t.review_of)}` }, "打开被审查的主控任务") : null)
       : t.status !== "running"
-      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify(t.role === "planner" && t.stage ? { worker: t.stage.worker, planner: t.worker, reviewer: t.stage.reviewer, preferred_worker: t.stage.preferred_worker, economy: t.stage.economy, prompt: t.prompt, cwd: t.cwd, timeout_s: t.stage.timeout_s } : { worker: t.requested || t.worker, planner: t.planner || "none", reviewer: t.reviewer, preferred_worker:t.preferred_worker, economy: t.economy, prompt: t.prompt, cwd: t.project || t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
+      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify(t.role === "planner" && t.stage ? { worker: t.stage.worker, planner: t.worker, reviewer: t.stage.reviewer, preferred_worker: t.stage.preferred_worker, economy: t.stage.economy, prompt: t.prompt, cwd: t.cwd, timeout_s: t.stage.timeout_s } : { worker: t.role === "worker" && t.parent_id ? (t.worker === "kiro" ? "kiro-worker" : t.worker) : t.requested || t.worker, planner: t.planner || "none", reviewer: t.reviewer, preferred_worker:t.preferred_worker, economy: t.economy, prompt: t.prompt, cwd: t.project || t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
     head.replaceChildren(
       h("div", { class: "page-head" },
         h("div", {}, h("div", { class: "row" }, workerTag(t.worker), deliveryBadge(t)),
@@ -515,17 +515,20 @@ async function viewNew() {
     maxTimeout = cfg.fields.max_timeout_s.value;
   } catch (e) { toast(e.message, true); }
 
-  const worker = h("select", {},
-    h("option", {value:"claude-lead"}, "百炼主控"), h("option", {value:"claude"}, "百炼执行"),
-    h("option", {value:"auto"}, "自动选主控"), h("option", {value:"codex-lead"}, "Codex 主控"),
-    h("option", { value: "kiro" }, "Kiro 主控 — 拆解任务、自己做或派给 worker、验收（推荐）"),
-    h("option", { value: "codex" }, "Codex"), h("option", { value: "dsh" }, "dsh — 直接派给 worker：编码、测试、批量任务"),
-    h("option", { value: "workbuddy" }, "workbuddy — 直接派给 worker：文档、报告、数据整理"));
-  worker.value = draft.worker || "kiro";
-  const isLead = () => ["kiro", "codex-lead", "claude-lead", "auto"].includes(worker.value);
-  const preferred = h("select", {}, ["auto", "claude", "codex", "dsh", "workbuddy"].map(value =>
-    h("option", {value}, actorName(value))));
-  preferred.value = draft.preferred_worker || "auto";
+  const roles = (options) => h("select", {class:"full"}, options.map(([value,label]) => h("option", {value}, label)));
+  const worker = roles([["auto","自动 · 优先 Kiro"],["random","随机选择主控"],["kiro","Kiro"],
+    ["codex-lead","Codex"],["claude-lead","百炼"],["direct","无主控 · 直接执行"]]);
+  const preferred = roles([["auto","自动 · 编码优先 Kiro"],["random","随机选择执行者"],
+    ["kiro","Kiro · 订阅"],["codex","Codex"],["claude","百炼"],["dsh","DSH"],["workbuddy","WorkBuddy"]]);
+  const directDraft = ["dsh","codex","claude","workbuddy","kiro-worker","auto-worker","random-worker"].includes(draft.worker);
+  worker.value = directDraft ? "direct" : draft.worker || "auto";
+  preferred.value = directDraft ? draft.worker.replace(/-worker$/, "") : draft.preferred_worker || "auto";
+  const isLead = () => worker.value !== "direct";
+  const target = () => isLead() ? worker.value : ["auto","random","kiro"].includes(preferred.value)
+    ? preferred.value + "-worker" : preferred.value;
+  const roleHint = h("div", {class:"hint"});
+  const selectors = h("div", {class:"field"},
+    h("div", {class:"cols"}, h("label", {}, "主控", worker), h("label", {}, "执行者", preferred)), roleHint);
   const reviewer = h("select", {}, h("option", {value:"auto"}, "自动选择不同模型家族"),
     h("option", {value:"claude"}, "claude-bailian（只读）"),
     h("option", {value:"codex"}, "Codex（只读）"));
@@ -544,11 +547,10 @@ async function viewNew() {
   const policies = h("div", {class:"field"},
     h("div", {class:"cols"},
       h("label", {}, "规划者", planner),
-      h("label", {}, "子任务执行者", preferred),
       h("label", {}, "裁判", reviewer)),
     recommend,
     h("label", {}, economy, " 节省模式 · 最多派发两次、自动修复一次，Codex 使用低推理强度"),
-    h("div", {class:"hint"}, "选了规划者时先只读规划，计划通过校验后 Hub 再启动主控作为监工；规划失败不会启动监工。裁判不能与规划者或主控相同。指定执行者适用于主控派发的所有子任务。自动裁判优先使用百炼，避开相同模型家族。沿用全局审查开关。"));
+    h("div", {class:"hint"}, "选了规划者时先只读规划，计划通过校验后 Hub 再启动主控作为监工；规划失败不会启动监工。裁判不能与规划者或主控相同。自动裁判优先使用百炼，避开相同模型家族。沿用全局审查开关。"));
   // 目标目录：下拉选择（来自“允许的工作目录”下一层的项目），最后一项“自定义路径”可以手填
   const cwd = h("input", { class: "full mono", value: draft.cwd || "", placeholder: "/Users/...", hidden: true });
   const cwdSel = h("select", { class: "mono" });
@@ -566,7 +568,7 @@ async function viewNew() {
              d.last_used ? `上次使用 ${fmtTime(d.last_used)}` : ""].filter(Boolean).join(" · ") : "";
   };
   const loadDirs = async () => {
-    try { dirs = (await api(`/api/workdirs?worker=${encodeURIComponent(worker.value)}`)).dirs; } catch (e) { toast(e.message, true); dirs = []; }
+    try { dirs = (await api(`/api/workdirs?worker=${encodeURIComponent(target())}`)).dirs; } catch (e) { toast(e.message, true); dirs = []; }
     const want = cwd.value || draft.cwd || "";
     const usable = dirs.filter((d) => d.usable), blocked = dirs.filter((d) => !d.usable);
     const opt = (d) => h("option", { value: d.path, disabled: !d.usable },
@@ -606,23 +608,23 @@ async function viewNew() {
     cwdLabel.textContent = isLead() ? "目标项目目录" : "工作目录";
   };
   worker.addEventListener("change", sync);
-  // 用分段按钮代替下拉框：选项少，平铺更直观
-  const OPTS = [["auto", "自动选主控", "按任务与可用性选择"], ["codex-lead", "Codex 主控", "编码、拆解、验收"], ["kiro", "Kiro 主控", "拆解、派发、验收（推荐）"], ["claude-lead", "百炼主控", "claude-bailian · 拆解、验收"], ["claude", "百炼执行", "claude-bailian · 直接派发"], ["codex", "Codex 执行", "直接派发：重构、编码"], ["dsh", "dsh", "直接派发：编码、测试"], ["workbuddy", "WorkBuddy", "直接派发：文档、报告"]];
-  const seg = h("div", { class: "seg" }, OPTS.map(([v, title, desc]) =>
-    h("button", { type: "button", "data-v": v, onclick: () => { worker.value = v; worker.dispatchEvent(new Event("change")); } },
-      h("b", {}, title), h("span", {}, desc))));
   const scopeNote = h("div", { class: "hint" });
   const syncSeg = () => {
-    seg.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.v === worker.value));
+    roleHint.textContent = (worker.value === "random" ? "派发时随机选一次主控。" : "") + (!isLead()
+      ? "仅运行选定的执行者，不经过主控验收。"
+      : preferred.value === "random" ? "每个子任务独立随机选择可用执行者。"
+      : preferred.value === "auto" ? "自动路由优先让 Kiro 编码，文档优先 WorkBuddy。"
+      : "主控派发的所有子任务固定使用 " + actorName(preferred.value) + "，主控也可自行处理。");
     scopeNote.replaceChildren(worker.value === "kiro"
       ? `Kiro ${scope === "target" ? "只能修改这个目录" : "可以修改所有允许的工作目录"}${readOnly.length ? `；只读参考：${readOnly.join("、")}` : ""}`
       : isLead() ? "主控可以派发子任务，项目改动会进入配置的验收流程。" : "直接派给 worker 不会经过验收。worker 看不到其他上下文，请写清目标、相关文件、约束和验收标准");
   };
   worker.addEventListener("change", syncSeg);
+  preferred.addEventListener("change", () => { syncSeg(); if (!isLead()) loadDirs(); });
   const submit = h("button", { class: "primary", onclick: async () => {
     submit.disabled = true;
     try {
-      const r = await api("/api/tasks", { method: "POST", body: { worker: worker.value, preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", planner:isLead() ? planner.value : "none", economy:isLead() && economy.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_s: timeout.value === "" ? null : Number(timeout.value) } });
+      const r = await api("/api/tasks", { method: "POST", body: { worker: target(), preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", planner:isLead() ? planner.value : "none", economy:isLead() && economy.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_s: timeout.value === "" ? null : Number(timeout.value) } });
       toast("已派发：" + r.task_id);
       location.hash = `#/tasks/${encodeURIComponent(r.task_id)}`;
     } catch (e) { toast(e.message, true); submit.disabled = false; }
@@ -631,12 +633,12 @@ async function viewNew() {
   root.append(pageHead("派发任务"),
     h("div", { class: "card form" },
       h("datalist", { id: "roots" }, roots.map((r) => h("option", { value: r }))),
-      h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "交给谁")), seg),
+      selectors,
+      policies,
       h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, cwdLabel),
           h("button", { class: "link", type: "button", onclick: (ev) => { ev.preventDefault(); loadDirs(); } }, "刷新")),
         cwdSel, cwd, cwdInfo),
       h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "任务内容")), prompt, h("div", { class: "hint" }, promptHint)),
-      policies,
       h("details", { class: "adv" }, h("summary", {}, "更多选项"),
         h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "超时（秒）")), timeout, h("div", { class: "hint" }, `上限 ${maxTimeout}`))),
       h("div", { class: "form-foot" }, scopeNote, h("span", { class: "spacer" }), submit)));

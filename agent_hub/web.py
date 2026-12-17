@@ -129,9 +129,9 @@ async def task_create(request, settings):
     worker = str(data.get("worker", ""))
     if "controller" in data:
         controller = data["controller"]
-        if controller not in ("kiro", "codex", "claude", "claude-bailian", "auto"):
+        if controller not in ("kiro", "codex", "claude", "claude-bailian", "auto", "random"):
             raise hub.HubError("未知主控")
-        worker = controller if controller in ("kiro", "auto") else controller + "-lead"
+        worker = controller if controller in ("kiro", "auto", "random") else controller + "-lead"
     return hub.delegate(
         worker, str(data.get("prompt", "")), str(data.get("cwd", "")),
         timeout, settings, source="web", reviewer=data.get("reviewer", "auto"), economy=data.get("economy", False),
@@ -152,7 +152,7 @@ async def workdirs_get(request, settings):
     worker = request.query_params.get("worker") or "kiro"
     if worker in ("claude-lead", "claude-bailian-lead", "claude-bailian"):
         worker = "claude"
-    if worker in ("auto", "codex-lead"):
+    if worker in ("auto", "random", "direct", "codex-lead", "kiro-worker", "auto-worker", "random-worker"):
         worker = "codex"
     if worker not in WORKERS:
         raise hub.HubError("worker 参数不合法")
@@ -293,6 +293,12 @@ def main() -> None:
     parser.add_argument("--rotate-token", action="store_true", help="重新生成访问 token")
     args = parser.parse_args()
     token = load_or_create_token(rotate=args.rotate_token)
+    try:  # 重新判定旧任务的“待你决定”标记
+        n = hub.refresh_human_flags(config.load_settings())
+        if n:
+            print(f"agent-hub web: 清掉了 {n} 个旧任务的误报“待你决定”标记", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"agent-hub web: 重新判定待决定标记失败：{exc}", flush=True)
     try:  # 给旧任务补上会话 id；失败不影响启动
         filled = hub.backfill_sessions(config.load_settings())
         if any(filled.values()):

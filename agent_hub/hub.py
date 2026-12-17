@@ -350,7 +350,7 @@ def delegate(
     if not all(isinstance(x, str) for x in (worker, reviewer, preferred_worker, planner)):
         raise HubError("角色必须是字符串")
     worker, reviewer, preferred_worker, planner = (aliases.get(x, x) for x in (worker, reviewer, preferred_worker, planner))
-    if preferred_worker not in ("auto", *SUB_WORKERS):
+    if preferred_worker not in ("auto", "random", *SUB_WORKERS):
         raise HubError("无效的执行者")
     if reviewer not in ("auto", "claude", "codex") or not isinstance(economy, bool):
         raise HubError("审查员或成本模式不合法")
@@ -360,22 +360,51 @@ def delegate(
             source != "web" or worker not in stages.PLANNERS or planner != "none")):
         raise HubError("规划阶段参数只供 Hub 内部使用")
     requested = worker
-    controller = worker == "kiro" or (source in ("web", "autofix", "plan") and worker in ("codex-lead", "claude-lead", "auto"))
+    if source == "mcp" and worker == "kiro":
+        raise HubError("未知 worker: kiro，执行模式请用 kiro-worker")
+    controller = source in ("web", "autofix", "plan") and worker in ("kiro", "codex-lead", "claude-lead", "auto", "random")
+    if worker in ("kiro-worker", "random-worker", "auto-worker"):
+        worker = worker.removesuffix("-worker")
     if planner != "none" and (not controller or source != "web" or continue_info):
         raise HubError("规划者只用于网页或 API 新派发的主控任务")
+    execution_name = "kiro-worker" if preferred_worker == "kiro" else preferred_worker
     reason = "手动选择"
     owner = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
     owner_meta = _safe_meta(task_path(owner, settings)) if owner and TASK_ID_RE.match(owner) else {}
     if owner_meta:
         economy = owner_meta.get("economy", False)
         selected = owner_meta.get("preferred_worker", "auto")
-        if selected != "auto" and worker in ("auto", *SUB_WORKERS):
+        if selected != "auto" and worker in ("auto", "random", *SUB_WORKERS):
             if worker != selected:
                 model = None
             worker, reason = selected, "主控任务指定执行者"
-    if worker == "auto":
+    if worker in ("auto", "random"):
+        def eligible(candidate):
+            if settings.review_mode == "off":
+                return True
+            if controller:
+                if candidate == reviewer:
+                    return False
+                if planner == "none" and reviewer == "auto":
+                    return True
+                try:
+                    chosen = _choose_planner(planner, reviewer, settings) if planner != "none" else None
+                    participants = []
+                    if chosen and preferred_worker not in ("auto", "random"):
+                        participants.append({"worker": preferred_worker, "model": getattr(settings, preferred_worker + "_model", "")})
+                    routing.reviewer({"worker": candidate, "model": getattr(settings, candidate + "_model", ""),
+                                      "planner": chosen, "reviewer": reviewer}, settings, participants)
+                except (ValueError, HubError):
+                    return False
+            elif owner_meta.get("planner"):
+                try:
+                    routing.reviewer(owner_meta, settings, [{"worker": candidate, "model": getattr(settings, candidate + "_model", "")}])
+                except ValueError:
+                    return False
+            return True
         try:
-            worker, reason = routing.choose(prompt, settings, controller, resolve_cwd(cwd, settings), owner_meta)
+            worker, reason = routing.choose(prompt, settings, controller, resolve_cwd(cwd, settings), owner_meta,
+                                            randomize=worker == "random", eligible=eligible)
         except ValueError as exc:
             raise HubError(str(exc)) from exc
     elif controller and worker.endswith("-lead"):
@@ -428,7 +457,9 @@ def delegate(
     if parent_id and not TASK_ID_RE.match(parent_id):
         parent_id = ""
 
-    if controller and preferred_worker != "auto" and not routing.available(
+    if controller and preferred_worker == "kiro" and not (settings.kiro_workspace / ".kiro/agents/orchestrator.json").is_file():
+        raise HubError("指定的 Kiro 执行者缺少 agent 配置")
+    if controller and preferred_worker not in ("auto", "random") and not routing.available(
         getattr(settings, ("wb" if preferred_worker == "workbuddy" else preferred_worker) + "_cmd")
     ):
         raise HubError("指定执行者的命令不可用，请检查配置")
@@ -438,7 +469,7 @@ def delegate(
     if controller and (plan_worker or reviewer != "auto") and settings.review_mode != "off":
         try:
             contributors = []
-            if plan_worker and preferred_worker != "auto":
+            if plan_worker and preferred_worker not in ("auto", "random"):
                 contributors.append({"worker": preferred_worker, "model": getattr(settings, preferred_worker + "_model", "")})
             routing.reviewer({"worker": worker, "model": used_model, "reviewer": reviewer,
                               "planner": plan_worker}, settings, contributors)
@@ -536,8 +567,8 @@ def delegate(
                     argv, stdin_text = codex.lead_command(settings, work_prompt, workdir, task_id, economy)
                 else:
                     argv, stdin_text = build_command(worker, prompt, settings, cwd=workdir)
-                if controller and preferred_worker != "auto":
-                    stdin_text = f"用户指定执行者 {preferred_worker}，派发时只选它。\n" + stdin_text
+                if controller and preferred_worker not in ("auto", "random"):
+                    stdin_text = f"用户指定执行者 {execution_name}，派发时只选它。\n" + stdin_text
                 if worker == "codex" and review_of:
                     argv[argv.index("--sandbox") + 1] = "read-only"
                     stdin_text = prompt
@@ -562,21 +593,28 @@ def delegate(
         task_dir.mkdir()
         rollback.callback(_discard_unpublished, task_dir)
         agent_file = None
-        if is_kiro and project != workdir:
+        if is_kiro and (not controller or project != workdir):
             settings = replace(settings, kiro_write_scope="target")
         if is_kiro:
             agent_root = (continue_info or {}).get("agent_root") or task_id
             instruction = ("节省模式，整条任务链最多派发两次子任务。\n" if economy else "") + work_prompt
-            if preferred_worker != "auto":
-                instruction = f"用户指定执行者 {preferred_worker}，派发时只选它。\n" + instruction
-            agent_file = write_task_agent(settings, task_id, workdir, agent_task_id=agent_root)
+            if controller and preferred_worker in ("auto", "random") and not continue_info:
+                instruction += "\n派发编码子任务时使用 worker=auto，由 Hub 按用户的执行策略分配。"
+            if preferred_worker not in ("auto", "random"):
+                instruction = f"用户指定执行者 {execution_name}，派发时只选它。\n" + instruction
+            if not controller:
+                run_dir = task_dir
+            agent_file = write_task_agent(settings, task_id, workdir, agent_task_id=agent_root,
+                                          worker_dir=None if controller else run_dir)
             rollback.callback(Path(agent_file).unlink, missing_ok=True)
             if continue_info:
                 argv, stdin_text = build_command(worker, "", settings, kiro_agent=task_agent_name(agent_root))
                 argv = kiro_resume_argv(argv, continue_info["session_id"],
                                         kiro_continue_prompt(instruction, str(workdir)))
             else:
-                argv, stdin_text = build_command(worker, kiro_prompt(instruction, str(workdir), task_id), settings,
+                task_prompt = (kiro_prompt(instruction, str(workdir), task_id) if controller else
+                               f"目标项目目录：{workdir}\n请在目标目录执行，禁止派发。\n{work_prompt}")
+                argv, stdin_text = build_command(worker, task_prompt, settings,
                                                  kiro_agent=task_agent_name(task_id))
         snap = None
         if controller:
@@ -586,7 +624,7 @@ def delegate(
                 snap = None
         sandboxed = False
         protect_bailian = worker == "claude" and not review_of and not owner_meta.get("sandboxed")
-        if (is_kiro or protect_bailian) and settings.kiro_sandbox and sandbox.available():
+        if ((is_kiro and not owner_meta.get("sandboxed")) or protect_bailian) and settings.kiro_sandbox and sandbox.available():
             # 系统沙箱：shell 重定向、子进程写文件都受限。可写范围和 Kiro 权限配置一致，另加 git 元数据目录
             writable = [workdir] if protect_bailian or settings.kiro_write_scope == "target" else list(settings.allowed_roots)
             from .workers import git_dirs_outside
@@ -747,6 +785,8 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
         timeout_s = meta["timeout_s"]
     if meta.get("role") == "planner":
         raise HubError("规划任务只读且已退出，请继续它启动的监工任务")
+    if meta["worker"] == "kiro" and not routing.lead(meta):
+        raise HubError("Kiro 执行任务不支持主控续接")
     chain_roles = {"planner": meta.get("planner"), "planner_id": meta.get("planner_id")}
     if meta["worker"] in ("codex", "claude"):
         result = _status(task_dir)
@@ -794,6 +834,17 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
 REPORT_HUMAN_RE = re.compile(r"##\s*需要用户决定的事项\s*\n(.*?)(?=\n##\s|\Z)", re.S)
 
 
+# 不是需求决策、只是运行产物或环境限制的事项：不计为“需要你决定”，避免满屏误报
+NOT_DECISION_RE = re.compile(
+    r"__pycache__|\.pytest_cache|\.mypy_cache|node_modules|\.DS_Store|\.pyc\b|临时目录|临时文件|tmp[a-z0-9_]{4,}/"
+    r"|(?:审查|验收)?环境(?:里|中)?无法(?:实际)?运行|权限(?:模式|规则)?(?:拒绝|拦)|被(?:沙箱|权限规则)拦|don't-ask|dontAsk"
+    r"|无法实际执行|未能实际执行|静态推演", re.I)
+
+
+def is_decision(text: str) -> bool:
+    return not NOT_DECISION_RE.search(text or "")
+
+
 def report_human_items(report: str) -> list[str]:
     """Kiro 汇报里“需要用户决定的事项”一节的条目；写“无”时返回空。"""
     m = REPORT_HUMAN_RE.search(report or "")
@@ -812,8 +863,8 @@ def report_human_items(report: str) -> list[str]:
             items.append((top.group(1) if top else ln).strip())
         else:
             items[-1] += "\n" + ln.strip()
-    items = [i for i in items if i not in ("无", "没有")]
-    return items or [body]
+    items = [i for i in items if i not in ("无", "没有") and is_decision(i)]
+    return items if items or not is_decision(body) else [body]
 
 
 def after_review(review_id: str, settings: Settings) -> dict:
@@ -835,7 +886,8 @@ def after_review(review_id: str, settings: Settings) -> dict:
         return {}
     blocking = [i for i in verdict["issues"] if str(i.get("severity", "")).lower() in ("high", "medium")]
     fixable = [i for i in blocking if not i["needs_human"]]
-    human = [i for i in verdict["issues"] if i["needs_human"]]
+    human = [i for i in verdict["issues"] if i["needs_human"]
+             and is_decision(f"{i.get('problem', '')} {i.get('evidence', '')}")]
     if not fixable:
         return {"autofix_skipped": "剩下的问题都需要你决定" if human else "没有需要修复的 high / medium 问题"}
     if settings.review_fix_rounds <= 0:
@@ -966,14 +1018,14 @@ def detail(task_id: str, settings: Settings) -> dict:
             "adopts": meta.get("adopts"), "handed_over_to": _handover_target(task_dir),
             "snapshot": {k: v for k, v in (meta.get("snapshot") or {}).items() if k in ("ref", "commit", "branch", "head")} or None,
             "fix_round": meta.get("fix_round") or 0,
-            "human_items": human_items(task_id, info, settings),
+            "human_items": chain_human_items(task_id, info, settings),
             "continued_by": [d.name for d in sorted(tasks_dir(settings).iterdir())
                              if d.is_dir() and _worker_of(d) == meta["worker"]
                              and _safe_meta(d).get("continue_of") == task_id] if meta["worker"] in ("kiro", "codex", "claude") else [],
             "can_continue": bool(meta["worker"] in ("codex", "claude") and not meta.get("parent_id") and not meta.get("review_of")
                                  and meta.get("role") != "planner" and info.get("session_id") and info["status"] != "running")
-                            or meta["worker"] == "kiro" and info["status"] not in ("running", "succeeded")
-                            or bool(meta["worker"] == "kiro" and info["status"] == "succeeded"
+                            or routing.lead(meta) and meta["worker"] == "kiro" and info["status"] not in ("running", "succeeded")
+                            or bool(routing.lead(meta) and meta["worker"] == "kiro" and info["status"] == "succeeded"
                                     and (info.get("kiro_session_id") or meta.get("kiro_session_id")))}
 
 
@@ -1000,10 +1052,67 @@ def human_items(task_id: str, info: dict, settings: Settings) -> list[dict]:
         except HubError:
             v = {}
         for i in v.get("issues", []):
-            if i.get("needs_human"):
+            if i.get("needs_human") and is_decision(f"{i.get('problem', '')} {i.get('evidence', '')}"):
                 loc = f"{i.get('file', '')}{':' + str(i['line']) if i.get('line') else ''}"
                 items.append({"source": "独立审查", "text": f"{i.get('problem', '')}" + (f"（{loc}）" if loc else "")})
     return items
+
+
+def chain_human_items(task_id: str, info: dict, settings: Settings) -> list[dict]:
+    """沿“任务 → 审查 → 自动修复任务 → 审查 …”收集需要你决定的事项，和交付状态（lifecycle.delivery）口径一致。
+
+    只有主控任务走整条链；同一段文字只出现一次，标明来自哪一轮。
+    """
+    items, seen_text, seen_task = [], set(), set()
+    cur, cur_info, rnd = task_id, info, 0
+    while cur and cur not in seen_task:
+        seen_task.add(cur)
+        for x in human_items(cur, cur_info, settings):
+            key = " ".join(x["text"].split())
+            if key not in seen_text:
+                seen_text.add(key)
+                items.append({**x, "source": x["source"] + (f"（第 {rnd} 轮修复）" if rnd else ""), "task_id": cur})
+        if cur_info.get("role") != "lead" or not cur_info.get("review_id"):
+            break
+        try:
+            nxt = get(cur_info["review_id"], settings, tail_chars=0).get("autofix_id")
+            cur_info = get(nxt, settings) if nxt else {}
+        except HubError:
+            break
+        cur, rnd = nxt, rnd + 1
+    return items
+
+
+def refresh_human_flags(settings: Settings) -> int:
+    """按 is_decision 重新判定旧任务的 needs_human 标记（之前把 __pycache__、权限受限等也算进去了）。返回清掉的数量。"""
+    from .workers import parse_output
+    cleared = 0
+    for d in tasks_dir(settings).iterdir():
+        rf = d / "result.json"
+        if not d.is_dir() or not rf.exists():
+            continue
+        try:
+            res = json.loads(rf.read_text(encoding="utf-8"))
+            if not res.get("needs_human"):
+                continue
+            meta = _read_meta(d)
+            parsed = parse_output(meta["worker"], (d / "stdout.log").read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        v = parsed["extra"].get("verdict")
+        if v is not None:
+            still = any(i.get("needs_human") and is_decision(f"{i.get('problem', '')} {i.get('evidence', '')}")
+                        for i in v.get("issues", []))
+        else:
+            still = bool(report_human_items(parsed["text"]))
+        if not still:
+            res["needs_human"] = False
+            res["needs_human_cleared"] = "运行产物或环境限制，不需要你决定"
+            tmp = d / "result.json.tmp"
+            tmp.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(rf)
+            cleared += 1
+    return cleared
 
 
 def _safe_meta(task_dir: Path) -> dict:

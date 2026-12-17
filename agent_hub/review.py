@@ -120,7 +120,10 @@ def build_prompt(task: str, cwd: Path, base: dict, changes: dict) -> str:
 1. 任务里的每一条要求是否都实现了；有没有遗漏或做错的。
 2. 有没有超出任务范围的改动。
 3. 明显的 bug、边界条件、错误处理、安全问题（密钥泄露、注入、权限过大）。
-4. 如果项目有测试，运行它（允许 pytest / unittest / npm test / go test / cargo test），把结果写进 evidence。
+4. 如果项目有测试，运行它，把结果写进 evidence。允许的命令：pytest、python3 -m pytest、.venv/bin/python -m pytest、
+   .venv/bin/pytest、uv run pytest、python3 -m unittest、node --test、npm test、go test、cargo test，以及 git diff/log/show/status。
+   每次只执行一条命令，不要加管道（| tail）、重定向（2>&1）、&&、env 前缀或 git -C，否则会被权限规则拒绝；
+   在目标目录下直接运行即可。被拒绝时换成上面允许的写法，不要因此放弃运行测试。
 
 ## 规则
 - 每个问题必须附可复现的证据：文件和行号、你运行的命令及输出。没有证据的怀疑不要写成问题。

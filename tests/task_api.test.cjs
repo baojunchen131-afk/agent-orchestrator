@@ -73,3 +73,19 @@ test("config page saves patrol settings", () => {
   }
   assert.match(cfg, /patrol_notify: inputs\.patrol_notify\.value === "true"/);
 });
+
+test("controller and executor selections preserve direct dispatch and random modes", () => {
+  const code = source.slice(source.indexOf("  const roles =", source.indexOf("async function viewNew(")),
+    source.indexOf("  const roleHint =", source.indexOf("async function viewNew(")));
+  const h = (tag, attrs, ...children) => ({tag, ...attrs, children});
+  for (const [id, value] of [["kiro-worker","kiro"], ["random-worker","random"], ["auto-worker","auto"], ["dsh","dsh"]]) {
+    const ctx = {h, draft:{worker:id}};
+    vm.runInNewContext(code + "\nthis.form = {worker, preferred, target};", ctx);
+    assert.equal(ctx.form.worker.value, "direct");
+    assert.equal(ctx.form.preferred.value, value);
+    assert.equal(ctx.form.target(), id);
+    ctx.form.worker.value = "random";
+    assert.equal(ctx.form.target(), "random");
+    assert.equal(ctx.form.preferred.value, value);
+  }
+});

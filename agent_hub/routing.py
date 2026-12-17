@@ -1,39 +1,51 @@
 """Local routing decisions. No model calls or inferred prices."""
 import re
 import shutil
+import secrets
 
 
 def lead(meta):
-    return meta.get("worker") == "kiro" or meta.get("role") == "lead"
+    return meta.get("role") == "lead" or (not meta.get("role") and meta.get("worker") == "kiro")
 
 
 def available(cmd):
     return bool(cmd and shutil.which(cmd[0]))
 
 
-def choose(prompt, settings, controller, cwd, parent=None):
+def choose(prompt, settings, controller, cwd, parent=None, *, randomize=False, eligible=None):
     # Route on requested deliverables, excluding negative instructions.
     prompt = re.sub(r"(?:不要|禁止|无需|不得|do not |don't )[^。；，,;\n]*", "", prompt, flags=re.I)
     code = bool(re.search(r"代码|编程|重构|调试|修复|接口|函数|测试|实现|bug|fix|refactor|python|api|test|[.]py\b", prompt, re.I))
     docs = bool(re.search(r"报告|文档|表格|周报|说明书|markdown|readme|[.]md\b", prompt, re.I))
     hard = bool(re.search(r"跨文件|跨模块|架构|复杂|重构|并发|死锁|性能|refactor", prompt, re.I))
     git = any((p / ".git").exists() for p in (cwd, *cwd.parents))
-    if controller:
-        choices = ["codex", "kiro"] if (hard or code) else ["kiro", "codex"]
-        reason = "代码任务优先 Codex" if choices[0] == "codex" else "综合任务优先 Kiro"
+    if randomize:
+        choices = ["kiro", "codex", "claude"] if controller else ["kiro", "codex", "claude", "dsh", "workbuddy"]
+        reason = "随机选择"
+    elif controller:
+        choices = ["kiro", "codex"]
+        reason = "代码任务优先 Kiro" if hard or code else "综合任务优先 Kiro"
     elif docs and not code:
         choices, reason = ["workbuddy", "dsh", "codex"], "文档任务优先 WorkBuddy"
-    elif hard and (parent or {}).get("worker") != "codex":
-        choices, reason = ["codex", "dsh"], "复杂编码优先 Codex"
+    elif hard or code:
+        choices = ["kiro", "codex", "dsh"] if hard else ["kiro", "dsh", "codex"]
+        reason = "编码优先 Kiro"
     else:
         choices, reason = ["dsh", "codex"], "常规执行优先 DSH"
+    candidates = []
     for worker in choices:
         if worker == "codex" and (not git or (parent or {}).get("sandboxed")):
             continue
         if worker == "kiro" and not (settings.kiro_workspace / ".kiro/agents/orchestrator.json").is_file():
             continue
         if available(getattr(settings, ("wb" if worker == "workbuddy" else worker) + "_cmd")):
-            return worker, reason + ("" if worker == choices[0] else f"，首选不可用，改用 {worker}")
+            if not eligible or eligible(worker):
+                candidates.append(worker)
+    if candidates:
+        if randomize:
+            chosen = secrets.choice(candidates)
+            return chosen, f"随机选择 {chosen}（候选 {'、'.join(candidates)}）"
+        return candidates[0], reason + ("" if candidates[0] == choices[0] else f"，首选不可用，改用 {candidates[0]}")
     raise ValueError("未找到可用的自动路由目标，请检查 CLI、Git 目录和主控配置")
 
 

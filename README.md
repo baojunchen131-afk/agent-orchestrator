@@ -1,6 +1,6 @@
 # agent-orchestrator
 
-网页派发时可选 Kiro、Codex、claude-bailian 或自动选主控。主控负责规划、派发、整合和验收。直接派发给执行者时不会额外启动主控。
+网页派发时可选 Kiro、Codex、claude-bailian 或自动、随机选主控。主控负责规划、派发、整合和验收。直接派发给执行者时不会额外启动主控。
 
 当前支持四个 worker：
 
@@ -58,8 +58,9 @@ POST /api/tasks 示例：
 
 ### 派发、审查与成本
 
-- 网页默认保留 Kiro。POST /api/tasks 的 worker 传 `kiro`、`codex-lead`、`claude-lead` 或 `auto` 选择主控。传 `codex` 仍表示直接执行。三个主控共享 max_kiro_running 并发额度。
-- 自动选主控使用本地规则，代码请求优先 Codex，综合任务优先 Kiro，结合 Git 目录和 CLI 可用性选择。MCP 的 `delegate_task(worker="auto")` 只选择执行者。文档优先 WorkBuddy，常规编码优先 DSH，复杂重构优先 Codex。沙箱内的 Kiro 自动路由避开已知不兼容的 Codex 子进程。可手动指定，详情页显示选择理由。
+- 派发页分开选择主控和执行者。两者均可自动、随机或固定。主控可用 Kiro、Codex、百炼，执行者还可用 DSH、WorkBuddy。主控选“无主控 · 直接执行”时，仅运行执行者，不走主控验收。
+- 自动主控优先 Kiro，自动执行编码优先 Kiro，文档优先 WorkBuddy。按本地命令、配置、项目和角色约束选择，不查询订阅余额。随机主控在新派发时选一次，随机执行者每次派发子任务独立抽取。固定执行者适用于所有派出的子任务，主控也可自行完成工作。
+- POST /api/tasks 的 controller 支持 auto、random、kiro、codex、claude。preferred_worker 支持 auto、random、kiro、codex、claude、dsh、workbuddy。直接执行省略 controller，worker 用 kiro-worker、auto-worker、random-worker 或原有执行者名称。worker=kiro 仍表示主控。MCP 使用 kiro-worker 调用目标目录受限、不挂载 Hub 工具的 Kiro 执行者。Kiro 执行者使用 Worker 并发额度，不支持主控续接。
 - Codex 主控按进程配置本仓库的 MCP 服务，预授权 delegate_task、wait_task、get_task、release_worktree 四个工具，不更改用户全局 Codex 配置。仅对自己的项目派发，查询和释放自己的子任务。Codex 默认 workspace-write。非交互模式可能无法提交 Git 变更，可让隔离的子任务只读分析、由主控在项目目录整合并测试。
 - reviewer 传 `auto`、`claude` 或 `codex`。全局审查配置优先。自动审查优先使用 Claude Code 配置的审查模型，其次是只读 Codex。按配置的模型标识推断家族，默认 Codex 推断为 OpenAI，未知 Kiro 模型标为 unknown。模型别名和代理可能影响判断。明确同家族或不可用的手动选项会被拒绝。审查失败续接原主控，沿用原 Git 基线。
 - economy 默认为 false。启用后同一主控会话含续接最多派发两次，自动修复上限降至一次，原配置关闭时保持关闭。Codex 使用 low 推理强度。仅合计已有上报的 Token 和美元金额，供应商对缓存输入口径有差异，不代表账单或固定节省比例。历史任务可能缺少统计。

@@ -597,7 +597,7 @@ async def test_kiro_report_human_items(kiro_settings):
     t = hub.delegate("kiro", "只读 ASKHUMAN", workdir(kiro_settings), None, kiro_settings, source="web")
     await finish(t["task_id"], kiro_settings)
     d = hub.detail(t["task_id"], kiro_settings)
-    assert d["human_items"] == [{"source": "Kiro 汇报", "text": "默认端口用 80 还是 8080 需要你定"}]
+    assert [(x["source"], x["text"]) for x in d["human_items"]] == [("Kiro 汇报", "默认端口用 80 还是 8080 需要你定")]
     assert [x["needs_human"] for x in hub.list_tasks(kiro_settings, limit=1)] == [True]
     assert hub.report_human_items("## 需要用户决定的事项\n无") == []
 
@@ -616,7 +616,7 @@ async def test_autofix_round_limit(kiro_settings, monkeypatch):
 
 def test_report_human_items_groups_sub_options():
     rep = "## 需要用户决定的事项\n1. avg([]) 怎么处理。可选：\n   - 返回 0\n   - 抛异常\n2. 要不要删 __pycache__\n"
-    assert hub.report_human_items(rep) == ["avg([]) 怎么处理。可选：\n- 返回 0\n- 抛异常", "要不要删 __pycache__"]
+    assert hub.report_human_items(rep) == ["avg([]) 怎么处理。可选：\n- 返回 0\n- 抛异常"]  # __pycache__ 不算决策
 
 
 @pytest.mark.skipif(not Path("/usr/bin/sandbox-exec").exists(), reason="需要 macOS sandbox-exec")
@@ -792,6 +792,7 @@ async def test_auto_controller_and_cross_review(kiro_settings, monkeypatch):
                 codex_cmd=[sys.executable, str(Path(FAKE).with_name("fake_codex.py"))])
     root = workdir(s)
     _git_repo(root)
+    s = replace(s, kiro_cmd=["/no/such/kiro"])
     task = hub.delegate("auto", "重构 WRITE_DEMO", root, None, s, source="web", economy=True)
     result = await finish(task["task_id"], s)
     assert result["worker"] == "codex" and result["role"] == "lead"
@@ -823,7 +824,8 @@ def test_route_rules(kiro_settings):
     root = s.allowed_roots[0]
     assert routing.choose("文档任务，不要执行 Python", s, False, root)[0] == "workbuddy"
     assert routing.choose("多项目进度分析", s, True, root)[0] == "kiro"
-    assert routing.choose("修复接口", s, False, root)[0] == "dsh"
+    assert routing.choose("修复接口", s, False, root)[0] == "kiro"
+    assert routing.choose("重构接口", s, True, root)[0] == "kiro"
     with pytest.raises(ValueError):
         routing.reviewer({"worker":"codex", "reviewer":"codex"}, s)
 
@@ -1702,3 +1704,47 @@ def test_plan_view_uses_same_revision(settings, monkeypatch):
 
     monkeypatch.setattr(plan, "update", interleaved_update)
     assert plan.view(root, lead.name)["markdown"] == plan.render(snapshot)
+
+
+@pytest.mark.parametrize("selection", ["auto", "random", "kiro"])
+async def test_kiro_worker_is_not_a_controller(kiro_settings, monkeypatch, selection):
+    import json
+    from agent_hub import routing
+    s = kiro_settings
+    lead = _record(s, 1, "kiro", role="lead", preferred_worker=selection)
+    monkeypatch.setenv(hub.PARENT_ENV, lead.name)
+    monkeypatch.setattr(routing.secrets, "choice", lambda candidates: "kiro" if "kiro" in candidates else candidates[0])
+    task = hub.delegate("auto" if selection == "auto" else "dsh", "修复代码", workdir(s), None, s)
+    assert task["worker"] == "kiro" and task["role"] == "worker"
+    info = await finish(task["task_id"], s)
+    assert info["status"] == "succeeded" and "delivery" not in info
+    assert not hub.detail(task["task_id"], s)["can_continue"]
+    config = json.loads((hub.task_path(task["task_id"], s) / "agent.json").read_text())
+    assert config["mcpServers"] == {} and "@agent-hub" not in config["tools"]
+    assert not routing.lead(hub._read_meta(hub.task_path(task["task_id"], s)))
+
+
+async def test_random_controller_and_direct_worker(kiro_settings, monkeypatch):
+    from agent_hub import routing
+    s = kiro_settings
+    monkeypatch.setattr(routing.secrets, "choice", lambda options: options[0])
+    for request, role in [("random", "lead"), ("random-worker", "worker"), ("kiro-worker", "worker")]:
+        task = hub.delegate(request, "编码", workdir(s), None, s, source="web")
+        assert task["role"] == role and task["worker"] == "kiro"
+        info = await finish(task["task_id"], s)
+        assert info["status"] == "succeeded"
+        if request.startswith("random"):
+            assert "随机" in info["route_reason"]
+
+
+def test_not_decision_filtered():
+    assert not hub.is_decision("需要你手动删除仓库根目录下未跟踪的 __pycache__/")
+    assert not hub.is_decision("审查环境无法实际运行回归：pytest 被权限模式拒绝")
+    assert hub.is_decision("实际部署前需确定区域和节点规格")
+    assert hub.report_human_items("## 需要用户决定的事项\n1. 删除 __pycache__\n2. 端口用 80 还是 8080") == ["端口用 80 还是 8080"]
+    assert hub.report_human_items("## 需要用户决定的事项\n- 删除 __pycache__/") == []
+
+
+def test_codex_state_dir_in_sandbox():
+    from agent_hub import sandbox
+    assert Path.home() / ".codex" in sandbox.state_dirs()

@@ -12,8 +12,8 @@ from .config import Settings
 Worker = Literal["kiro", "dsh", "codex", "workbuddy", "claude"]
 # claude 的主控和执行权限由 bailian.command 单独构建，审查使用只读命令。
 WORKERS: tuple[str, ...] = ("kiro", "dsh", "codex", "workbuddy", "claude")
-# 主控 agent 通过 MCP 只能派发这些 worker（不能再派给 kiro，防止递归）
-SUB_WORKERS: tuple[str, ...] = ("dsh", "codex", "workbuddy", "claude")
+# MCP 派发的 Kiro 仅作执行者，不挂载主控工具。
+SUB_WORKERS = WORKERS
 KIRO_AGENT = "orchestrator"
 # 审查员只读：只开放读取工具和不会改文件的 git 命令，以及常见的测试命令（运行项目自己的测试）
 REVIEW_TOOLS = "Read,Grep,Glob,Bash"
@@ -22,6 +22,9 @@ REVIEW_ALLOWED = [
     "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)", "Bash(ls:*)",
     "Bash(pytest:*)", "Bash(python3 -m pytest:*)", "Bash(python3 -m unittest:*)", "Bash(uv run pytest:*)",
     "Bash(npm test:*)", "Bash(go test:*)", "Bash(cargo test:*)",
+    # 项目自带的虚拟环境和 node 测试（审查员常用，之前被拒导致“只能静态推演”）
+    "Bash(.venv/bin/python -m pytest:*)", "Bash(.venv/bin/pytest:*)", "Bash(.venv/bin/python -m unittest:*)",
+    "Bash(uv run python -m pytest:*)", "Bash(node --test:*)", "Bash(npx vitest run:*)", "Bash(npx jest:*)",
 ]
 VERDICT_RE = re.compile(r"```json\s*(.*?)\s*```", re.S)
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
@@ -41,13 +44,20 @@ def task_agent_name(task_id: str) -> str:
     return f"{KIRO_AGENT}-{task_id}"
 
 
-def write_task_agent(settings: Settings, task_id: str, project_dir: Path, agent_task_id: str | None = None) -> Path:
+def write_task_agent(settings: Settings, task_id: str, project_dir: Path, agent_task_id: str | None = None, *, worker_dir: Path | None = None) -> Path:
     """基于 .kiro/agents/orchestrator.json 生成本任务专用的 agent，按配置收紧写入范围和只读目录。
 
     文件写在 <kiro_workspace>/.kiro/agents/ 下（Kiro 只从这里加载工作区 agent），任务结束后由 runner 删除。
     """
     agents = settings.kiro_workspace / ".kiro/agents"
     base = json.loads((agents / f"{KIRO_AGENT}.json").read_text(encoding="utf-8"))
+    if worker_dir is not None:
+        agents = worker_dir / ".kiro/agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        local = ["read", "write", "shell", "grep", "glob", "code", "todo_list"]
+        base.update(prompt="你是 Kiro 执行者。自己完成任务并测试，禁止派发子任务。用 ## 结论 汇报结果。",
+                    description="独立执行任务", tools=local, mcpServers={},
+                    allowedTools=[t for t in base.get("allowedTools", []) if t in local])
     tools = base.setdefault("toolsSettings", {})
     write = tools.setdefault("write", {})
     shell = tools.setdefault("shell", {})

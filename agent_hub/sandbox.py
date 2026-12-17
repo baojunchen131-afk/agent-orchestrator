@@ -43,7 +43,7 @@ def state_dirs() -> list[Path]:
     home = Path.home()
     dirs = [home / ".kiro", home / "Library/Application Support/kiro-cli", home / ".agent-hub",
             home / ".cache", home / ".local/share/uv", home / ".dsh", home / ".codebuddy", home / ".workbuddy",
-            home / ".claude", home / ".npm", home / "Library/Caches", home / ".config/agent-hub",
+            home / ".claude", home / ".codex", home / ".npm", home / "Library/Caches", home / ".config/agent-hub",
             Path("/private/tmp"), Path("/private/var/folders")]
     for name in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"):
         try:

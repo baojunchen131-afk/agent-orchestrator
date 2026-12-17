@@ -1,6 +1,6 @@
 """agent-hub MCP server：把 Codex、dsh 和 WorkBuddy 暴露成主控 agent（Kiro）可以调用的工具。
 
-kiro 本身也是 agent-hub 的一个 worker，但只能从网页派发；这里的 delegate_task 不接受 kiro，避免递归。
+Kiro 子任务使用独立执行者配置，不能递归派发。
 
 任务是异步的：delegate_task 立即返回 task_id，之后用 wait_task / get_task 取结果。
 这样长任务不会卡住 MCP 调用，也能并行派发多个任务。
@@ -57,12 +57,13 @@ def _safe(fn, *args, **kwargs) -> str:
 
 @mcp.tool()
 def delegate_task(
-    worker: Literal["auto", "dsh", "codex", "workbuddy", "claude", "claude-bailian"], prompt: str, cwd: str, timeout_s: int | None = None,
+    worker: Literal["auto", "random", "kiro-worker", "dsh", "codex", "workbuddy", "claude", "claude-bailian"], prompt: str, cwd: str, timeout_s: int | None = None,
     model: str | None = None, isolate: bool = False, optional: bool = False, retry_of: str | None = None,
 ) -> str:
     """把一个任务派发给 worker agent，在后台执行，立即返回 task_id。
 
     worker 选择：
+    - kiro-worker：Kiro 订阅执行者，优先用于编码。random 从可用执行者随机选。
     - auto：Hub 依据任务文字、可用工具和主控环境选择 Worker。
     - dsh：DeepSeek Harness，适合边界清晰的编码、改代码、跑测试、批量任务。
     - claude：claude-bailian 执行者，可读写文件，不能运行 shell。
@@ -72,7 +73,7 @@ def delegate_task(
     worker 看不到主控的对话上下文，prompt 必须自包含：目标、相关文件路径、约束、验收标准。
 
     Args:
-        worker: "auto"、"claude"、"codex"、"dsh" 或 "workbuddy"
+        worker: "auto"、"random"、"kiro-worker"、"claude"、"codex"、"dsh" 或 "workbuddy"
         prompt: 完整的任务描述
         cwd: worker 的工作目录（绝对路径），必须在允许的根目录之内
         optional: 仅用于可选子任务，失败不阻断交付。默认子任务必须成功。

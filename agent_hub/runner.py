@@ -56,7 +56,8 @@ def revert_handover(task_dir: Path, meta: dict) -> None:
 
 def run(task_dir: Path) -> int:
     meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
-    lead = meta["worker"] == "kiro" or meta.get("role") == "lead"
+    from agent_hub.routing import lead as is_lead
+    lead = is_lead(meta)
     stdin_file = task_dir / "stdin.txt"
     started = time.time()
     cancelled = False
@@ -109,7 +110,7 @@ def run(task_dir: Path) -> int:
         resumes: list[dict] = []
         session_id = meta.get("kiro_session_id")
         # Kiro 因网络错误退出时，续接原会话继续跑（子任务不取消，续跑后的 Kiro 接着等它们）
-        while (meta.get("worker") == "kiro" and not cancelled and not timed_out and exit_code != 0
+        while (lead and meta.get("worker") == "kiro" and not cancelled and not timed_out and exit_code != 0
                and len(resumes) < MAX_RESUMES and deadline - time.time() > MIN_RESUME_LEFT_S):
             reason = _transient_error(task_dir, err.tell())
             if not reason:
@@ -190,13 +191,14 @@ def run(task_dir: Path) -> int:
             if v is None:
                 result.update(status="failed", error="审查结论格式无效，请检查 verdict、issues 数组及问题严重度")
             else:
-                if any(i["needs_human"] for i in v["issues"]):
+                from agent_hub.hub import is_decision
+                if any(i["needs_human"] and is_decision(f"{i.get('problem', '')} {i.get('evidence', '')}") for i in v["issues"]):
                     result["needs_human"] = True
                 result["verdict_value"] = v["verdict"]
                 result.update(hub.after_review(task_dir.name, load_settings()))
         except Exception as exc:  # noqa: BLE001
             result["autofix_skipped"] = f"启动自动修复出错: {exc}"
-    if meta.get("worker") == "kiro":
+    if lead and meta.get("worker") == "kiro":
         session_id = session_id or _find_kiro_session(meta)
         if session_id:
             result["kiro_session_id"] = session_id
