@@ -148,6 +148,7 @@ def run(task_dir: Path) -> int:
     if status == "succeeded" and _auth_failed(task_dir):
         result["status"] = "failed"
         result["error"] = "worker 未登录或凭据无效（Authentication required），请先登录"
+    output = None
     if meta.get("worker") in ("workbuddy", "claude", "dsh", "codex"):
         # 记下 worker 自己的会话 id（列表页显示、以后可用于续接）
         try:
@@ -212,6 +213,28 @@ def run(task_dir: Path) -> int:
             if reason:
                 result["error"] = f"Kiro 网络中断：{reason}" + (f"（已自动续跑 {len(resumes)} 次）" if resumes else "")
                 result["resumable"] = bool(session_id)
+    if (lead or meta.get("parent_id")) and not meta.get("review_of") and result["status"] == "succeeded":
+        from agent_hub import issues
+        from agent_hub.workers import parse_output
+        from agent_hub.decisions import report_human_items
+        if output is None:
+            try:
+                log = (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace")
+                output = parse_output(meta["worker"], log)
+            except OSError:
+                output = {"text": ""}
+        report = output["text"]
+        items = issues.parse(report, lead=lead)
+        if items:
+            result["hub_issues"] = items
+        if lead:
+            if report_human_items(report) or any(i["action"] in ("user", "approval") for i in items):
+                result["needs_human"] = True
+        else:
+            for item in items:
+                item["unit_ids"] = [meta.get("unit_id") or task_dir.name]
+            if any(i["blocking"] for i in items):
+                result["blocked_by_issue"] = True
     if lead and not result.get("resumable"):
         children = _finish_children(task_dir)
         result.update(children)
@@ -256,15 +279,6 @@ def run(task_dir: Path) -> int:
         try:
             (task_dir / "agent.json").write_bytes(agent.read_bytes())
             agent.unlink()
-        except OSError:
-            pass
-    if lead and result["status"] == "succeeded":
-        try:
-            from agent_hub.hub import report_human_items
-            from agent_hub.workers import parse_output
-            report = parse_output(meta["worker"], (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"))["text"]
-            if report_human_items(report):
-                result["needs_human"] = True
         except OSError:
             pass
     if lead and result["status"] == "succeeded":

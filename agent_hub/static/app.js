@@ -100,7 +100,7 @@ function every(ms, fn) { timers.push(setInterval(fn, ms)); }
 function clearTimers() { timers.forEach(clearInterval); timers = []; }
 
 const app = document.getElementById("app");
-const routes = { overview: viewOverview, tasks: viewMainTasks, executions: viewTasks, mains: viewMainTasks, task: viewTask, new: viewNew, config: viewConfig, steering: viewSteering };
+const routes = { main: viewMainDetail, decisions: viewDecisions, overview: viewOverview, tasks: viewMainTasks, executions: viewTasks, mains: viewMainTasks, task: viewTask, new: viewNew, config: viewConfig, steering: viewSteering };
 
 function route() {
   clearTimers();
@@ -108,7 +108,7 @@ function route() {
   let name = parts[0] || "overview";
   if (name === "tasks" && parts[1]) name = "task";
   document.querySelectorAll("nav a").forEach((a) =>
-    a.classList.toggle("active", a.dataset.tab === (name === "task" || name === "mains" || name === "executions" ? "tasks" : name)));
+    a.classList.toggle("active", a.dataset.tab === (name === "main" || name === "task" || name === "mains" || name === "executions" ? "tasks" : name)));
   app.replaceChildren();
   if (!TOKEN()) {
     app.append(h("div", { class: "card bad" }, "缺少访问 token。请用 agent-hub-web 启动时打印的完整地址打开页面。"));
@@ -262,8 +262,9 @@ function mainCard(row, expanded, reload) {
         p.running ? h("small", {}, p.running + " 项执行中") : null,
         p.blocked ? h("small", {class:"warn"}, p.blocked + " 项阻塞") : null))),
     h("div", {class:"main-content"},
-      h("div", {class:"row"}, link(row.needs_attention && row.lead_id ? row.lead_id : row.current_id,
-        row.needs_attention ? "查看待决定事项" : "查看任务详情"),
+      h("div", {class:"row"}, h("a", {href:"#/main/" + encodeURIComponent(row.main_id)}, "查看主任务"),
+        row.needs_attention ? h("a", {href:"#/main/" + encodeURIComponent(row.main_id) + "/decisions"}, "查看待决定事项") : null,
+        link(row.current_id, "当前执行"),
         row.review_id ? link(row.review_id, "查看审查") : null,
         h("span", {class:"muted small mono"}, row.main_id), h("span", {class:"spacer"}), archive),
       row.error ? h("p", {class:"warn"}, row.error) : null,
@@ -275,6 +276,7 @@ function mainCard(row, expanded, reload) {
 
 function viewMainTasks() {
   const f = centerFilters, limit = 20;
+  if (history.state?.taskCenter) Object.assign(f, history.state.taskCenter.filters);
   const select = (label, options) => h("select", {"aria-label":label},
     Object.entries(options).map(([value, text]) => h("option", {value}, text)));
   const q = h("input", {type:"search", value:f.q, placeholder:"搜索需求、子任务或执行 ID", "aria-label":"搜索任务"});
@@ -286,6 +288,12 @@ function viewMainTasks() {
   const tabs = h("div", {class:"center-tabs"}), body = h("div"), pager = h("div", {class:"row"});
   const info = h("div", {class:"muted small center-count", "aria-live":"polite"}, "正在汇总任务…");
   let serial = 0, timer, previous = "";
+  let restore = history.state?.taskCenter;
+  body.addEventListener("click", e => {
+    if (!e.target.closest('a[href^="#/"]')) return;
+    const opened = [...body.querySelectorAll("details[open]")].map(el => el.dataset.attempts || el.dataset.main);
+    history.replaceState({taskCenter: {opened, scrollY: window.scrollY, filters: {...f}}}, "");
+  });
   function toggle(e) {
     if (!e.target.dataset.main || !e.target.isConnected || f.q.trim() || f.tab === "attention") return;
     if (e.target.open) expandedMains.add(e.target.dataset.main);
@@ -323,6 +331,12 @@ function viewMainTasks() {
         if (opened.has(el.dataset.attempts)) el.open = true;
       }
       if (!data.total) body.append(h("p", {class:"card muted"}, "当前筛选下没有主任务"));
+      if (restore) {
+        for (const el of body.querySelectorAll("details[data-attempts], details[data-main]"))
+          el.open = restore.opened.includes(el.dataset.attempts || el.dataset.main);
+        window.scrollTo(0, restore.scrollY);
+        restore = null;
+      }
       pager.replaceChildren(h("button", {disabled:!start, onclick:()=>load(start-limit)}, "上一页"),
         h("span", {}, `第 ${Math.floor(start/limit)+1} 页 · 共 ${data.total} 个主任务`),
         h("button", {disabled:start+limit >= data.total, onclick:()=>load(start+limit)}, "下一页"));

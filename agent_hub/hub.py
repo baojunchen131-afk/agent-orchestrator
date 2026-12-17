@@ -497,6 +497,9 @@ def delegate(
         project = Path((continue_info or {}).get("project", workdir))
         adopts = None
         if continue_info:
+            if continue_info.get("decision_batch"):
+                from . import intervention
+                intervention.check_target(settings, continue_info["task_id"], continue_info["decision_batch"])
             _check_session_free(worker, continue_info, settings)
             if is_kiro:
                 prior_dir = task_path(continue_info["task_id"], settings)
@@ -556,6 +559,9 @@ def delegate(
                 rollback.callback(_rollback_tree, root, task_id, workdir, isolate, head)
             git_root = workspace.root_of(workdir)
             work_prompt = prompt + (f"\n\n{planned['brief']}" if planned and planned.get("brief") else "")
+            if controller or (parent_id and not review_of):
+                from .issues import LEAD_HINT, WORKER_HINT
+                work_prompt += "\n\n" + (LEAD_HINT if controller else WORKER_HINT)
             if not is_kiro:
                 run_dir = workdir
                 if stage:
@@ -567,7 +573,7 @@ def delegate(
                 elif controller:
                     argv, stdin_text = codex.lead_command(settings, work_prompt, workdir, task_id, economy)
                 else:
-                    argv, stdin_text = build_command(worker, prompt, settings, cwd=workdir)
+                    argv, stdin_text = build_command(worker, work_prompt, settings, cwd=workdir)
                 if controller and preferred_worker not in ("auto", "random"):
                     stdin_text = f"用户指定执行者 {execution_name}，派发时只选它。\n" + stdin_text
                 if worker == "codex" and review_of:
@@ -655,6 +661,7 @@ def delegate(
             "project": str(project), "tests": cfg.get("tests", []),
             "git_root": str(git_root) if git_root and not stage else None,
             "git_base": git_base, "review_of": review_of,
+            "decision_batch": (continue_info or {}).get("decision_batch"),
             "continue_of": (continue_info or {}).get("task_id"),
             # 本轮的补充需求（续接时由用户填写）；计划文件损坏时据此重建
             "requirement": (continue_info or {}).get("requirement"),
@@ -779,7 +786,8 @@ def _claude_path_env(base: dict[str, str]) -> dict[str, str]:
 
 
 def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Settings,
-                  source: str = "web", as_requirement: bool = True, fix_round: int = 0) -> dict:
+                  source: str = "web", as_requirement: bool = True, fix_round: int = 0,
+                  *, decision_batch: str | None = None) -> dict:
     """在原 Kiro 会话上继续：新建一个任务，用 --resume-id 接着原来的上下文跑。"""
     task_dir = task_path(task_id, settings)
     meta = _read_meta(task_dir)
@@ -789,7 +797,7 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
         raise HubError("规划任务只读且已退出，请继续它启动的监工任务")
     if meta["worker"] == "kiro" and not routing.lead(meta):
         raise HubError("Kiro 执行任务不支持主控续接")
-    chain_roles = {"planner": meta.get("planner"), "planner_id": meta.get("planner_id")}
+    chain_roles = {"decision_batch": decision_batch, "planner": meta.get("planner"), "planner_id": meta.get("planner_id")}
     if meta["worker"] in ("codex", "claude"):
         result = _status(task_dir)
         sid = result.get("session_id")

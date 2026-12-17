@@ -1,0 +1,50 @@
+/* 决策卡与全局待办。依赖 style.css 的变量，不加载外部资源。 */
+.dc-page { min-width: 0; }
+.dc-list { display: grid; gap: 12px; }
+.dc-list > .card { margin-bottom: 0; }
+.dc-card { overflow-wrap: anywhere; }
+.dc-card h3 { overflow-wrap: anywhere; }
+.dc-meta, .dc-links, .dc-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.dc-meta, .dc-links { margin-bottom: 10px; }
+.dc-k { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.dc-block { margin: 10px 0; }
+.dc-text, .dc-note, .dc-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.dc-text {
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.dc-note { color: var(--muted); margin: 8px 0; }
+.dc-error { margin-top: 8px; }
+.dc-l3 { border-color: #f3a5a5; }
+.dc-failed { background: var(--bad-soft); }
+.dc-deferred { background: var(--warn-soft); }
+.dc-form textarea { margin: 8px 0; }
+.dc-options {
+  border: 0;
+  margin: 8px 0;
+  padding: 0;
+  min-width: 0;
+}
+.dc-options legend, .dc-options .dc-k { padding: 0; }
+.dc-option, .dc-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 0;
+}
+.dc-option input, .dc-check input { width: auto; margin-top: 3px; }
+.dc-actions { margin-top: 8px; }
+.dc-form > button, .dc-options button, .dc-actions button { min-height: 44px; }
+.dc-empty { margin: 0; }
+
+@media (max-width: 700px) {
+  .dc-actions { flex-direction: column; align-items: stretch; }
+  .dc-form > button, .dc-options button, .dc-actions button { width: 100%; }
+  .dc-links, .dc-meta { align-items: flex-start; }
+}

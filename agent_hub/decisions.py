@@ -44,7 +44,8 @@ def _empty_item(text: str) -> bool:
 
 def report_human_items(report: str) -> list[str]:
     """“需要用户决定的事项”的条目。无、没有、暂无（含列表）返回空。"""
-    found = REPORT_HUMAN_RE.search(report or "")
+    from .issues import _FENCE_RE
+    found = REPORT_HUMAN_RE.search(_FENCE_RE.sub("", report or ""))
     if not found:
         return []
     items: list[str] = []

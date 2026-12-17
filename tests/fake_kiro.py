@@ -26,6 +26,8 @@ if resume is None:
     print(f"agent={agent}")
 else:
     print(f"resumed {resume} agent={sys.argv[sys.argv.index('--agent') + 1]}")
+    if "确认端口8080" in prompt:
+        Path(os.environ["FAKE_HUB_WORK"], "new_file.py").write_text("port = 8080\n")
     if "独立审查" in prompt:  # 自动修复：把 BUGGY 改掉（HUMANQ 不动，那是要用户定的）
         target = Path(os.environ["FAKE_HUB_WORK"], "new_file.py")
         if target.exists():
@@ -63,3 +65,9 @@ print("\x1b[32m> 正在处理\x1b[0m")
 print(f"cwd={os.getcwd()}")
 human = "\n- 默认端口用 80 还是 8080 需要你定" if "ASKHUMAN" in prompt else "\n无"
 print("## 结论\n完成\n## 子任务\n自己：" + prompt.splitlines()[0] + "\n## 需要用户决定的事项" + human)
+
+if "PORTQUESTION" in prompt:
+    print("```hub_issue")
+    print(json.dumps({"question": "使用哪个端口？", "evidence": "配置为空", "reason": "需要业务确认",
+                      "level": "L2", "action": "user"}))
+    print("```")

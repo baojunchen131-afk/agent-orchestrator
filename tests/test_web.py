@@ -249,3 +249,53 @@ def test_main_task_archive_preview(client):
         assert client.get(url + "?scope=all").json()["total"] == 1
         assert client.get("/api/tasks/" + tid).json()["main_id"] == tid
     assert client.get("/api/tasks").json()["tasks"][0]["task_id"] == tid
+
+
+def test_decision_batch_and_timeline(client, monkeypatch):
+    from agent_hub import hub
+    home = config.load_settings().home
+    main = "20261217-100000-codex-123456"
+    folder = home / "tasks" / main
+    folder.mkdir(parents=True)
+    (folder / "meta.json").write_text(json.dumps(dict(worker="codex", role="lead", prompt="版本升级",
+                                                      cwd="/example", created_at=1)))
+    issues = [dict(question="保留兼容？", level="L2", recommendation="保留", action="user"),
+              dict(question="允许上线？", level="L3", action="approval")]
+    (folder / "result.json").write_text(json.dumps(dict(status="succeeded", needs_human=True,
+                                                        hub_issues=issues, finished_at=2)))
+    url = "/api/main-tasks/" + main
+    detail = client.get(url).json()
+    assert not detail["report"]["completed"]
+    assert not (home / "decisions").exists()
+    first = client.get(url + "/events?limit=2").json()
+    second = client.get(url + "/events", params={"cursor": first["next_cursor"]}).json()
+    assert first["events"] + second["events"] == detail["events"]
+    assert client.get(url + "/events?cursor=stale").status_code == 400
+    low, high = client.get("/api/decisions").json()["decisions"]
+    calls = []
+
+    def launch(*args, **kwargs):
+        calls.append(kwargs["decision_batch"])
+        if len(calls) == 1:
+            raise hub.HubError("主控不可用")
+        return {"task_id": "new"}
+
+    monkeypatch.setattr(hub, "continue_task", launch)
+
+    def post(item, action, rid, rev=1, **other):
+        return client.post("/api/decisions/" + item["decision_id"] + "/responses",
+                           json=dict(main_id=main, revision=rev, request_id=rid, action=action, **other))
+
+    assert post(low, "defer", "a").json()["state"] == "deferred"
+    assert post(low, "accept", "b").status_code == 400
+    assert post(low, "accept", "b", 2).json()["state"] == "answered"
+    assert post(high, "answer", "c", answer="上线").status_code == 400
+    assert post(high, "choose", "c", confirmed=True).status_code == 400
+    assert not calls
+    reply = post(high, "answer", "c", answer="允许上线", confirmed=True).json()
+    assert reply["state"] == "failed"
+    assert post(high, "answer", "c", answer="允许上线", confirmed=True).json() == reply
+    assert post(high, "retry", "d", 2).json()["state"] == "dispatched"
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert not client.get("/api/decisions").json()["decisions"]
+    assert client.get(url).json()["events"][-1]["title"] == "已投递主控"

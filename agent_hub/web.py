@@ -25,7 +25,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import config, hub, main_tasks, models
+from . import config, hub, main_tasks, models, main_detail, intervention
 from .workers import WORKERS
 
 STATIC = Path(__file__).with_name("static")
@@ -129,13 +129,26 @@ async def main_list(request, settings):
 
 
 @handler
-async def main_detail(request, settings):
-    index = await asyncio.to_thread(main_tasks.rebuild, settings)
-    key = request.path_params["main_id"]
-    for row in index["tasks"]:
-        if row["main_id"] == key:
-            return row
-    raise hub.HubError("主任务不存在或归属待核对")
+async def main_overview(request, settings):
+    return await asyncio.to_thread(main_detail.build, settings, request.path_params["main_id"])
+
+
+@handler
+async def main_events(request, settings):
+    qp = request.query_params
+    return await asyncio.to_thread(main_detail.page, settings, request.path_params["main_id"],
+                                   qp.get("cursor", ""), int(qp.get("limit", 50)))
+
+
+@handler
+async def inbox(request, settings):
+    return {"decisions": await asyncio.to_thread(intervention.inbox, settings)}
+
+
+@handler
+async def respond(request, settings):
+    return await asyncio.to_thread(intervention.respond, settings, request.path_params["decision_id"],
+                                   await _json(request))
 
 
 @handler
@@ -305,7 +318,10 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/", index),
         Route("/api/overview", overview),
         Route("/api/main-tasks", main_list, methods=["GET"]),
-        Route("/api/main-tasks/{main_id}", main_detail, methods=["GET"]),
+        Route("/api/main-tasks/{main_id}", main_overview, methods=["GET"]),
+        Route("/api/main-tasks/{main_id}/events", main_events, methods=["GET"]),
+        Route("/api/decisions", inbox, methods=["GET"]),
+        Route("/api/decisions/{decision_id}/responses", respond, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/archive", main_archive, methods=["POST"]),
         Route("/api/tasks", task_list, methods=["GET"]),
         Route("/api/tasks", task_create, methods=["POST"]),

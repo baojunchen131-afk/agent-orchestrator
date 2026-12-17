@@ -1850,3 +1850,50 @@ def test_manual_continuation_supersedes_old_repair_action(settings):
     assert not hub.detail(latest.name, settings).get("superseded_by")
     stats = hub.stats(settings)["workers"]["kiro"]
     assert stats["deliveries"] == stats["passed"] == 1
+
+
+async def test_decision_resumes_original_kiro_once(kiro_settings):
+    from agent_hub import intervention, main_detail
+    task = hub.delegate("kiro", "只读 ASKHUMAN", workdir(kiro_settings), None, kiro_settings, source="web")
+    main = task["task_id"]
+    await finish(main, kiro_settings)
+    item, = intervention.inbox(kiro_settings)
+    assert "8080" in item["question"]
+    body = dict(main_id=main, revision=1, request_id="first", action="answer", answer="用 8080")
+    receipt = intervention.respond(kiro_settings, item["decision_id"], body)
+    assert receipt["state"] == "dispatched", receipt
+    resume = receipt["resume_id"]
+    await finish(resume, kiro_settings)
+    assert intervention.respond(kiro_settings, item["decision_id"], body) == receipt
+    assert not intervention.inbox(kiro_settings)
+    detail = main_detail.build(kiro_settings, main)
+    assert detail["current_id"] == resume
+    assert detail["decisions"] == [receipt]
+    assert len([a for a in detail["attempts"] if a["role"] == "lead"]) == 2
+
+
+async def test_structured_decision_concurrent_resume_and_review(kiro_settings, monkeypatch):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from agent_hub import intervention, main_detail
+    s = _review_settings(kiro_settings, monkeypatch)
+    _git_repo(workdir(s))
+    s.home.mkdir(exist_ok=True)
+    policy = {"tests": [[sys.executable, "-c", "print('checked')"]]}
+    (s.home / "projects.json").write_text(json.dumps({workdir(s): policy}))
+    main = hub.delegate("kiro", "PORTQUESTION", workdir(s), None, s, source="web")["task_id"]
+    await finish(main, s)
+    item, = intervention.inbox(s)
+    assert item["question"] == "使用哪个端口？"
+    body = dict(main_id=main, revision=1, request_id="same", action="answer", answer="确认端口8080")
+
+    with ThreadPoolExecutor(2) as pool:
+        a, b = list(pool.map(lambda _: intervention.respond(s, item["decision_id"], body), range(2)))
+    assert a == b and a["state"] == "dispatched", a
+    resumed = await finish(a["resume_id"], s)
+    review = await finish(resumed["review_id"], s)
+    assert review["verdict"]["verdict"] == "pass"
+    detail = main_detail.build(s, main)
+    assert detail["report"]["completed"] and not intervention.inbox(s)
+    assert {e["kind"] for e in detail["events"]} >= {"dispatch", "decision", "review", "test"}
+    assert len([a for a in detail["attempts"] if a["role"] == "lead"]) == 2

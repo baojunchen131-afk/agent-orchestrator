@@ -141,6 +141,8 @@ def _outcome(attempt, meta, results, successor):
         status = fallback if isinstance(fallback, str) else "lost"
     human = bool(result.get("needs_human") or attempt.get("needs_human"))
     error = str(result["error"])[:300] if result.get("error") else None
+    if result.get("blocked_by_issue"):
+        return status, human, error or "子任务已上报阻塞，等待主控处理", False
     merged, reason = _merged(attempt["task_id"], meta, results, successor)
     if reason and not error:
         error = reason

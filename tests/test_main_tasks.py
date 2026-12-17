@@ -167,3 +167,18 @@ def test_center_direct_request_for_input_is_not_completed(tmp_path):
     data = main_tasks.query(SimpleNamespace(home=tmp_path), state="attention")
     task, = data["tasks"]
     assert task["direct"] and task["current_id"] == key(1) and task["state"] == "attention"
+
+
+def test_child_report_waits_for_lead_and_retains_evidence(tmp_path):
+    from agent_hub import intervention, main_detail
+    s = SimpleNamespace(home=tmp_path)
+    lead = record(tmp_path, 1, "lead")
+    report = dict(action="report", question="上线？", level="L3", evidence="生产环境")
+    record(tmp_path, 2, parent_id=key(1), result=dict(hub_issues=[report], blocked_by_issue=True))
+    assert not intervention.inbox(s)
+    assert main_detail.build(s, key(1))["progress"]["blocked"] == 1
+    question = dict(question="上线？", action="user", level="L2", unit_ids=["foreign"])
+    (lead / "result.json").write_text(json.dumps(dict(status="succeeded", needs_human=True, hub_issues=[question])))
+    item, = intervention.inbox(s)
+    assert item["sources"] == item["unit_ids"] == [key(2)]
+    assert item["evidence"] == "生产环境" and item["level"] == "L3"
