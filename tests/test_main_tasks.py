@@ -1,0 +1,81 @@
+import json
+from types import SimpleNamespace
+
+from agent_hub import main_tasks
+
+
+def key(i):
+    return f"20261217-100000-codex-{i:06d}"
+
+
+def record(home, i, role="worker", result=None, **fields):
+    d = home / "tasks" / key(i)
+    d.mkdir(parents=True)
+    meta = {"worker": "codex", "role": role, "prompt": "相同需求", "cwd": "/same", "created_at": i, **fields}
+    (d / "meta.json").write_text(json.dumps(meta))
+    (d / "result.json").write_text(json.dumps({"status": "succeeded", **(result or {})}))
+    return d
+
+
+def test_legacy_chains_are_read_only_and_counted_once(tmp_path):
+    s = SimpleNamespace(home=tmp_path)
+    record(tmp_path, 1, "planner", {"supervisor_id": key(2)})
+    record(tmp_path, 2, "lead", agent_root=key(2))
+    record(tmp_path, 3, parent_id=key(2))
+    for i in (4, 5, 6):
+        record(tmp_path, i, parent_id=key(2), retry_of=key(i-1), prompt="重试目标")
+    record(tmp_path, 7, "review", {"autofix_id": key(8)}, review_of=key(2))
+    record(tmp_path, 8, "lead", continue_of=key(2))
+    record(tmp_path, 9, "review", {"needs_human": True}, review_of=key(8), review_root=key(2))
+    record(tmp_path, 10, "lead", continue_of=key(8), agent_root=key(2))
+    record(tmp_path, 11)
+    record(tmp_path, 12, "planner", {"status": "failed"})
+    snapshot = lambda: {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in tmp_path.rglob("*") if p.is_file()}
+    before = snapshot()
+    index = main_tasks.rebuild(s)
+    assert index == main_tasks.rebuild(s)
+    assert before == snapshot()
+    assert index["counts"] == dict(records=12, assigned=12, main=3, exceptions=0, flagged=1, archived=0)
+    assert [r["main_id"] for r in index["tasks"]] == [key(12), key(11), key(1)]
+    assert index["tasks"][1]["direct"]
+    row, = main_tasks.query(s, q="重试目标", limit=1)["tasks"]
+    assert row["main_id"] == key(1) and row["unit_count"] == 1
+    assert [a["task_id"] for a in row["attempts"]] == [key(i) for i in range(1, 11)]
+    assert {a["unit_id"] for a in row["attempts"] if a["role"] == "worker"} == {key(3)}
+    assert [main_tasks.query(s, limit=1, offset=i)["tasks"][0] for i in range(3)] == index["tasks"]
+
+
+def test_ambiguous_records_are_not_merged(tmp_path):
+    record(tmp_path, 1, "lead")
+    record(tmp_path, 2, "lead")
+    record(tmp_path, 3, parent_id=key(1), budget_root=key(2))
+    record(tmp_path, 4, parent_id=key(999))
+    record(tmp_path, 5, continue_of=key(6))
+    record(tmp_path, 6, continue_of=key(5))
+    record(tmp_path, 7, parent_id=key(1), retry_of=key(3))
+    record(tmp_path, 8, parent_id=key(1), main_id=key(2))
+    (record(tmp_path, 9) / "meta.json").write_text("{")
+    record(tmp_path, 10, "review")
+    index = main_tasks.rebuild(SimpleNamespace(home=tmp_path))
+    assert index["counts"]["assigned"] == index["counts"]["main"] == 2
+    assert [e["task_id"] for e in index["exceptions"]] == [key(i) for i in range(3, 11)]
+    assert "循环" in index["exceptions"][2]["reason"]
+
+
+def test_full_text_and_project_filter_keep_global_counts(tmp_path):
+    s = SimpleNamespace(home=tmp_path)
+    record(tmp_path, 1, "lead", project="/a")
+    record(tmp_path, 2, parent_id=key(1), prompt="x" * 200 + "NEEDLE")
+    record(tmp_path, 3, project="/b")
+    result = main_tasks.query(s, q="needle", project="/a")
+    assert result["total"] == 1 and result["tasks"][0]["main_id"] == key(1)
+    assert result["projects"] == ["/a", "/b"] and result["counts"]["main"] == 2
+    assert main_tasks.query(s, q="needle", project="/b")["total"] == 0
+
+
+def test_reverse_link_points_to_wrong_attempt(tmp_path):
+    record(tmp_path, 1, "lead", {"review_id": key(3)})
+    record(tmp_path, 2, "lead", continue_of=key(1))
+    record(tmp_path, 3, "review", review_of=key(2))
+    index = main_tasks.rebuild(SimpleNamespace(home=tmp_path))
+    assert index["exceptions"] == [{"task_id": key(3), "reason": "双向关联指向不同执行"}]

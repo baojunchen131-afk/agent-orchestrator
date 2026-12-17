@@ -23,7 +23,7 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from pathlib import Path
 
-from . import bailian, codex, lifecycle, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
+from . import bailian, codex, lifecycle, main_tasks, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
 from .decisions import is_decision, report_human_items
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
@@ -669,6 +669,7 @@ def delegate(
             # 自动巡检配置随任务固定下来，Runner 按它定时检查（只对主控）
             "patrol": patrol.config_of(settings) if controller else None,
         }
+        meta.update(main_tasks.identity(meta, task_dir.parent))
         (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         if adopts:
             # 先登记移交再启动，续跑主控一启动就能管理子任务；启动失败时撤销，子任务仍归原主控，可再次续跑
@@ -908,7 +909,8 @@ def get(task_id: str, settings: Settings, tail_chars: int = 6000) -> dict:
     task_dir = task_path(task_id, settings)
     meta = _read_meta(task_dir)
     info = {"task_id": task_id, "worker": meta["worker"], "cwd": meta["cwd"], "model": meta.get("model") or "", **_status(task_dir)}
-    info.update(role=meta.get("role", "lead" if routing.lead(meta) else "review" if meta.get("review_of") else "worker"),
+    info.update(main_id=meta.get("main_id"), unit_id=meta.get("unit_id"),
+                role=meta.get("role", "lead" if routing.lead(meta) else "review" if meta.get("review_of") else "worker"),
                 route_reason=meta.get("route_reason"), economy=meta.get("economy", False),
                 preferred_worker=meta.get("preferred_worker", "auto"), requested=meta.get("requested"), reviewer=meta.get("reviewer", "auto"))
     if routing.lead(meta):

@@ -573,6 +573,9 @@ async def test_review_fail_autofix_then_pass(kiro_settings, monkeypatch):
     r2 = await finish(k2["review_id"], s)          # 再次审查：已修复，通过
     assert hub.get(t["task_id"], s)["delivery"] == "reviewed"
     assert r2["verdict"]["verdict"] == "pass" and not r2.get("autofix_id")
+    assert {a["main_id"] for a in (k1, r1, k2, r2)} == {t["task_id"]}
+    group, = hub.main_tasks.rebuild(s)["tasks"]
+    assert len(group["attempts"]) == 4
     rp = (hub.task_path(k2["review_id"], s) / "stdin.txt").read_text()
     assert "独立审查" not in rp.split("## 目标目录")[0]  # 审查问题没有混进“原始任务”
 
@@ -959,7 +962,9 @@ async def test_required_optional_and_retry(settings, monkeypatch):
     failed = await dispatch("FAIL")
     await dispatch("FAIL", optional=True)
     retry = await dispatch("FAIL", retry_of=failed["task_id"])
-    await dispatch("ok", retry_of=retry["task_id"])
+    last = await dispatch("ok", retry_of=retry["task_id"])
+    assert last["unit_id"] == retry["unit_id"] == failed["task_id"]
+    assert last["main_id"] == parent.name
     assert not runner._finish_children(parent)
     with pytest.raises(hub.HubError, match="正在退出"):
         await dispatch("late")

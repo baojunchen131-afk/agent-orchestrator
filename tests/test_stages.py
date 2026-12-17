@@ -80,6 +80,7 @@ async def test_codex_plans_kiro_supervises_bailian_judges(s):
     sup = planned["supervisor_id"]
     assert planned["supervisor_worker"] == "kiro"
     smeta = _meta(sup, s)
+    assert smeta["main_id"] == pmeta["main_id"] == t["task_id"]
     # 顺序：规划者退出后才创建监工；身份：Hub 启动、记录规划来源，prompt 仍是用户原任务
     assert smeta["created_at"] >= pmeta["created_at"] and smeta["source"] == "plan"
     assert (smeta["role"], smeta["planner"], smeta["planner_id"]) == ("lead", "codex", t["task_id"])

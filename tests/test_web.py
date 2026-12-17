@@ -231,3 +231,21 @@ def test_lead_detail_shows_plan(client, env, monkeypatch):
     # 直接派发的执行者不属于主控链，没有计划
     w = client.post("/api/tasks", json={"worker": "dsh", "prompt": "x", "cwd": str(env)}).json()
     assert "plan" not in client.get(f"/api/tasks/{w['task_id']}").json()
+
+
+def test_main_task_archive_preview(client):
+    result = client.post("/api/tasks", json={"worker": "dsh", "prompt": "preview",
+                         "cwd": str(config.load_settings().allowed_roots[0])}).json()
+    tid = result["task_id"]
+    url = "/api/main-tasks"
+    detail = url + "/" + tid
+    assert client.get(detail).json()["direct"]
+    assert client.get(url + "?limit=0").status_code == 400
+    assert client.post(detail + "/archive", json={"archived": "false"}).status_code == 400
+    for flag in (True, True, False):
+        assert client.post(detail + "/archive", json={"archived": flag}).json()["archived"] == flag
+        assert client.get(url).json()["total"] == int(not flag)
+        assert client.get(url + "?scope=archived").json()["total"] == int(flag)
+        assert client.get(url + "?scope=all").json()["total"] == 1
+        assert client.get("/api/tasks/" + tid).json()["main_id"] == tid
+    assert client.get("/api/tasks").json()["tasks"][0]["task_id"] == tid

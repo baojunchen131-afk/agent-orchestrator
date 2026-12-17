@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hmac
 import secrets
 from pathlib import Path
@@ -24,7 +25,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import config, hub, models
+from . import config, hub, main_tasks, models
 from .workers import WORKERS
 
 STATIC = Path(__file__).with_name("static")
@@ -106,6 +107,31 @@ def handler(fn):
 @handler
 async def overview(request, settings):
     return {"workers": hub.check_workers(settings), "stats": hub.stats(settings, days=7)}
+
+
+@handler
+async def main_list(request, settings):
+    qp = request.query_params
+    return await asyncio.to_thread(main_tasks.query, settings, q=qp.get("q", ""), project=qp.get("project", ""),
+                                   scope=qp.get("scope", "active"), offset=int(qp.get("offset", 0)),
+                                   limit=int(qp.get("limit", 30)))
+
+
+@handler
+async def main_detail(request, settings):
+    index = await asyncio.to_thread(main_tasks.rebuild, settings)
+    key = request.path_params["main_id"]
+    for row in index["tasks"]:
+        if row["main_id"] == key:
+            return row
+    raise hub.HubError("主任务不存在或归属待核对")
+
+
+@handler
+async def main_archive(request, settings):
+    data = await _json(request)
+    return await asyncio.to_thread(main_tasks.set_archived, settings, request.path_params["main_id"],
+                                   data.get("archived"))
 
 
 @handler
@@ -267,6 +293,9 @@ def create_app(token: str, port: int) -> Starlette:
     routes = [
         Route("/", index),
         Route("/api/overview", overview),
+        Route("/api/main-tasks", main_list, methods=["GET"]),
+        Route("/api/main-tasks/{main_id}", main_detail, methods=["GET"]),
+        Route("/api/main-tasks/{main_id}/archive", main_archive, methods=["POST"]),
         Route("/api/tasks", task_list, methods=["GET"]),
         Route("/api/tasks", task_create, methods=["POST"]),
         Route("/api/tasks/{task_id}", task_detail),
