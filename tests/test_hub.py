@@ -1531,7 +1531,7 @@ async def test_plan_tracks_chain_continue_and_restart(kiro_settings, monkeypatch
     assert subs[retry]["depends_on"] == [failed] and subs[failed]["superseded_by"] == [retry]
     assert subs[failed]["resolved"] and subs[ok]["optional"]
     assert all(x["owner"] == lead and x["source_lead"] == lead for x in subs.values())
-    assert data["progress"]["required"] == 2 and data["progress"]["required_done"] == 2
+    assert data["progress"]["required"] == 1 and data["progress"]["required_done"] == 1
     assert data["progress"]["blocking"] == [] and data["handover"]["current_lead"] == lead
     # 内部文件不进项目，也不进审查 diff
     status = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--ignored"],

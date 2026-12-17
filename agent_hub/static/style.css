@@ -180,20 +180,58 @@ pre.evidence { margin-top: 6px; max-height: 180px; font-size: 12px; }
 @media (min-width: 910px) { .seg { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 650px) { .seg { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-/* 主任务归并预览 */
-.preview-page .toolbar, .preview-page .page-head { flex-wrap: wrap; }
-.preview-page .toolbar > * { min-width: 0; max-width: 100%; }
-.preview-page .toolbar select { max-width: min(360px, 100%); }
-.main-preview { overflow-wrap: anywhere; }
-.main-preview summary { cursor: pointer; }
-.main-preview summary .row { margin: 6px 0 0 16px; }
-.attempt-group { border-top: 1px solid var(--line); padding: 14px 0; margin-top: 12px; }
+/* 任务中心 */
+.center-page .page-head { align-items: center; flex-wrap: wrap; }
+.center-tabs { display: grid; grid-template-columns: repeat(9,minmax(0,1fr)); gap: 6px; margin-bottom: 16px; }
+.center-tabs button { text-align: left; padding: 10px 12px; color: var(--muted); border-color: var(--line); font-size: 13px; }
+.center-tabs b { display: block; margin-top: 6px; font-size: 21px; color: var(--text); font-variant-numeric: tabular-nums; }
+.center-tabs button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.center-tabs button[aria-pressed="true"], .center-tabs button[aria-pressed="true"] b { color: var(--accent); }
+.center-tools { display: grid; grid-template-columns: 2fr 1.6fr 1fr 1fr; gap: 10px; }
+.center-tools > * { min-width: 0; }
+.center-count { margin: 12px 0; }
+.main-task { overflow-wrap: anywhere; padding: 0; margin-bottom: 10px; }
+.main-task summary { cursor: pointer; }
+.main-task > summary { padding: 16px 18px; list-style: none; }
+.main-task > summary::-webkit-details-marker { display: none; }
+.main-task > summary:hover { background: #fafbfe; border-radius: var(--radius); }
+.main-line { display: grid; align-items: center; grid-template-columns: 12px minmax(0,1fr) 160px 110px; gap: 16px; }
+.main-line::before { content: ""; height: 7px; width: 7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.main-task[open] .main-line::before { transform: rotate(45deg); }
+.main-title strong { font-size: 15px; font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.main-title .row { margin-top: 5px; gap: 4px 12px; }
+.main-state { display: grid; justify-items: end; gap: 4px; }
+.main-state small { color: var(--muted); }
+.state-completed { color:var(--ok); background:var(--ok-soft); }
+.state-running, .state-validating, .state-reviewing { color:var(--run); background:var(--run-soft); }
+.state-attention { color:var(--warn); background:var(--warn-soft); }
+.state-abnormal { color:var(--bad); background:var(--bad-soft); }
+.state-unverified { color:var(--muted); background:var(--bg); }
+.unit-progress progress { display: block; width: 100%; height: 8px; margin-top: 4px; accent-color: var(--accent); }
+.main-content { border-top: 1px solid var(--line); padding: 14px 18px; }
+.unit-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(290px,100%),1fr)); gap: 12px; margin: 14px 0; }
+.unit-card { border: 1px solid var(--line); border-radius: 8px; padding: 14px; min-width: 0; }
+.unit-card .card-head { margin-bottom: 8px; }
+.unit-card details, .control-attempts { margin-top: 10px; color: var(--muted); font-size: 13px; }
+.match { background: var(--accent-soft); border-color: var(--accent); }
 .attempt-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 6px 0; }
 .attempt-links { flex-basis: 100%; }
+@media (max-width: 900px) {
+  .center-tabs { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .center-tabs button { display: flex; align-items: center; justify-content: space-between; padding: 8px; }
+  .center-tabs b { font-size: 16px; margin-top: 0; }
+}
 @media (max-width: 650px) {
   header { gap: 12px; padding: 0 12px; }
   header h1 { flex-shrink: 0; }
   nav { overflow-x: auto; white-space: nowrap; }
-  .preview-page .toolbar > * { flex: 1 0 100%; }
-  .main-preview { padding: 14px; }
+  main { padding: 18px 12px 48px; }
+  .center-tools { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .main-task > summary, .main-content { padding: 12px; }
+  .main-line { grid-template-columns: 10px minmax(0,1fr) auto; gap: 8px; }
+  .main-line::before { grid-row: 1; }
+  .unit-progress { grid-area: 2 / 2 / 3 / 4; }
+  .main-state { grid-area: 1 / 3; }
+  .center-page .page-head .row { gap: 6px; }
+  .center-page .page-head .row > * { padding-inline: 10px; }
 }

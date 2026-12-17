@@ -159,9 +159,48 @@ def _lead_delivery(main, attempts, metas, results, mains, root):
             return {"status": "lost", "missing": tid}
         return results[tid]
 
-    state = lifecycle.delivery(root / lead["task_id"], results[lead["task_id"]], read_status)
+    details = {}
+    state = lifecycle.delivery(root / lead["task_id"], results[lead["task_id"]], read_status, details)
     return {"delivery": state, "lead_id": lead["task_id"], "lead_worker": lead["worker"],
-            "lead_created_at": lead["created_at"]}
+            "lead_created_at": lead["created_at"], "current_id": details["latest_lead_id"],
+            "review_id": details["latest_review_id"], "review_skipped": details["latest_review_skipped"]}
+
+
+def _center(row, metas, results):
+    """待办只来自当前主控和审查。子任务阻塞时其他任务仍可运行。"""
+    from .progress import summarize
+    attempts = row["attempts"]
+    row.update(summarize(attempts, metas, results))
+    progress = row["progress"]
+    delivery = row["delivery"]
+    current = row.get("current_id") or attempts[-1]["task_id"]
+    row["current_id"] = current
+    result = results.get(current, {})
+    review = results.get(row.get("review_id"), {})
+    row["needs_attention"] = attention = bool(delivery == "needs_human" or
+        result.get("needs_human") or review.get("needs_human"))
+    running = delivery in ("running", "fixing") or (not delivery and result.get("status") == "running")
+    row["is_running"] = bool(running or progress["running"])
+    row["error"] = str(review.get("error") or result.get("error") or "")[:240]
+    if attention:
+        state = "attention"
+    elif delivery in ("validating", "reviewing"):
+        state = delivery
+    elif row["is_running"]:
+        state = "running"
+    elif (delivery or result.get("status")) in ("failed", "rejected", "lost", "timeout", "cancelled") or progress["blocked"]:
+        state = "abnormal"
+    elif (delivery == "passed" and review.get("verdict_value") == "pass"
+          and progress["done"] == progress["required"]):
+        state = "completed"
+    else:
+        state = "unverified"
+    row["state"] = state
+    for unit in row["units"]:
+        meta = metas[unit["task_id"]]
+        unit["branch"] = "agent/" + unit["task_id"] if meta.get("isolated_child") else None
+        dependencies = meta.get("depends_on")
+        unit["depends_on"] = dependencies if isinstance(dependencies, list) else []
 
 
 def _archives(home):
@@ -176,7 +215,7 @@ def _archives(home):
 
 def rebuild(settings, *, search=""):
     root = settings.home / "tasks"
-    return _project(root, *_read(root), _archives(settings.home), search)
+    return _project(root, *_read(root), _archives(settings.home), search, center=True)
 
 
 def statistics_snapshot(settings):
@@ -187,7 +226,7 @@ def statistics_snapshot(settings):
     return index["tasks"], ((root / tid, metas[tid], result) for tid, result in results.items())
 
 
-def _project(root, metas, results, errors, archived, search):
+def _project(root, metas, results, errors, archived, search, *, center=False):
     mains, units, refs = _resolve(metas, results, errors)
     groups = defaultdict(list)
     matches = set()
@@ -195,9 +234,13 @@ def _project(root, metas, results, errors, archived, search):
         meta, result = metas[tid], results[tid]
         created = meta.get("created_at")
         prompt = str(meta.get("prompt") or "").strip()
-        if search and (search in tid.casefold() or search in prompt.casefold()):
+        matched = bool(search and (search in tid.casefold() or search in prompt.casefold()))
+        if matched:
             matches.add(main)
+        finished = result.get("finished_at")
         groups[main].append({
+            "finished_at": finished if isinstance(finished, (int, float)) and math.isfinite(finished) else 0,
+            "matched": matched,
             "task_id": tid, "unit_id": units.get(tid), "role": _role(meta),
             "worker": str(meta["worker"]), "status": result["status"],
             "created_at": created if isinstance(created, (int, float)) and math.isfinite(created) else 0,
@@ -222,10 +265,12 @@ def _project(root, metas, results, errors, archived, search):
             "prompt": str(meta.get("original_prompt") or meta.get("prompt") or "").strip()[:160],
             "archived": main in archived, "direct": _role(meta) == "worker",
             "unit_count": len({a["unit_id"] for a in attempts if a["unit_id"]}),
-            "updated_at": attempts[-1]["created_at"], "attempts": attempts,
+            "updated_at": max(max(a["created_at"], a["finished_at"]) for a in attempts), "attempts": attempts,
             "flagged": has_flag,
             **_lead_delivery(main, attempts, metas, results, mains, root),
         })
+        if center:
+            _center(rows[-1], metas, results)
     rows.sort(key=lambda row: (row["updated_at"], row["main_id"]), reverse=True)
     return {"tasks": rows, "projects": sorted(projects),
             "exceptions": [{"task_id": k, "reason": errors[k]} for k in sorted(errors)],
@@ -234,20 +279,75 @@ def _project(root, metas, results, errors, archived, search):
                        "archived": len(archived.intersection(groups)), "flagged": flagged}}
 
 
-def query(settings, *, q="", project="", scope="active", offset=0, limit=30):
-    if scope not in ("active", "archived", "all", "flagged") or offset < 0 or not 1 <= limit <= 100:
+_SCOPES = ("active", "archived", "all", "flagged")
+_STATES = ("running", "attention", "validating", "reviewing", "completed", "abnormal", "unverified")
+_FACETS = ("active", "archived", *_STATES)
+_STATE_FACETS = frozenset(_STATES) - {"running", "attention"}
+
+
+def _bound(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("筛选或分页参数无效")
+    return value
+
+
+def _matches_state(row, state):
+    if state == "attention":
+        return row["needs_attention"]
+    if state == "running":
+        return row["is_running"]
+    return row["state"] == state
+
+
+def _in_scope(row, scope):
+    if scope != "all" and row["archived"] != (scope == "archived"):
+        return False
+    return scope != "flagged" or row["flagged"]
+
+
+def _facets(rows):
+    facets = dict.fromkeys(_FACETS, 0)
+    for row in rows:
+        if row["archived"]:
+            facets["archived"] += 1
+            continue
+        facets["active"] += 1
+        if row["is_running"]:
+            facets["running"] += 1
+        if row["needs_attention"]:
+            facets["attention"] += 1
+        state = row["state"]
+        if state in _STATE_FACETS:
+            facets[state] += 1
+    return facets
+
+
+def query(settings, *, q="", project="", scope="active", offset=0, limit=30,
+          lead="", state="", since=None, until=None):
+    since, until = _bound(since), _bound(until)
+    if scope not in _SCOPES or state not in ("", *_STATES) or offset < 0 or not 1 <= limit <= 100:
         raise ValueError("筛选或分页参数无效")
     index = rebuild(settings, search=q.strip().casefold())
-    rows = []
+    # facets 在状态和 scope 之前计数。project_counts 含这两者，但不按项目收窄。
+    facet_rows, counted = [], []
     for row in index["tasks"]:
-        if scope != "all" and row["archived"] != (scope == "archived"):
+        if lead and row["lead_worker"] != lead:
             continue
-        if scope == "flagged" and not row["flagged"]:
+        updated = row["updated_at"]
+        if (since is not None and updated < since) or (until is not None and updated >= until):
             continue
-        if project and row["project"] != project:
-            continue
-        rows.append(row)
-    return {**index, "total": len(rows), "tasks": rows[offset:offset + limit]}
+        if not project or row["project"] == project:
+            facet_rows.append(row)
+        if _in_scope(row, scope) and (not state or _matches_state(row, state)):
+            counted.append(row)
+    project_counts = {}
+    for row in counted:
+        project_counts[row["project"]] = project_counts.get(row["project"], 0) + 1
+    rows = [row for row in counted if not project or row["project"] == project]
+    return {**index, "total": len(rows), "tasks": rows[offset:offset + limit],
+            "facets": _facets(facet_rows), "project_counts": project_counts}
 
 
 def set_archived(settings, main_id, archived):

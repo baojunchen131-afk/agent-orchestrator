@@ -128,3 +128,42 @@ def test_reverse_link_points_to_wrong_attempt(tmp_path):
     record(tmp_path, 3, "review", review_of=key(2))
     index = main_tasks.rebuild(SimpleNamespace(home=tmp_path))
     assert index["exceptions"] == [{"task_id": key(3), "reason": "双向关联指向不同执行"}]
+
+
+def test_center_separates_decisions_from_execution_and_retry(tmp_path):
+    s = SimpleNamespace(home=tmp_path)
+    record(tmp_path, 1, "lead", {"needs_human": True})
+    record(tmp_path, 2, result={"status": "failed"}, parent_id=key(1))
+    record(tmp_path, 3, parent_id=key(1), retry_of=key(2))
+    record(tmp_path, 4, result={"status": "running"}, parent_id=key(1))
+    record(tmp_path, 5, result={"status": "failed"}, parent_id=key(1), optional=True)
+    record(tmp_path, 6, "lead", {"status": "running"})
+    record(tmp_path, 7, result={"needs_human": True}, parent_id=key(6))
+    tasks = main_tasks.query(s, state="attention")
+    row, = tasks["tasks"]
+    assert row["main_id"] == key(1)
+    assert tasks["facets"]["running"] == 2 and tasks["facets"]["attention"] == 1
+    assert row["is_running"] and row["needs_attention"]
+    assert row["progress"]["required"] == 2 and row["progress"]["done"] == 1
+    assert row["progress"]["percent"] == 50 and len(row["units"]) == 3
+    assert row["units"][0]["attempt_count"] == 2
+
+
+def test_center_requires_review_for_completion_and_ignores_old_flags(tmp_path):
+    s = SimpleNamespace(home=tmp_path)
+    record(tmp_path, 1, "lead", {"needs_human": True})
+    record(tmp_path, 2, "lead", {"review_id": key(3), "validation": "passed"}, continue_of=key(1))
+    record(tmp_path, 3, "review", {"verdict_value": "pass"}, review_of=key(2))
+    record(tmp_path, 4, "lead", {"validation": "passed", "review_skipped": "独立审查已关闭"})
+    record(tmp_path, 5)
+    data = main_tasks.query(s)
+    assert data["facets"]["attention"] == 0 and data["counts"]["flagged"] == 1
+    assert data["facets"]["completed"] == 1 and data["facets"]["unverified"] == 2
+    assert all(row["progress"]["percent"] is None for row in data["tasks"])
+
+
+def test_center_direct_request_for_input_is_not_completed(tmp_path):
+    record(tmp_path, 1, result={"needs_human": True})
+    data = main_tasks.query(SimpleNamespace(home=tmp_path), state="attention")
+    task, = data["tasks"]
+    assert task["direct"] and task["current_id"] == key(1) and task["state"] == "attention"

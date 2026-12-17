@@ -94,13 +94,19 @@ test("main preview groups retries and links every attempt to its original record
   const code = source.slice(source.indexOf("function mainCard("), source.indexOf("function viewMainTasks("));
   const h = (tag, attrs, ...children) => ({tag, attrs, children: children.flat()});
   const helper = x => x;
-  const render = vm.runInNewContext(code + "\nmainCard", {h, actorName:helper, badge:helper, fmtShort:helper, shortPath:helper});
+  const render = vm.runInNewContext(code + "\nmainCard", {h, actorName:helper, badge:helper, fmtShort:helper, fmtTime:helper,
+    shortPath:helper, workerTag:helper, centerLabels:{attention:"待我处理"}, STATUS_CN:{running:"执行中"}});
   const attempts = ["lead", "job", "retry"].map((id, i) => ({
     task_id:id, unit_id:i ? "job" : null, role:i ? "worker" : "lead", prompt:id, links:{}
   }));
-  const card = render({main_id:"lead", attempts, unit_count:1}, true, () => {});
+  const card = render({main_id:"lead", attempts, unit_count:1, state:"attention", needs_attention:true, lead_id:"lead",
+    progress:{required:1, done:0, percent:0, running:1}, units:[
+      {task_id:"retry", unit_id:"job", status:"running", title:"重试", attempt_count:2}]}, true, () => {});
   assert.equal(card.attrs.open, true);
-  assert.equal(card.children.filter(c => c.tag === "section").length, 2);
+  assert.equal(JSON.stringify(card).match(/"tag":"section"/g).length, 1);
+  assert.match(JSON.stringify(card), /必需任务 0\/1/);
+  assert.match(JSON.stringify(card), /待我处理/);
+  assert.match(JSON.stringify(card), /1 项执行中/);
   const text = JSON.stringify(card);
   for (const id of ["lead", "job", "retry"]) assert.ok(text.includes("#/tasks/" + id));
 });

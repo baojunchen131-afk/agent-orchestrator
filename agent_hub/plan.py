@@ -162,7 +162,7 @@ def _report(task_dir: Path, meta: dict) -> str:
 
 def build(root: Path, chain: str) -> dict:
     """从任务记录生成计划内容（不含修订号和补充需求的合并）。"""
-    from . import hub, lifecycle
+    from . import hub, lifecycle, progress
     metas: dict[str, dict] = {}
     for d in root.iterdir():
         if d.is_dir() and hub.TASK_ID_RE.match(d.name):
@@ -225,13 +225,15 @@ def build(root: Path, chain: str) -> dict:
     for s in subtasks:
         s["resolved"] = s["task_id"] in resolved
         s["superseded_by"] = sorted(o["task_id"] for o in subtasks if o["retry_of"] == s["task_id"]) or None
-    required = [s for s in subtasks if not s["optional"]]
-    running = [s["task_id"] for s in subtasks if s["status"] == "running"]
-    blocking = [s["task_id"] for s in required if not s["resolved"] and s["status"] != "running"]
+    # 计划保留每次执行，进度和阻塞项按任务中心的逻辑子任务口径计算。
+    units = progress.summarize(rounds + subtasks, metas, statuses)["units"]
+    required = [unit for unit in units if not unit["optional"]]
+    running = [unit["task_id"] for unit in units if unit["status"] == "running"]
+    blocking = [unit["task_id"] for unit in required if not unit["done"] and unit["status"] != "running"]
     counts: dict[str, int] = {}
     for s in subtasks:
         counts[s["status"]] = counts.get(s["status"], 0) + 1
-    done = sum(1 for s in required if s["resolved"])
+    done = sum(unit["done"] for unit in required)
 
     root_meta = metas[chain]
     latest = rounds[-1] if rounds else None
@@ -256,7 +258,7 @@ def build(root: Path, chain: str) -> dict:
     elif current and current["resumable"]:
         next_step = "主控因网络中断退出，子任务保留；继续该任务即可接管"
     elif blocking:
-        next_step = "必需子任务未成功：" + ", ".join(blocking) + "，需要重试或标为可选"
+        next_step = "必需子任务未成功：" + ", ".join(blocking) + "，请检查执行结果和合入情况"
     elif human:
         next_step = "等待用户决定，决定后继续任务并写入补充要求"
     elif current and current["delivery"] == "passed":
@@ -411,7 +413,7 @@ def render(plan: dict) -> str:
         lines += [f"- 风险：{x}" for x in stage.get("risks") or []]
     percent = f"（{p['percent']}%）" if p["percent"] is not None else ""
     lines += ["", "## 进度", "",
-              f"- 必需子任务完成 {p['required_done']}/{p['required']}{percent}，共 {p['total']} 个子任务",
+              f"- 必需子任务完成 {p['required_done']}/{p['required']}{percent}，共 {p['total']} 次子任务执行",
               "- 状态分布：" + (", ".join(f"{k} {v}" for k, v in sorted(p["by_status"].items())) or "无"),
               f"- 运行中：{', '.join(p['running']) or '无'}",
               f"- 阻断交付：{', '.join(p['blocking']) or '无'}",

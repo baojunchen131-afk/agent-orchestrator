@@ -100,7 +100,7 @@ function every(ms, fn) { timers.push(setInterval(fn, ms)); }
 function clearTimers() { timers.forEach(clearInterval); timers = []; }
 
 const app = document.getElementById("app");
-const routes = { overview: viewOverview, tasks: viewTasks, mains: viewMainTasks, task: viewTask, new: viewNew, config: viewConfig, steering: viewSteering };
+const routes = { overview: viewOverview, tasks: viewMainTasks, executions: viewTasks, mains: viewMainTasks, task: viewTask, new: viewNew, config: viewConfig, steering: viewSteering };
 
 function route() {
   clearTimers();
@@ -108,7 +108,7 @@ function route() {
   let name = parts[0] || "overview";
   if (name === "tasks" && parts[1]) name = "task";
   document.querySelectorAll("nav a").forEach((a) =>
-    a.classList.toggle("active", a.dataset.tab === (name === "task" || name === "mains" ? "tasks" : name)));
+    a.classList.toggle("active", a.dataset.tab === (name === "task" || name === "mains" || name === "executions" ? "tasks" : name)));
   app.replaceChildren();
   if (!TOKEN()) {
     app.append(h("div", { class: "card bad" }, "缺少访问 token。请用 agent-hub-web 启动时打印的完整地址打开页面。"));
@@ -196,21 +196,43 @@ function renderOverview(box, data) {
     h("div", { class: "grid grid-2" }, chart, envCard));
 }
 
-// 独立的归并预览。执行状态与历史人工标记不代表最终交付结论。
+// 任务中心。保留筛选和展开位置，便于从执行详情返回。
+const centerFilters = {q:"", project:"", lead:"", days:"", tab:"active", offset:0};
+const expandedMains = new Set();
+const centerLabels = {active:"全部", running:"执行中", attention:"待我处理", validating:"验收中",
+  reviewing:"审查中", completed:"已完成", abnormal:"异常", unverified:"未验收", archived:"已归档"};
+
 function mainCard(row, expanded, reload) {
-  const units = new Map();
+  const byUnit = new Map(), roles = {planner:"规划", lead:"主控", review:"审查", worker:"执行"};
+  const link = (id, text) => h("a", {href:"#/tasks/" + encodeURIComponent(id)}, text);
   for (const a of row.attempts) {
-    const key = a.unit_id || "control";
-    if (!units.has(key)) units.set(key, []);
-    units.get(key).push(a);
+    if (!byUnit.has(a.unit_id)) byUnit.set(a.unit_id, []);
+    byUnit.get(a.unit_id).push(a);
   }
-  const roles = {planner:"规划", lead:"主控", review:"审查", worker:"执行"};
-  const attempt = a => h("div", {class:"attempt-line"},
+  const relation = {retry_of:"重试", parent_id:"主控", continue_of:"续跑", review_of:"审查对象", planner_id:"规划",
+    review_id:"审查来源", supervisor_id:"规划来源", autofix_id:"返工来源", adopts:"接管"};
+  const attempt = a => h("div", {class:"attempt-line" + (a.matched ? " match" : "")},
     badge(a.status), h("span", {}, roles[a.role] || a.role, " · ", actorName(a.worker)),
-    h("a", {href:"#/tasks/" + encodeURIComponent(a.task_id), title:a.prompt}, a.task_id),
-    h("span", {class:"muted small"}, fmtShort(a.created_at)),
+    link(a.task_id, a.task_id), h("span", {class:"muted small"}, fmtShort(a.created_at)),
     a.needs_human ? h("span", {class:"pill pill-warn"}, "曾标记人工处理") : null,
-    h("div", {class:"muted small attempt-links"}, Object.entries(a.links).map(([k,v]) => k + " → " + v).join(" · ") || "首次执行"));
+    h("div", {class:"muted small attempt-links"}, Object.entries(a.links).filter(([k]) => relation[k]).map(([k,v]) => relation[k] + " " + v).join(" · ") || "首次执行"));
+  const unitCard = unit => {
+    const items = byUnit.get(unit.unit_id) || [];
+    const matched = items.some(a => a.matched);
+    const waiting = unit.status === "succeeded" && !unit.done;
+    const label = unit.needs_human ? "待主控处理" : unit.done ? "已完成" :
+      waiting ? (unit.error ? "未合入" : unit.optional ? "执行成功 · 未验收" : "待确认") : STATUS_CN[unit.status] || unit.status;
+    return h("section", {class:"unit-card" + (matched ? " match" : "")},
+      h("div", {class:"card-head"}, workerTag(unit.worker),
+        h("span", {class:"badge s-" + (unit.needs_human || waiting ? "timeout" : unit.status)}, label)),
+      h("h3", {}, unit.optional ? "可选 · " : "", unit.title || unit.unit_id),
+      unit.error ? h("p", {class:"warn"}, unit.error) : null,
+      unit.branch ? h("div", {class:"muted small mono"}, unit.branch) : null,
+      unit.depends_on?.length ? h("div", {class:"muted small"}, "依赖 ", unit.depends_on.join("、")) : null,
+      h("div", {class:"row small"}, link(unit.task_id, unit.status === "running" ? "查看进度" : "结果与日志"),
+        h("span", {class:"muted"}, fmtShort(items.at(-1)?.created_at))),
+      h("details", {open:matched, "data-attempts":unit.unit_id}, h("summary", {}, unit.attempt_count + " 次执行"), ...items.map(attempt)));
+  };
   const archive = h("button", {onclick:async () => {
     archive.disabled = true;
     try {
@@ -220,61 +242,104 @@ function mainCard(row, expanded, reload) {
     } catch (e) { toast(e.message, true); }
     finally { archive.disabled = false; }
   }}, row.archived ? "恢复显示" : "归档");
-  return h("details", {class:"card main-preview", open:expanded},
-    h("summary", {}, h("strong", {}, row.prompt || row.main_id),
-      h("div", {class:"row muted small"}, h("span", {title:row.project}, shortPath(row.project)),
-        row.delivery ? deliveryBadge(row) : null,
-        row.direct ? "直接执行 · 未经主控验收" : row.unit_count + " 个逻辑子任务",
-        row.attempts.length + " 条执行", fmtShort(row.updated_at),
-        row.flagged ? h("span", {class:"pill pill-warn"}, "含历史人工标记") : null)),
-    ...Array.from(units, ([key, items]) => h("section", {class:"attempt-group"},
-      h("h3", {}, key === "control" ? "规划、主控与审查" : items[0].prompt || key),
-      ...items.map(attempt))),
-    h("div", {class:"row"}, archive, h("span", {class:"muted small"}, "只改变列表显示，不停止执行或删除记录。")));
+  const p = row.progress, controls = row.attempts.filter(a => !a.unit_id || row.direct);
+  const note = row.delivery === "reviewed" ? "审查通过，未验证测试" :
+    row.delivery === "passed" && row.state === "unverified" ? "未确认终审或集成" :
+    row.delivery === "rejected" ? "审查驳回" : row.delivery === "fixing" ? "返工中" :
+    row.direct ? "直接执行 · " + STATUS_CN[row.attempts.at(-1).status] :
+    !row.lead_id ? "规划 · " + STATUS_CN[row.attempts.at(-1).status] : "";
+  return h("details", {class:"card main-task", open:expanded, "data-main":row.main_id},
+    h("summary", {}, h("div", {class:"main-line"},
+      h("div", {class:"main-title"}, h("strong", {}, row.prompt || row.main_id),
+        h("div", {class:"row muted small"}, h("span", {title:row.project}, shortPath(row.project)),
+          row.lead_worker ? h("span", {}, actorName(row.lead_worker) + " 主控") : null,
+          note ? h("span", {}, note) : null, h("time", {title:fmtTime(row.updated_at)}, fmtShort(row.updated_at)))),
+      h("div", {class:"unit-progress small"}, p.required ?
+        [h("span", {}, `必需任务 ${p.done}/${p.required} · ${p.percent}%`),
+          h("progress", {max:p.required, value:p.done, "aria-label":"必需子任务完成进度"})] :
+        h("span", {class:"muted"}, row.units.length ? "仅可选任务" : row.attempts.length + " 条执行")),
+      h("div", {class:"main-state"}, h("span", {class:"pill state-" + row.state}, centerLabels[row.state]),
+        p.running ? h("small", {}, p.running + " 项执行中") : null,
+        p.blocked ? h("small", {class:"warn"}, p.blocked + " 项阻塞") : null))),
+    h("div", {class:"main-content"},
+      h("div", {class:"row"}, link(row.needs_attention && row.lead_id ? row.lead_id : row.current_id,
+        row.needs_attention ? "查看待决定事项" : "查看任务详情"),
+        row.review_id ? link(row.review_id, "查看审查") : null,
+        h("span", {class:"muted small mono"}, row.main_id), h("span", {class:"spacer"}), archive),
+      row.error ? h("p", {class:"warn"}, row.error) : null,
+      row.units.length ? h("div", {class:"unit-grid"}, row.units.map(unitCard)) : null,
+      h("details", {class:"control-attempts", "data-attempts":"control-" + row.main_id, open:controls.some(a=>a.matched)},
+        h("summary", {}, row.direct ? "直接执行记录" : "规划、主控与审查", " · ", controls.length),
+        ...controls.map(attempt))));
 }
 
 function viewMainTasks() {
-  const q = h("input", {class:"search", type:"search", placeholder:"搜索主任务、子任务或执行 ID"});
-  const scope = h("select", {"aria-label":"显示范围"}, ...Object.entries({
-    active:"未归档", flagged:"含历史人工标记（未归档）", archived:"已归档", all:"全部记录"
-  }).map(([value, label]) => h("option", {value}, label)));
-  const project = h("select", {"aria-label":"项目"}, h("option", {value:""}, "全部项目"));
-  const counts = h("p", {class:"muted"}), body = h("div"), pager = h("div", {class:"row"});
-  let offset = 0, serial = 0, timer;
-  const limit = 20;
-  async function load(start = offset) {
+  const f = centerFilters, limit = 20;
+  const select = (label, options) => h("select", {"aria-label":label},
+    Object.entries(options).map(([value, text]) => h("option", {value}, text)));
+  const q = h("input", {type:"search", value:f.q, placeholder:"搜索需求、子任务或执行 ID", "aria-label":"搜索任务"});
+  const project = select("项目", {"":"全部项目"});
+  const lead = select("主控", {"":"全部主控", kiro:"Kiro", codex:"Codex", claude:"百炼"});
+  const days = select("更新时间", {"":"全部时间", 1:"近 24 小时", 7:"近 7 天", 30:"近 30 天"});
+  lead.value = f.lead;
+  days.value = f.days;
+  const tabs = h("div", {class:"center-tabs"}), body = h("div"), pager = h("div", {class:"row"});
+  const info = h("div", {class:"muted small center-count", "aria-live":"polite"}, "正在汇总任务…");
+  let serial = 0, timer, previous = "";
+  function toggle(e) {
+    if (!e.target.dataset.main || !e.target.isConnected || f.q.trim() || f.tab === "attention") return;
+    if (e.target.open) expandedMains.add(e.target.dataset.main);
+    else expandedMains.delete(e.target.dataset.main);
+  }
+  body.addEventListener("toggle", toggle, true);
+  async function load(start = f.offset, auto = false) {
     const request = ++serial;
-    const params = new URLSearchParams({q:q.value, scope:scope.value, project:project.value, offset:start, limit});
+    const scope = f.tab === "archived" ? "archived" : "active";
+    const state = ["active","archived"].includes(f.tab) ? "" : f.tab;
+    const params = new URLSearchParams({q:f.q, project:f.project, lead:f.lead, scope, state, offset:start, limit});
+    if (f.days) params.set("since", Math.floor(Date.now()/1000) - Number(f.days)*86400);
     try {
       const data = await api("/api/main-tasks?" + params);
-      if (request !== serial) return;
+      if (request !== serial || !body.isConnected) return;
       if (start && start >= data.total) return load(Math.max(0, start - limit));
-      offset = start;
-      const chosen = project.value;
-      project.replaceChildren(h("option", {value:""}, "全部项目"),
-        ...data.projects.map(p => h("option", {value:p}, p)));
-      project.value = chosen;
-      const c = data.counts;
-      counts.textContent = `全部 ${c.records} 条执行 · ${c.assigned} 条归入 ${c.main} 个主任务 · ${c.exceptions} 条关联待核对 · ${c.archived} 个已归档`;
-      const exceptions = data.exceptions.length ? [h("details", {class:"card main-preview"},
+      f.offset = start;
+      const snapshot = JSON.stringify(data);
+      if (auto && snapshot === previous) return;
+      previous = snapshot;
+      project.replaceChildren(h("option", {value:""}, "全部项目"), ...data.projects.map(path =>
+        h("option", {value:path}, path + "（" + (data.project_counts[path] || 0) + "）")));
+      project.value = f.project;
+      tabs.replaceChildren(...Object.entries(centerLabels).map(([id, title]) =>
+        h("button", {"aria-pressed":id === f.tab ? "true" : "false", onclick:()=>{ f.tab=id; load(0); }},
+          h("span", {}, title), h("b", {}, data.facets[id]))));
+      info.textContent = `当前 ${data.total} 个主任务 · 全库 ${data.counts.records} 条执行 · 执行中与待我处理可重叠`;
+      const exceptions = data.exceptions.length ? [h("details", {class:"card main-task"},
         h("summary", {class:"warn"}, "全局关联待核对 · " + data.exceptions.length),
         ...data.exceptions.map(e => h("p", {}, h("a", {href:"#/tasks/" + encodeURIComponent(e.task_id)}, e.task_id), " · ", e.reason)))] : [];
-      body.replaceChildren(...exceptions, ...data.tasks.map(row => mainCard(row, !!q.value.trim(), load)));
+      const opened = new Set(Array.from(body.querySelectorAll("details[data-attempts][open]"), el=>el.dataset.attempts));
+      body.replaceChildren(...exceptions, ...data.tasks.map(row => mainCard(row,
+        expandedMains.has(row.main_id) || !!f.q.trim() || f.tab === "attention", load)));
+      for (const el of body.querySelectorAll("details[data-attempts]")) {
+        if (opened.has(el.dataset.attempts)) el.open = true;
+      }
       if (!data.total) body.append(h("p", {class:"card muted"}, "当前筛选下没有主任务"));
-      pager.replaceChildren(h("button", {disabled:!offset, onclick:() => load(offset-limit)}, "上一页"),
-        h("span", {}, `第 ${Math.floor(offset/limit)+1} 页 · 共 ${data.total} 个主任务`),
-        h("button", {disabled:offset+limit >= data.total, onclick:() => load(offset+limit)}, "下一页"));
+      pager.replaceChildren(h("button", {disabled:!start, onclick:()=>load(start-limit)}, "上一页"),
+        h("span", {}, `第 ${Math.floor(start/limit)+1} 页 · 共 ${data.total} 个主任务`),
+        h("button", {disabled:start+limit >= data.total, onclick:()=>load(start+limit)}, "下一页"));
     } catch(e) {
-      if (request === serial) toast(e.message, true);
+      if (request === serial) { previous=""; info.textContent = "加载失败，点击刷新重试。"; toast(e.message,true); }
     }
   }
-  for (const el of [scope, project]) el.addEventListener("change", () => load(0));
-  q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => load(0), 250); });
-  app.append(h("div", {class:"preview-page"},
-    pageHead("主任务预览", "按任务关联归并。展开查看每次执行及其来源，历史标记仅供核对。",
-      h("button", {onclick:() => load()}, "刷新"), h("a", {class:"btn", href:"#/tasks"}, "原始执行列表")),
-    counts, h("div", {class:"toolbar"}, q, project, scope), body, pager));
+  for (const [key, el] of Object.entries({project,lead,days})) el.addEventListener("change", () => {
+    f[key] = el.value; load(0);
+  });
+  q.addEventListener("input", () => { clearTimeout(timer); timer=setTimeout(()=>{ if(q.isConnected){f.q=q.value; load(0);} },250); });
+  app.append(h("div", {class:"center-page"},
+    pageHead("任务中心", null, h("a", {class:"btn", href:"#/executions"}, "原始执行列表"),
+      h("button", {onclick:()=>load()}, "刷新"), h("a", {class:"btn primary", href:"#/new"}, "派发任务")),
+    tabs, h("div", {class:"center-tools"}, q, project, lead, days), info, body, pager));
   load();
+  every(8000, () => { if (!document.hidden && !body.querySelector("button:disabled")) load(f.offset, true); });
 }
 
 // ---------- 任务列表 ----------
@@ -306,7 +371,7 @@ function viewTasks() {
   let debounce;
   q.addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(load, 300); });
   app.append(
-    pageHead("任务", null, h("a", { class: "btn", href: "#/mains" }, "主任务预览"), h("a", { class: "btn primary", href: "#/new" }, "派发任务")),
+    pageHead("原始执行列表", null, h("a", { class: "btn", href: "#/tasks" }, "任务中心"), h("a", { class: "btn primary", href: "#/new" }, "派发任务")),
     h("div", { class: "toolbar" }, q, worker, status),
     h("div", { class: "card flush" }, h("table", {}, h("thead", {}, h("tr", {}, ["状态", "worker", "任务", "任务 ID", "会话 ID", "目录", "来源", "创建时间", "耗时"].map((x) => h("th", { class: "nowrap" }, x)))), tbody)));
   load();

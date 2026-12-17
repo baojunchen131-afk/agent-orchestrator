@@ -112,9 +112,20 @@ async def overview(request, settings):
 @handler
 async def main_list(request, settings):
     qp = request.query_params
-    return await asyncio.to_thread(main_tasks.query, settings, q=qp.get("q", ""), project=qp.get("project", ""),
-                                   scope=qp.get("scope", "active"), offset=int(qp.get("offset", 0)),
-                                   limit=int(qp.get("limit", 30)))
+
+    def epoch(name):
+        raw = qp.get(name, "")
+        if raw == "":
+            return None
+        try:
+            return int(raw) if raw.lstrip("-").isdigit() else float(raw)
+        except ValueError:
+            raise ValueError("筛选或分页参数无效") from None
+
+    return await asyncio.to_thread(
+        main_tasks.query, settings, q=qp.get("q", ""), project=qp.get("project", ""),
+        scope=qp.get("scope", "active"), offset=int(qp.get("offset", 0)), limit=int(qp.get("limit", 30)),
+        lead=qp.get("lead", ""), state=qp.get("state", ""), since=epoch("since"), until=epoch("until"))
 
 
 @handler
