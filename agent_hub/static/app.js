@@ -100,7 +100,7 @@ function every(ms, fn) { timers.push(setInterval(fn, ms)); }
 function clearTimers() { timers.forEach(clearInterval); timers = []; }
 
 const app = document.getElementById("app");
-const routes = { overview: viewOverview, tasks: viewTasks, task: viewTask, new: viewNew, config: viewConfig, steering: viewSteering };
+const routes = { overview: viewOverview, tasks: viewTasks, mains: viewMainTasks, task: viewTask, new: viewNew, config: viewConfig, steering: viewSteering };
 
 function route() {
   clearTimers();
@@ -108,7 +108,7 @@ function route() {
   let name = parts[0] || "overview";
   if (name === "tasks" && parts[1]) name = "task";
   document.querySelectorAll("nav a").forEach((a) =>
-    a.classList.toggle("active", a.dataset.tab === (name === "task" ? "tasks" : name)));
+    a.classList.toggle("active", a.dataset.tab === (name === "task" || name === "mains" ? "tasks" : name)));
   app.replaceChildren();
   if (!TOKEN()) {
     app.append(h("div", { class: "card bad" }, "缺少访问 token。请用 agent-hub-web 启动时打印的完整地址打开页面。"));
@@ -196,6 +196,86 @@ function renderOverview(box, data) {
     h("div", { class: "grid grid-2" }, chart, envCard));
 }
 
+// 独立的归并预览。执行状态与历史人工标记不代表最终交付结论。
+function mainCard(row, expanded, reload) {
+  const units = new Map();
+  for (const a of row.attempts) {
+    const key = a.unit_id || "control";
+    if (!units.has(key)) units.set(key, []);
+    units.get(key).push(a);
+  }
+  const roles = {planner:"规划", lead:"主控", review:"审查", worker:"执行"};
+  const attempt = a => h("div", {class:"attempt-line"},
+    badge(a.status), h("span", {}, roles[a.role] || a.role, " · ", actorName(a.worker)),
+    h("a", {href:"#/tasks/" + encodeURIComponent(a.task_id), title:a.prompt}, a.task_id),
+    h("span", {class:"muted small"}, fmtShort(a.created_at)),
+    a.needs_human ? h("span", {class:"pill pill-warn"}, "曾标记人工处理") : null,
+    h("div", {class:"muted small attempt-links"}, Object.entries(a.links).map(([k,v]) => k + " → " + v).join(" · ") || "首次执行"));
+  const archive = h("button", {onclick:async () => {
+    archive.disabled = true;
+    try {
+      await api("/api/main-tasks/" + encodeURIComponent(row.main_id) + "/archive",
+        {method:"POST", body:{archived:!row.archived}});
+      await reload();
+    } catch (e) { toast(e.message, true); }
+    finally { archive.disabled = false; }
+  }}, row.archived ? "恢复显示" : "归档");
+  return h("details", {class:"card main-preview", open:expanded},
+    h("summary", {}, h("strong", {}, row.prompt || row.main_id),
+      h("div", {class:"row muted small"}, h("span", {title:row.project}, shortPath(row.project)),
+        row.direct ? "直接执行 · 未经主控验收" : row.unit_count + " 个逻辑子任务",
+        row.attempts.length + " 条执行", fmtShort(row.updated_at),
+        row.flagged ? h("span", {class:"pill pill-warn"}, "含历史人工标记") : null)),
+    ...Array.from(units, ([key, items]) => h("section", {class:"attempt-group"},
+      h("h3", {}, key === "control" ? "规划、主控与审查" : items[0].prompt || key),
+      ...items.map(attempt))),
+    h("div", {class:"row"}, archive, h("span", {class:"muted small"}, "只改变列表显示，不停止执行或删除记录。")));
+}
+
+function viewMainTasks() {
+  const q = h("input", {class:"search", type:"search", placeholder:"搜索主任务、子任务或执行 ID"});
+  const scope = h("select", {"aria-label":"显示范围"}, ...Object.entries({
+    active:"未归档", flagged:"含历史人工标记（未归档）", archived:"已归档", all:"全部记录"
+  }).map(([value, label]) => h("option", {value}, label)));
+  const project = h("select", {"aria-label":"项目"}, h("option", {value:""}, "全部项目"));
+  const counts = h("p", {class:"muted"}), body = h("div"), pager = h("div", {class:"row"});
+  let offset = 0, serial = 0, timer;
+  const limit = 20;
+  async function load(start = offset) {
+    const request = ++serial;
+    const params = new URLSearchParams({q:q.value, scope:scope.value, project:project.value, offset:start, limit});
+    try {
+      const data = await api("/api/main-tasks?" + params);
+      if (request !== serial) return;
+      if (start && start >= data.total) return load(Math.max(0, start - limit));
+      offset = start;
+      const chosen = project.value;
+      project.replaceChildren(h("option", {value:""}, "全部项目"),
+        ...data.projects.map(p => h("option", {value:p}, p)));
+      project.value = chosen;
+      const c = data.counts;
+      counts.textContent = `全部 ${c.records} 条执行 · ${c.assigned} 条归入 ${c.main} 个主任务 · ${c.exceptions} 条关联待核对 · ${c.archived} 个已归档`;
+      const exceptions = data.exceptions.length ? [h("details", {class:"card main-preview"},
+        h("summary", {class:"warn"}, "全局关联待核对 · " + data.exceptions.length),
+        ...data.exceptions.map(e => h("p", {}, h("a", {href:"#/tasks/" + encodeURIComponent(e.task_id)}, e.task_id), " · ", e.reason)))] : [];
+      body.replaceChildren(...exceptions, ...data.tasks.map(row => mainCard(row, !!q.value.trim(), load)));
+      if (!data.total) body.append(h("p", {class:"card muted"}, "当前筛选下没有主任务"));
+      pager.replaceChildren(h("button", {disabled:!offset, onclick:() => load(offset-limit)}, "上一页"),
+        h("span", {}, `第 ${Math.floor(offset/limit)+1} 页 · 共 ${data.total} 个主任务`),
+        h("button", {disabled:offset+limit >= data.total, onclick:() => load(offset+limit)}, "下一页"));
+    } catch(e) {
+      if (request === serial) toast(e.message, true);
+    }
+  }
+  for (const el of [scope, project]) el.addEventListener("change", () => load(0));
+  q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => load(0), 250); });
+  app.append(h("div", {class:"preview-page"},
+    pageHead("主任务预览", "按任务关联归并。展开查看每次执行及其来源，历史标记仅供核对。",
+      h("button", {onclick:() => load()}, "刷新"), h("a", {class:"btn", href:"#/tasks"}, "原始执行列表")),
+    counts, h("div", {class:"toolbar"}, q, project, scope), body, pager));
+  load();
+}
+
 // ---------- 任务列表 ----------
 function viewTasks() {
   const worker = h("select", {}, h("option", { value: "" }, "全部 worker"), h("option", { value: "kiro" }, "kiro"), h("option", { value: "codex" }, "Codex"), h("option", { value: "dsh" }, "dsh"), h("option", { value: "workbuddy" }, "workbuddy"), h("option", { value: "claude" }, "claude-bailian"));
@@ -225,7 +305,7 @@ function viewTasks() {
   let debounce;
   q.addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(load, 300); });
   app.append(
-    pageHead("任务", null, h("a", { class: "btn primary", href: "#/new" }, "派发任务")),
+    pageHead("任务", null, h("a", { class: "btn", href: "#/mains" }, "主任务预览"), h("a", { class: "btn primary", href: "#/new" }, "派发任务")),
     h("div", { class: "toolbar" }, q, worker, status),
     h("div", { class: "card flush" }, h("table", {}, h("thead", {}, h("tr", {}, ["状态", "worker", "任务", "任务 ID", "会话 ID", "目录", "来源", "创建时间", "耗时"].map((x) => h("th", { class: "nowrap" }, x)))), tbody)));
   load();

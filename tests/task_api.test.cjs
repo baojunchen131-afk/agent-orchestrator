@@ -89,3 +89,18 @@ test("controller and executor selections preserve direct dispatch and random mod
     assert.equal(ctx.form.preferred.value, value);
   }
 });
+
+test("main preview groups retries and links every attempt to its original record", () => {
+  const code = source.slice(source.indexOf("function mainCard("), source.indexOf("function viewMainTasks("));
+  const h = (tag, attrs, ...children) => ({tag, attrs, children: children.flat()});
+  const helper = x => x;
+  const render = vm.runInNewContext(code + "\nmainCard", {h, actorName:helper, badge:helper, fmtShort:helper, shortPath:helper});
+  const attempts = ["lead", "job", "retry"].map((id, i) => ({
+    task_id:id, unit_id:i ? "job" : null, role:i ? "worker" : "lead", prompt:id, links:{}
+  }));
+  const card = render({main_id:"lead", attempts, unit_count:1}, true, () => {});
+  assert.equal(card.attrs.open, true);
+  assert.equal(card.children.filter(c => c.tag === "section").length, 2);
+  const text = JSON.stringify(card);
+  for (const id of ["lead", "job", "retry"]) assert.ok(text.includes("#/tasks/" + id));
+});
