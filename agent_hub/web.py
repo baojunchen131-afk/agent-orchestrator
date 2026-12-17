@@ -293,12 +293,6 @@ def main() -> None:
     parser.add_argument("--rotate-token", action="store_true", help="重新生成访问 token")
     args = parser.parse_args()
     token = load_or_create_token(rotate=args.rotate_token)
-    try:  # 重新判定旧任务的“待你决定”标记
-        n = hub.refresh_human_flags(config.load_settings())
-        if n:
-            print(f"agent-hub web: 清掉了 {n} 个旧任务的误报“待你决定”标记", flush=True)
-    except Exception as exc:  # noqa: BLE001
-        print(f"agent-hub web: 重新判定待决定标记失败：{exc}", flush=True)
     try:  # 给旧任务补上会话 id；失败不影响启动
         filled = hub.backfill_sessions(config.load_settings())
         if any(filled.values()):

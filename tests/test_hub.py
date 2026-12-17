@@ -1748,3 +1748,25 @@ def test_not_decision_filtered():
 def test_codex_state_dir_in_sandbox():
     from agent_hub import sandbox
     assert Path.home() / ".codex" in sandbox.state_dirs()
+
+
+@pytest.mark.parametrize("stdout", ["", "incomplete {", "没有结构化结论"])
+def test_web_startup_preserves_pending_review(settings, monkeypatch, stdout):
+    import json
+    from agent_hub import web
+
+    directory = hub.tasks_dir(settings) / "20261217-123456-claude-123456"
+    directory.mkdir()
+    (directory / "meta.json").write_text(json.dumps({"worker": "claude", "review_of": "parent"}))
+    (directory / "stdout.log").write_text(stdout)
+    result = directory / "result.json"
+    original = json.dumps({"status": "succeeded", "verdict_value": "pass", "needs_human": True})
+    result.write_text(original)
+    monkeypatch.setattr(sys, "argv", ["agent-hub-web"])
+    monkeypatch.setattr(web.config, "load_settings", lambda: settings)
+    monkeypatch.setattr(web, "load_or_create_token", lambda **kwargs: "test")
+    monkeypatch.setattr(web.uvicorn, "run", lambda *args, **kwargs: None)
+    web.main()
+    assert result.read_text() == original
+    parent = {"status": "succeeded", "validation": "passed", "review_id": directory.name}
+    assert hub.lifecycle.delivery(directory.parent / "parent", parent, hub._status) == "needs_human"

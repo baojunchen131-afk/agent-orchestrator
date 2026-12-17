@@ -1,0 +1,59 @@
+"""从主控汇报里提取真正需要用户决定的事项。
+
+只排除明确的产物清理和环境提示。授权、选择，以及夹有其他决策的混合事项保留。
+临时目录、临时文件这类环境词本身不算排除理由。
+"""
+from __future__ import annotations
+
+import re
+
+REPORT_HUMAN_RE = re.compile(r"##\s*需要用户决定的事项\s*\n(.*?)(?=\n##\s|\Z)", re.S)
+_ITEM_RE = re.compile(r"^(?:[-*•]|\d+[.)、])\s+(.*)")
+_SPLIT_RE = re.compile(r"[\n。；;，,：:、]+")
+_ARTIFACT_RE = re.compile(
+    r"__pycache__|\.pytest_cache|\.mypy_cache|node_modules|\.DS_Store|\.pyc\b", re.I)
+_TEMP_RE = re.compile(r"临时目录|临时文件|tmp[a-z0-9_]{4,}/", re.I)
+_ENV_RE = re.compile(
+    r"(?:审查|验收)?环境(?:里|中)?无法(?:实际)?运行"
+    r"|权限(?:模式|规则)?(?:拒绝|拦)|被(?:沙箱|权限规则)拦"
+    r"|don't-ask|dontAsk|无法实际执行|未能实际执行|静态推演", re.I)
+_CLEAN_RE = re.compile(r"删|清理|清除|移除|去掉")
+# “还是不/被/没/无法”多半是“仍然”，不是二选一
+_KEEP_RE = re.compile(r"[?？]|是否|允许|授权|批准|确认|同意|决定|确定|可否|能否|可选|取舍|方案|选择|怎么|哪个|哪种|需要你定|还是(?!被|没|不|无法)")
+_EMPTY = {"无", "没有", "暂无", "none"}
+
+
+def _noise(part: str) -> bool:
+    if _KEEP_RE.search(part):
+        return False
+    if _ENV_RE.search(part):
+        return True
+    if _ARTIFACT_RE.search(part):
+        return bool(_CLEAN_RE.search(part) or re.search(r"发现|生成|未跟踪|残留", part)
+                    or _ARTIFACT_RE.fullmatch(part.strip(" `/")))
+    return bool(_TEMP_RE.search(part) and _CLEAN_RE.search(part))
+
+
+def is_decision(text: str) -> bool:
+    return any(part.strip() and not _noise(part) for part in _SPLIT_RE.split(text or ""))
+
+
+def _empty_item(text: str) -> bool:
+    return text.strip().strip("。．.、 ").lower() in _EMPTY
+
+
+def report_human_items(report: str) -> list[str]:
+    """“需要用户决定的事项”的条目。无、没有、暂无（含列表）返回空。"""
+    found = REPORT_HUMAN_RE.search(report or "")
+    if not found:
+        return []
+    items: list[str] = []
+    for ln in found.group(1).splitlines():
+        if not ln.strip():
+            continue
+        top = _ITEM_RE.match(ln)
+        if top or not items:
+            items.append((top.group(1) if top else ln).strip())
+        else:
+            items[-1] += "\n" + ln.strip()
+    return [item for item in items if not _empty_item(item) and is_decision(item)]

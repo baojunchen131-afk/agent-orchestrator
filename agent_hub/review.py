@@ -130,6 +130,7 @@ def build_prompt(task: str, cwd: Path, base: dict, changes: dict) -> str:
 - severity：high（任务没完成、会出错、安全问题）、medium（明显缺陷但不影响主要功能）、low（风格、建议）。
 - 没有发现 high / medium 问题时 verdict 才能是 pass。
 - needs_human：问题需要用户决定才能处理时为 true（需求本身不明确或互相矛盾、要在几种方案里取舍、涉及删除数据或改外部系统等）；
+  单纯的缓存文件、环境限制或测试未运行写入 summary，不单独列为人工决策。若确需授权，明确写出需要用户决定的问题。
   agent 能自己修好的问题为 false。needs_human 为 true 的问题不会交给 agent 自动修复，而是记录下来等用户决定。
 
 最后输出一个 json 代码块（只输出一个），格式：

@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import bailian, codex, lifecycle, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
+from .decisions import is_decision, report_human_items
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
                       kiro_prompt,
                       kiro_resume_argv, parse_output, strip_ansi, task_agent_name, write_task_agent)
@@ -831,42 +832,6 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
                                    "requirement": extra.strip() if extra.strip() and as_requirement else None})
 
 
-REPORT_HUMAN_RE = re.compile(r"##\s*需要用户决定的事项\s*\n(.*?)(?=\n##\s|\Z)", re.S)
-
-
-# 不是需求决策、只是运行产物或环境限制的事项：不计为“需要你决定”，避免满屏误报
-NOT_DECISION_RE = re.compile(
-    r"__pycache__|\.pytest_cache|\.mypy_cache|node_modules|\.DS_Store|\.pyc\b|临时目录|临时文件|tmp[a-z0-9_]{4,}/"
-    r"|(?:审查|验收)?环境(?:里|中)?无法(?:实际)?运行|权限(?:模式|规则)?(?:拒绝|拦)|被(?:沙箱|权限规则)拦|don't-ask|dontAsk"
-    r"|无法实际执行|未能实际执行|静态推演", re.I)
-
-
-def is_decision(text: str) -> bool:
-    return not NOT_DECISION_RE.search(text or "")
-
-
-def report_human_items(report: str) -> list[str]:
-    """Kiro 汇报里“需要用户决定的事项”一节的条目；写“无”时返回空。"""
-    m = REPORT_HUMAN_RE.search(report or "")
-    if not m:
-        return []
-    body = m.group(1).strip()
-    if not body or body.strip("。. ").strip() in ("无", "没有", "暂无", "None", "none"):
-        return []
-    # 顶格的“1.” / “-” 开始一条新事项；缩进的行（子选项、说明）归到上一条
-    items: list[str] = []
-    for ln in body.splitlines():
-        if not ln.strip():
-            continue
-        top = re.match(r"^(?:[-*•]|\d+[.)、])\s+(.*)", ln)
-        if top or not items:
-            items.append((top.group(1) if top else ln).strip())
-        else:
-            items[-1] += "\n" + ln.strip()
-    items = [i for i in items if i not in ("无", "没有") and is_decision(i)]
-    return items if items or not is_decision(body) else [body]
-
-
 def after_review(review_id: str, settings: Settings) -> dict:
     """审查任务结束后调用（审查员的 runner 里）。审查不通过且有 agent 能修的问题时，续接原 Kiro 会话自动修复。
 
@@ -886,8 +851,8 @@ def after_review(review_id: str, settings: Settings) -> dict:
         return {}
     blocking = [i for i in verdict["issues"] if str(i.get("severity", "")).lower() in ("high", "medium")]
     fixable = [i for i in blocking if not i["needs_human"]]
-    human = [i for i in verdict["issues"] if i["needs_human"]
-             and is_decision(f"{i.get('problem', '')} {i.get('evidence', '')}")]
+    # 审查员的结构化决策标记优先。证据里出现环境限制不能撤销人工请求。
+    human = [i for i in verdict["issues"] if i["needs_human"]]
     if not fixable:
         return {"autofix_skipped": "剩下的问题都需要你决定" if human else "没有需要修复的 high / medium 问题"}
     if settings.review_fix_rounds <= 0:
@@ -1052,7 +1017,7 @@ def human_items(task_id: str, info: dict, settings: Settings) -> list[dict]:
         except HubError:
             v = {}
         for i in v.get("issues", []):
-            if i.get("needs_human") and is_decision(f"{i.get('problem', '')} {i.get('evidence', '')}"):
+            if i.get("needs_human"):
                 loc = f"{i.get('file', '')}{':' + str(i['line']) if i.get('line') else ''}"
                 items.append({"source": "独立审查", "text": f"{i.get('problem', '')}" + (f"（{loc}）" if loc else "")})
     return items
@@ -1076,43 +1041,11 @@ def chain_human_items(task_id: str, info: dict, settings: Settings) -> list[dict
             break
         try:
             nxt = get(cur_info["review_id"], settings, tail_chars=0).get("autofix_id")
-            cur_info = get(nxt, settings) if nxt else {}
+            cur_info = get(nxt, settings, tail_chars=0) if nxt else {}
         except HubError:
             break
         cur, rnd = nxt, rnd + 1
     return items
-
-
-def refresh_human_flags(settings: Settings) -> int:
-    """按 is_decision 重新判定旧任务的 needs_human 标记（之前把 __pycache__、权限受限等也算进去了）。返回清掉的数量。"""
-    from .workers import parse_output
-    cleared = 0
-    for d in tasks_dir(settings).iterdir():
-        rf = d / "result.json"
-        if not d.is_dir() or not rf.exists():
-            continue
-        try:
-            res = json.loads(rf.read_text(encoding="utf-8"))
-            if not res.get("needs_human"):
-                continue
-            meta = _read_meta(d)
-            parsed = parse_output(meta["worker"], (d / "stdout.log").read_text(encoding="utf-8", errors="replace"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        v = parsed["extra"].get("verdict")
-        if v is not None:
-            still = any(i.get("needs_human") and is_decision(f"{i.get('problem', '')} {i.get('evidence', '')}")
-                        for i in v.get("issues", []))
-        else:
-            still = bool(report_human_items(parsed["text"]))
-        if not still:
-            res["needs_human"] = False
-            res["needs_human_cleared"] = "运行产物或环境限制，不需要你决定"
-            tmp = d / "result.json.tmp"
-            tmp.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(rf)
-            cleared += 1
-    return cleared
 
 
 def _safe_meta(task_dir: Path) -> dict:

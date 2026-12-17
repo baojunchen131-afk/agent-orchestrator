@@ -191,8 +191,7 @@ def run(task_dir: Path) -> int:
             if v is None:
                 result.update(status="failed", error="审查结论格式无效，请检查 verdict、issues 数组及问题严重度")
             else:
-                from agent_hub.hub import is_decision
-                if any(i["needs_human"] and is_decision(f"{i.get('problem', '')} {i.get('evidence', '')}") for i in v["issues"]):
+                if any(i["needs_human"] for i in v["issues"]):
                     result["needs_human"] = True
                 result["verdict_value"] = v["verdict"]
                 result.update(hub.after_review(task_dir.name, load_settings()))

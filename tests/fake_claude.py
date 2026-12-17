@@ -26,7 +26,7 @@ if "BUGGY" in changes:
     issues.append({"severity": "high", "file": "a.py", "line": 1, "problem": "有 bug", "evidence": "x", "needs_human": False})
 if "HUMANQ" in changes:
     issues.append({"severity": "medium", "file": "a.py", "line": 2, "problem": "要用哪种方案需要用户定",
-                   "evidence": "需求未说明", "needs_human": True})
+                   "evidence": "审查环境无法运行测试，需求未说明", "needs_human": True})
 verdict = {"verdict": "fail" if issues else "pass", "summary": "检查完毕", "issues": issues}
 text = "审查结果如下\n```json\n" + json.dumps(verdict, ensure_ascii=False) + "\n```"
 print(json.dumps({"type": "result", "is_error": False, "result": text, "session_id": "01234567-1234-1234-1234-0123456789ab",
