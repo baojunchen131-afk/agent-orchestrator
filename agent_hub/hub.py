@@ -175,6 +175,12 @@ def _status(task_dir: Path) -> dict:
             return json.loads(result_file.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             pass
+    extra = {}
+    if (task_dir / "live-decisions.json").exists() and not (task_dir / "cancel_requested").exists():
+        from .live_decisions import pending
+        questions = pending(task_dir)
+        if questions:
+            extra = {"needs_human": True, "hub_issues": questions}
     pid_file = task_dir / "runner.pid"
     if not pid_file.exists():
         # runner 刚启动、还没写 pid；超过 30 秒仍没有则视为丢失
@@ -183,10 +189,10 @@ def _status(task_dir: Path) -> dict:
         except FileNotFoundError:
             return {"status": "lost", "missing": task_dir.name}
         if age < 30:
-            return {"status": "running"}
+            return {"status": "running", **extra}
     elif _pid_alive(pid_file):
-        return {"status": "running"}
-    return {"status": "lost", "error": "runner 进程已退出但没有写结果，可能被强制终止"}
+        return {"status": "running", **extra}
+    return {"status": "lost", **extra, "error": "runner 进程已退出但没有写结果，可能被强制终止"}
 
 
 def _read_meta(task_dir: Path) -> dict:
@@ -341,7 +347,7 @@ def delegate(
     model: str | None = None, review_of: str | None = None, continue_info: dict | None = None,
     isolate: bool = False, reviewer: str = "auto", economy: bool = False, preferred_worker: str = "auto",
     optional: bool = False, retry_of: str | None = None, planner: str = "none",
-    planned: dict | None = None, stage: dict | None = None,
+    planned: dict | None = None, stage: dict | None = None, depends_on: list[str] | None = None,
 ) -> dict:
     """派发任务。planner 不为 none 时先派只读规划者，规划完成后由 Hub 启动监工（双阶段模式）。
 
@@ -476,6 +482,9 @@ def delegate(
                               "planner": plan_worker}, settings, contributors)
         except ValueError as exc:
             raise HubError(str(exc)) from exc
+    if depends_on and (not parent_id or retry_of or not isinstance(depends_on, list)
+                       or not all(isinstance(d, str) for d in depends_on)):
+        raise HubError("只有新子任务可以指定依赖，重试自动继承")
     if not isinstance(optional, bool) or ((optional or retry_of) and not parent_id):
         raise HubError("只有子任务可设置 optional 或 retry_of")
     if planner != "none":
@@ -496,10 +505,11 @@ def delegate(
         task_dir = tasks_dir(settings) / task_id
         project = Path((continue_info or {}).get("project", workdir))
         adopts = None
+        recovery_scope = retry_spec = None
         if continue_info:
             if continue_info.get("decision_batch"):
                 from . import intervention
-                intervention.check_target(settings, continue_info["task_id"], continue_info["decision_batch"])
+                recovery_scope = intervention.check_target(settings, continue_info["task_id"], continue_info["decision_batch"])
             _check_session_free(worker, continue_info, settings)
             if is_kiro:
                 prior_dir = task_path(continue_info["task_id"], settings)
@@ -516,13 +526,29 @@ def delegate(
                     raise HubError("缺少有效主控")
                 if (task_dir.parent / parent_id / "closing").exists():
                     raise HubError("主控正在退出")
-                if retry_of:
+                if (task_dir.parent / parent_id / "cancel_requested").exists():
+                    raise HubError("主控已请求取消")
+                dependencies = []
+                for dependency in depends_on or []:
+                    prior_meta = check_owner(dependency, parent_id, settings)
+                    prior_result = _status(task_path(dependency, settings))
+                    if (prior_result["status"] != "succeeded" or prior_result.get("blocked_by_issue")
+                            or prior_result.get("needs_human")):
+                        raise HubError("依赖任务尚未成功")
+                    dependencies.append(prior_meta.get("unit_id") or dependency)
+                depends_on = list(dict.fromkeys(dependencies))
+                from . import recovery
+                retry_spec = recovery.check_retry(settings, parent_id, parent, retry_of, isolate, workdir)
+                if retry_spec is not None:
+                    optional = retry_spec["optional"]
+                elif retry_of:
                     prior = task_path(retry_of, settings)
                     previous = _safe_meta(prior)
                     if (not previous.get("parent_id") or child_owner(previous, tasks_dir(settings)) != parent_id
                             or _status(prior)["status"] in ("running", "succeeded")):
                         raise HubError("只能重试同一主控已失败的子任务")
                     optional = previous.get("optional", False)
+                    depends_on = previous.get("depends_on", [])
                 if economy:
                     key = parent.get("agent_root") or parent_id
                     count = sum(1 for d in tasks_dir(settings).iterdir() if d.is_dir()
@@ -559,6 +585,9 @@ def delegate(
                 rollback.callback(_rollback_tree, root, task_id, workdir, isolate, head)
             git_root = workspace.root_of(workdir)
             work_prompt = prompt + (f"\n\n{planned['brief']}" if planned and planned.get("brief") else "")
+            if recovery_scope is not None:
+                work_prompt += ("\n本轮派发仅限以下任务，请按依赖顺序用 retry_of 和原隔离方式逐项恢复，"
+                                "空清单表示不得派发。\n" + json.dumps(recovery_scope, ensure_ascii=False))
             if controller or (parent_id and not review_of):
                 from .issues import LEAD_HINT, WORKER_HINT
                 work_prompt += "\n\n" + (LEAD_HINT if controller else WORKER_HINT)
@@ -661,6 +690,8 @@ def delegate(
             "project": str(project), "tests": cfg.get("tests", []),
             "git_root": str(git_root) if git_root and not stage else None,
             "git_base": git_base, "review_of": review_of,
+            "recovery": recovery_scope,
+            "depends_on": retry_spec["depends_on"] if retry_spec else (depends_on or []),
             "decision_batch": (continue_info or {}).get("decision_batch"),
             "continue_of": (continue_info or {}).get("task_id"),
             # 本轮的补充需求（续接时由用户填写）；计划文件损坏时据此重建

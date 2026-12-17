@@ -339,3 +339,12 @@ test("failed retry posts retry, and the global page loads decisions", async () =
   await buttonText(page.app, "刷新").listeners.click();
   assert.match(textOf(page.app), /未登录/);
 });
+
+test("queued replies show waiting status and prevent duplicate delivery", () => {
+  const ctx = boot();
+  const node = ctx.renderDecisions([sample({ state: "queued", answer: "保留月付" })], () => {});
+  assert.match(textOf(node), /等待主控接收/);
+  assert.match(textOf(node), /保留月付/);
+  assert.equal(buttonText(node, "重新投递"), undefined);
+  assert.equal(fields(node, "textarea").length, 0);
+});

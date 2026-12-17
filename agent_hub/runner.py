@@ -248,7 +248,10 @@ def run(task_dir: Path) -> int:
             result.update(status="failed", error="无法确认子任务已整合：" + reasons)
         if cancelled:
             result["status"] = "cancelled"
-    if result["status"] == "succeeded" and meta.get("tests"):
+    if lead and (task_dir / "live-decisions.json").exists():
+        from agent_hub import live_decisions
+        live_decisions.close(task_dir, meta, result)
+    if result["status"] == "succeeded" and meta.get("tests") and not result.get("review_skipped"):
         (task_dir / "validating").touch()
         result["validation"] = "passed"
         with (task_dir / "validation.log").open("wb") as log:
@@ -281,7 +284,7 @@ def run(task_dir: Path) -> int:
             agent.unlink()
         except OSError:
             pass
-    if lead and result["status"] == "succeeded":
+    if lead and result["status"] == "succeeded" and not result.get("review_skipped"):
         # 独立审查：用另一个模型家族、新的上下文看 diff；失败只记录原因，不影响 Kiro 任务本身的状态
         try:
             from agent_hub import hub
@@ -302,6 +305,12 @@ def run(task_dir: Path) -> int:
     if patrol_tick:
         patrol_tick.stop(result["status"])
     write_json(task_dir / "result.json", result)
+    main = meta.get("main_id")
+    if main and (task_dir.parent.parent / "decisions" / (main + ".json")).exists():
+        from agent_hub import intervention
+        from agent_hub.config import load_settings
+        from dataclasses import replace
+        intervention.drain(replace(load_settings(), home=task_dir.parent.parent), main)
     return 0
 
 
@@ -472,6 +481,20 @@ def _finish_children(task_dir: Path) -> dict:
         while (name := children[name].get("retry_of")) in children and name not in resolved:
             resolved.add(name)
     failed = sorted(name for name, meta in children.items() if not meta.get("optional") and name not in resolved)
+    from . import recovery
+    scope = recovery.for_lead(task_dir, _safe_meta(task_dir)) or {}
+    superseded = {meta.get("retry_of") for meta in children.values()}
+    for uid, spec in scope.items():
+        if spec["optional"]:
+            continue
+        retries = [name for name, meta in children.items() if meta.get("unit_id") == uid
+                   and meta.get("retry_of") == spec["retry_of"]]
+        if not retries:
+            failed.append(spec["retry_of"])
+        elif not any(meta.get("unit_id") == uid and name in succeeded
+                     and not _status(task_dir.parent / name).get("blocked_by_issue")
+                     and name not in superseded for name, meta in children.items()):
+            failed.extend(name for name in retries if name not in failed)
     unintegrated = {}
     for name in sorted(succeeded):
         meta = children[name]

@@ -46,6 +46,9 @@
   function nextInfo(row) {
     const running = (row.progress || {}).running || 0;
     const blocked = (row.progress || {}).blocked || 0;
+    if (row.decisions?.some(item => item.state === "queued") &&
+        !row.decisions.some(item => ["pending", "failed", "deferred"].includes(item.state)))
+      return ["", "答复已保存，等待主控接收。"];
     if (row.needs_attention || row.delivery === "needs_human" || row.state === "attention")
       return ["attention", "有事项等你决定。" + (running ? "另有 " + running + " 项仍在执行。" : "")];
     if (row.delivery === "validating" || row.state === "validating") return ["", "等待约定测试结束。"];

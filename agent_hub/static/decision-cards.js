@@ -6,12 +6,13 @@ const DC_STATE = Object.freeze({
   pending: "待答复",
   deferred: "已搁置",
   answered: "已答复",
+  queued: "等待主控接收",
   dispatched: "已投递",
   failed: "投递失败",
   closed: "已关闭",
 });
 
-const DC_RANK = Object.freeze({ pending: 0, deferred: 1, failed: 2, answered: 3, dispatched: 4, closed: 5 });
+const DC_RANK = Object.freeze({ pending: 0, deferred: 1, failed: 2, answered: 3, queued: 3, dispatched: 4, closed: 5 });
 const dcInflight = new Set();
 const dcRequestIds = new Map();
 
@@ -149,6 +150,7 @@ function dcCard(item, reload, index) {
   };
 
   const note = state === "deferred" ? "已搁置，可以继续处理。搁置不是同意。"
+    : state === "queued" ? "答复已保存，等待当前主控领取或本轮结束后自动续跑。"
     : state === "answered" ? "答复已记录，还不能当作执行完成。"
     : state === "dispatched" ? "已交给主控，还不能当作执行完成。"
     : state === "failed" ? "投递失败。重新投递后仍以服务器状态为准。"

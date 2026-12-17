@@ -18,6 +18,10 @@ WORKER_HINT = (
 LEAD_HINT = (
     "如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。"
     "从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。"
+    "运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。"
+    "可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，"
+    "若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。"
+    "ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。已确认的问题不要再上报。"
     "核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。"
     "L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。"
 )
@@ -131,9 +135,13 @@ def _identity(question: str) -> str:
 
 def parse(text: str, *, lead: bool = False) -> list[dict]:
     """提取 hub_issue 并按问题去重。后出现的记录覆盖先前字段，unit_ids 合并。"""
+    return classify(_rows(text), lead=lead)
+
+
+def classify(rows, *, lead):
     chosen: dict[str, dict] = {}
     order: list[str] = []
-    for raw in _rows(text):
+    for raw in rows:
         item = _one(raw, lead=lead)
         if not item:
             continue

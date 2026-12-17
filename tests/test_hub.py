@@ -110,7 +110,7 @@ async def test_mcp_server_lists_tools(tmp_path):
     )
     async with Client(params) as client:
         names = {t.name for t in (await client.list_tools()).tools}
-        assert names == {"delegate_task", "release_worktree", "wait_task", "get_task", "cancel_task", "list_tasks", "check_workers", "list_models"}
+        assert names == {"delegate_task", "release_worktree", "decision_exchange", "wait_task", "get_task", "cancel_task", "list_tasks", "check_workers", "list_models"}
         r = await client.call_tool("delegate_task", {"worker": "dsh", "prompt": "x", "cwd": "/"})
         assert "不在允许的范围内" in r.content[0].text
 
@@ -1897,3 +1897,156 @@ async def test_structured_decision_concurrent_resume_and_review(kiro_settings, m
     assert detail["report"]["completed"] and not intervention.inbox(s)
     assert {e["kind"] for e in detail["events"]} >= {"dispatch", "decision", "review", "test"}
     assert len([a for a in detail["attempts"] if a["role"] == "lead"]) == 2
+
+
+@pytest.mark.parametrize("ack", [True, False])
+async def test_live_decision_receipt_or_exit_resume(kiro_settings, monkeypatch, ack):
+    import json
+    from agent_hub import intervention, live_decisions, main_detail
+    s = _review_settings(kiro_settings, monkeypatch)
+    monkeypatch.setenv("AGENT_HUB_KIRO_CMD", " ".join(s.kiro_cmd))
+    monkeypatch.setenv("AGENT_HUB_KIRO_WORKSPACE", str(s.kiro_workspace))
+    task = hub.delegate("kiro", "WAITDECISION", workdir(s), None, s, source="web")
+    owner = task["task_id"]
+    monkeypatch.setenv(hub.PARENT_ENV, owner)
+    question = dict(question="是否使用端口 8080？", level="L2", action="user",
+                    evidence="配置为空", reason="用户选择端口")
+    assert live_decisions.exchange(s, [question])["state"] == "pending"
+    assert live_decisions.exchange(s, [question])["state"] == "pending"
+    item, = intervention.inbox(s)
+    body = dict(main_id=owner, revision=1, request_id="r", action="answer", answer="8080")
+    assert intervention.respond(s, item["decision_id"], body)["state"] == "queued"
+    reply = live_decisions.exchange(s)
+    assert reply["answers"][0]["answer"] == "8080"
+    assert live_decisions.exchange(s) == reply
+    with pytest.raises(hub.HubError):
+        live_decisions.exchange(s, ack_batch="other")
+    if ack:
+        for _ in range(2):
+            assert live_decisions.exchange(s, ack_batch=reply["batch"])["state"] == "acknowledged"
+        assert not main_detail.find(s, owner)["needs_attention"]
+    (Path(workdir(s)) / "finish-decision").touch()
+    result = await finish(owner, s)
+    assert result["status"] == "succeeded", result
+    if not ack:
+        import asyncio
+        for _ in range(100):
+            if main_detail.find(s, owner)["current_id"] != owner:
+                break
+            await asyncio.sleep(.1)
+        current = main_detail.find(s, owner)["current_id"]
+        assert current != owner, main_detail.build(s, owner)["decisions"]
+        await finish(current, s)
+    detail = main_detail.build(s, owner)
+    assert len([a for a in detail["attempts"] if a["role"] == "lead"]) == (1 if ack else 2)
+    assert not intervention.inbox(s)
+    assert detail["decisions"][0]["state"] == "dispatched"
+    assert json.loads((s.home / "decisions" / (owner + ".json")).read_text())["requests"]
+
+
+def test_live_decision_only_for_active_lead(settings, monkeypatch):
+    from agent_hub import live_decisions
+    lead = _record(settings, 1, "kiro")
+    child = _record(settings, 2, parent_id=lead.name)
+    monkeypatch.setenv(hub.PARENT_ENV, child.name)
+    with pytest.raises(hub.HubError):
+        live_decisions.exchange(settings)
+    monkeypatch.setenv(hub.PARENT_ENV, lead.name)
+    for level, uid in [("L1", child.name), ("L2", "foreign")]:
+        with pytest.raises(hub.HubError):
+            live_decisions.exchange(settings, [dict(question="选择？", level=level, evidence="e",
+                                                     action="user", reason="r", unit_ids=[uid])])
+    (lead / "cancel_requested").touch()
+    with pytest.raises(hub.HubError):
+        live_decisions.exchange(settings)
+
+
+async def test_decision_recovery_two_of_six(settings, monkeypatch):
+    from agent_hub import main_detail, recovery, runner
+    old = _record(settings, 1, "kiro", result={"status": "succeeded"})
+    units = [_record(settings, i, parent_id=old.name, result={"status": "succeeded"}) for i in range(2, 8)]
+    row = main_detail.find(settings, old.name)
+    selected = [units[1].name, units[4].name]
+    scope = recovery.scope(row, [{"unit_ids": selected, "response": "answer"}])
+    assert sorted(scope) == selected
+    owner = _record(settings, 8, "kiro", continue_of=old.name, main_id=old.name,
+                    recovery=scope, preferred_worker="dsh")
+    monkeypatch.setenv(hub.PARENT_ENV, owner.name)
+
+    def dispatch(prior):
+        return hub.delegate("workbuddy", "恢复测试", workdir(settings), None, settings,
+                            retry_of=prior, source="mcp")
+
+    for wrong in (None, units[0].name):
+        with pytest.raises(hub.HubError, match="受影响"):
+            dispatch(wrong)
+    for prior in selected:
+        task = dispatch(prior)
+        assert task["worker"] == "dsh"
+        result = await finish(task["task_id"], settings)
+        assert result["status"] == "succeeded" and result["unit_id"] == prior
+        with pytest.raises(hub.HubError):
+            dispatch(prior)
+        with pytest.raises(hub.HubError):
+            dispatch(task["task_id"])
+    assert not runner._finish_children(owner).get("failed_children")
+    final = main_detail.find(settings, old.name)
+    assert final["progress"]["done"] == final["progress"]["required"] == 6
+    assert {u["unit_id"] for u in final["units"] if u["attempt_count"] == 2} == set(selected)
+
+
+async def test_recovery_blocks_dependents_until_upstream_passes(settings, monkeypatch):
+    from agent_hub import main_detail, recovery, runner
+    old = _record(settings, 1, "kiro", result={"status": "succeeded"})
+    first = _record(settings, 2, parent_id=old.name, result={"status": "succeeded"})
+    second = _record(settings, 3, parent_id=old.name, depends_on=[first.name], result={"status": "failed"})
+    row = main_detail.find(settings, old.name)
+    assert recovery.scope(row, [{"unit_ids": [first.name], "response": "reject"}]) == {}
+    scope = recovery.scope(row, [{"unit_ids": [first.name], "response": "choose"}])
+    assert set(scope) == {first.name, second.name}
+    owner = _record(settings, 4, "kiro", main_id=old.name, continue_of=old.name, recovery=scope)
+    monkeypatch.setenv(hub.PARENT_ENV, owner.name)
+    with pytest.raises(hub.HubError, match="依赖任务"):
+        hub.delegate("dsh", "依赖", workdir(settings), None, settings, retry_of=second.name)
+    task = hub.delegate("dsh", "恢复", workdir(settings), None, settings, retry_of=first.name)
+    await finish(task["task_id"], settings)
+    assert runner._finish_children(owner)["failed_children"] == [second.name]
+
+
+def test_queued_decision_cancelled_before_delivery(settings, monkeypatch):
+    import json
+    from agent_hub import intervention, live_decisions
+    owner = _record(settings, 1, "kiro")
+    monkeypatch.setenv(hub.PARENT_ENV, owner.name)
+    live_decisions.exchange(settings, [dict(question="确认？", evidence="e", level="L2", action="user", reason="r")])
+    item, = intervention.inbox(settings)
+    body = dict(main_id=owner.name, revision=1, request_id="answer", action="answer", answer="ok")
+    assert intervention.respond(settings, item["decision_id"], body)["state"] == "queued"
+    (owner / "result.json").write_text(json.dumps(dict(status="cancelled", needs_human=True)))
+    monkeypatch.setattr(hub, "continue_task", lambda *a, **kw: pytest.fail("取消后不能恢复"))
+    intervention.drain(settings, owner.name)
+    assert intervention.inbox(settings) == []
+
+
+async def test_mcp_live_decision_round_trip(settings):
+    import json
+    from agent_hub import intervention
+    owner = _record(settings, 1, "kiro")
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "agent_hub.server"], cwd=str(ROOT),
+        env={"AGENT_HUB_HOME": str(settings.home), "AGENT_HUB_ENV_FILE": "/nonexistent",
+             hub.PARENT_ENV: owner.name})
+    question = dict(question="选择端口？", level="L2", action="user", evidence="未配置", reason="用户选择")
+    async with Client(params) as client:
+        async def exchange(**args):
+            result = await client.call_tool("decision_exchange", args)
+            return json.loads(result.content[0].text)
+
+        assert await exchange(questions=[question]) == {"state": "pending"}
+        item, = intervention.inbox(settings)
+        intervention.respond(settings, item["decision_id"], dict(main_id=owner.name, revision=1,
+                             request_id="mcp", action="answer", answer="8080"))
+        reply = await exchange()
+        assert reply["answers"][0]["answer"] == "8080"
+        assert (await exchange(ack_batch=reply["batch"]))["state"] == "acknowledged"
+        assert (await exchange())["state"] == "idle"

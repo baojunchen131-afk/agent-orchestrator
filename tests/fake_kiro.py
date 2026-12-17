@@ -71,3 +71,8 @@ if "PORTQUESTION" in prompt:
     print(json.dumps({"question": "使用哪个端口？", "evidence": "配置为空", "reason": "需要业务确认",
                       "level": "L2", "action": "user"}))
     print("```")
+if "WAITDECISION" in prompt:
+    for _ in range(200):
+        if Path(os.environ["FAKE_HUB_WORK"], "finish-decision").exists():
+            break
+        time.sleep(.05)

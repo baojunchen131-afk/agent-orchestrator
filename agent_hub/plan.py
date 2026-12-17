@@ -192,7 +192,7 @@ def build(root: Path, chain: str) -> dict:
                 "task_id": name, "worker": meta.get("worker"), "model": meta.get("model") or "",
                 "title": _short(meta.get("prompt", "")), "status": res["status"],
                 "optional": bool(meta.get("optional")), "retry_of": meta.get("retry_of"),
-                "depends_on": [meta["retry_of"]] if meta.get("retry_of") else [],
+                "depends_on": (meta.get("depends_on") or []) + ([meta["retry_of"]] if meta.get("retry_of") else []),
                 "source_lead": meta["parent_id"], "owner": hub.child_owner(meta, root),
                 "isolated": bool(meta.get("isolated_child")),
                 "branch": f"agent/{name}" if meta.get("isolated_child") else None,

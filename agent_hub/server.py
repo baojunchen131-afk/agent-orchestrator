@@ -59,6 +59,7 @@ def _safe(fn, *args, **kwargs) -> str:
 def delegate_task(
     worker: Literal["auto", "random", "kiro-worker", "dsh", "codex", "workbuddy", "claude", "claude-bailian"], prompt: str, cwd: str, timeout_s: int | None = None,
     model: str | None = None, isolate: bool = False, optional: bool = False, retry_of: str | None = None,
+    depends_on: list[str] | None = None,
 ) -> str:
     """把一个任务派发给 worker agent，在后台执行，立即返回 task_id。
 
@@ -77,13 +78,24 @@ def delegate_task(
         prompt: 完整的任务描述
         cwd: worker 的工作目录（绝对路径），必须在允许的根目录之内
         optional: 仅用于可选子任务，失败不阻断交付。默认子任务必须成功。
+        depends_on: 显式依赖，填写当前主控已成功的子任务 ID。重试时自动继承。
         retry_of: 重试失败的子任务时传原任务 ID，继承原任务是否必需，成功后解除阻断。
         isolate: 同仓并行写入时设为 true，cwd 传主控仓库根目录。Hub 返回独立 cwd 和 branch，提示词使用相对路径。
         timeout_s: 超时秒数，默认 1800
         model: 可选。本任务使用的模型，必须是 list_models 返回的可选值之一；不传则用配置页的默认模型。
             dsh 的格式是 provider/model（如 bailian/deepseek-v4.1-flash），workbuddy 只写模型 ID。Codex 可直接指定本机可用的模型 ID。
     """
-    return _safe(hub.delegate, worker, prompt, cwd, timeout_s, source="mcp", model=model, isolate=isolate, optional=optional, retry_of=retry_of)
+    return _safe(hub.delegate, worker, prompt, cwd, timeout_s, source="mcp", model=model, isolate=isolate, optional=optional,
+                 retry_of=retry_of, depends_on=depends_on)
+
+
+@mcp.tool()
+def decision_exchange(questions: list[dict] | None = None, ack_batch: str = "") -> str:
+    """仅运行中的主控使用。questions 提交一组 hub_issue 对象。留空查询，ready 后传 ack_batch 确认收到。
+    同一批次只处理一次。ask 和 reject 未授权执行，L3 只允许明确授权范围内的操作。
+    """
+    from .live_decisions import exchange
+    return _safe(exchange, questions=questions, ack_batch=ack_batch)
 
 
 @mcp.tool()
