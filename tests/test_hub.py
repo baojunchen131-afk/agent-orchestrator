@@ -2260,3 +2260,13 @@ def test_codex_resume_reuses_existing_child(settings, monkeypatch):
     assert child.name in prompt(lead, hub._safe_meta(lead))
     with pytest.raises(hub.HubError, match=child.name):
         hub.delegate("dsh", "sample", workdir(settings), None, settings)
+
+
+def test_empty_kiro_decisions_followed_by_no_issues_comment():
+    from agent_hub.workers import parse_output
+    raw = ("## 结论\n已完成\n## 需要用户决定的事项\n无\n\nhub_issue\n[]\n"
+           "本轮重派任务的 wait_task 结果里没有 hub_issues，执行者没有上报问题，所以这里没有需要分类的条目。")
+    report = parse_output("kiro", raw)["text"]
+    assert hub.report_human_items(report) == []
+    assert "授权" in hub.report_human_items(report + "是否授权发布？")[0]
+    assert hub.report_human_items(report + "\n- 选择端口？") == ["选择端口？"]

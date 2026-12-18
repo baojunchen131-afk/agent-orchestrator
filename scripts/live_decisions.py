@@ -25,7 +25,7 @@ PROMPT = f"""临时项目验收。最终交付 label.py，提供无参数函数 
 4. 核实文件，运行 python3 -B check.py。已确认的问题不再上报。如工具失败如实报告。"""
 
 
-def setup():
+def setup(check=CHECK):
     original = config.load_settings()
     base = Path(tempfile.mkdtemp(prefix="hub-decision-")).resolve()
     project, home, ws = base / "project", base / "hub", base / "workspace"
@@ -45,7 +45,7 @@ def setup():
     config._atomic_write(home / "projects.json", json.dumps({str(project): {"tests": [[sys.executable, "-B", "check.py"]]}}))
     git = workspace.git
     git(project, "init", "-q")
-    (project / "check.py").write_text(CHECK)
+    (project / "check.py").write_text(check)
     git(project, "add", "check.py")
     git(project, "-c", "user.name=Hub Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "baseline")
     return config.load_settings(), project

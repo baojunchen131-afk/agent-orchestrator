@@ -373,6 +373,10 @@ uv run pytest -q
 
 `.venv/bin/python scripts/live_decisions.py --controller codex-lead --disconnect` 会消耗模型额度。在上述隔离项目中，测试脚本把首次成功的完成信号替换为断线错误。实际续接仍由原 Codex CLI 执行。验收逐段检查相同会话 ID、每次错误、最终完成事件、任务归属、自动测试和百炼终审。复核已有记录用 `.venv/bin/python scripts/live_decisions.py --verify <临时目录> --disconnect`，不重复调用模型。
 
+**真实终审返工验收**
+
+运行 `.venv/bin/python scripts/live_rework.py` 会消耗 Kiro 和百炼额度。脚本新建临时项目和独立 Hub，由 Kiro 顺序派发加法、减法两个子任务。首次冒烟测试通过后，脚本只在临时项目的减法函数中注入一次符号错误。百炼独立审查，脚本核对驳回文件、责任子任务、返工范围、重试关联和复审结论，并验证加法文件未变化、负数用例通过、没有剩余待办。运行 `.venv/bin/python scripts/live_rework.py --verify <临时目录>` 可只读复核已有记录。
+
 ### 真实三 Worker 集成测试
 
 在项目根目录执行 `.venv/bin/python scripts/live_parallel.py`。该脚本使用当前 Kiro、DSH、WorkBuddy 及独立审查配置，会消耗模型额度，需要至少三个可用 Worker 名额、已启用独立审查和允许写入的 Kiro 工作空间。普通 pytest 不会启动此测试。

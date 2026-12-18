@@ -52,6 +52,11 @@ def report_human_items(report: str) -> list[str]:
     for ln in found.group(1).splitlines():
         if not ln.strip():
             continue
+        # “无”之后的无上报说明不构成决策。混合了其他请求的句子仍保留。
+        if (items and _empty_item(items[-1]) and not _KEEP_RE.search(ln)
+                and all(re.fullmatch(r"(?:[^，。；,;]*?(?:没有|未|无)(?:上报问题|上报事项| *hub_issues|需要分类的条目))",
+                                     part.strip()) for part in _SPLIT_RE.split(ln) if part.strip())):
+            continue
         top = _ITEM_RE.match(ln)
         if top or not items:
             items.append((top.group(1) if top else ln).strip())
