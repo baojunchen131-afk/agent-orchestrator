@@ -52,6 +52,10 @@ def check_retry(settings, owner, parent, retry, isolate, cwd):
     uid = next((key for key, u in current.items() if u["task_id"] == retry), None)
     if row["current_id"] != owner or uid not in allowed:
         raise hub.HubError("本次恢复只能用 retry_of 重派受影响子任务的当前执行")
+    from . import intervention
+    store = intervention._load(intervention._path(settings, row["main_id"]))
+    if uid in store.get("denied_units", {}).get(owner, []):
+        raise hub.HubError("用户拒绝或要求追问，该子任务不能重派")
     spec = allowed[uid]
     source = hub.task_path(retry, settings)
     meta = hub._safe_meta(source)

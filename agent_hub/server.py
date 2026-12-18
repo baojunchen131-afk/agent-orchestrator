@@ -92,7 +92,7 @@ def delegate_task(
 @mcp.tool()
 def decision_exchange(questions: list[dict] | None = None, ack_batch: str = "") -> str:
     """仅运行中的主控使用。questions 提交一组 hub_issue 对象。留空查询，ready 后传 ack_batch 确认收到。
-    同一批次只处理一次。ask 和 reject 未授权执行，L3 只允许明确授权范围内的操作。
+    确认后可以提交下一批新问题。相同请求只处理一次。ask 和 reject 未授权执行，L3 只允许明确授权范围内的操作。
     """
     from .live_decisions import exchange
     return _safe(exchange, questions=questions, ack_batch=ack_batch)

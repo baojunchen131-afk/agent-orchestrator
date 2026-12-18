@@ -2262,6 +2262,41 @@ def test_codex_resume_reuses_existing_child(settings, monkeypatch):
         hub.delegate("dsh", "sample", workdir(settings), None, settings)
 
 
+def test_live_batches_preserve_receipts_and_pending_on_exit(settings, monkeypatch):
+    from agent_hub import intervention, live_decisions, recovery
+    owner = _record(settings, 1, "kiro")
+    monkeypatch.setenv(hub.PARENT_ENV, owner.name)
+    children = [_record(settings, i, parent_id=owner.name, result={"status": "succeeded"}) for i in (2, 3)]
+    batches = []
+    for index, child in enumerate(children):
+        question = dict(question=f"端口 {index}？", level="L2", action="user", evidence="配置为空",
+                        reason="用户选择", unit_ids=[child.name])
+        assert live_decisions.exchange(settings, [question])["state"] == "pending"
+        if index:
+            assert live_decisions.exchange(settings, ack_batch=batches[0])["state"] == "acknowledged"
+            assert live_decisions.exchange(settings, [first])["batch"] == batches[0]
+            assert live_decisions.exchange(settings)["state"] == "pending"
+        else:
+            first = question
+        item, = intervention.inbox(settings)
+        intervention.respond(settings, item["decision_id"], dict(main_id=owner.name, revision=1,
+                             request_id=str(index), action="answer", answer=str(8080 + index)))
+        reply = live_decisions.exchange(settings)
+        assert set(reply["recovery"]) == {child.name}
+        assert [a["answer"] for a in reply["answers"]] == [str(8080 + index)]
+        batches.append(reply["batch"])
+        live_decisions.exchange(settings, ack_batch=reply["batch"])
+    assert batches[0] != batches[1]
+    assert set(recovery.for_lead(owner, {})) == {c.name for c in children}
+    assert len(intervention.received(settings, {"id": owner.name})) == 2
+    assert live_decisions.exchange(settings, [dict(first, question="新增选项？")])["state"] == "pending"
+    for batch in batches:
+        assert live_decisions.exchange(settings, ack_batch=batch)["state"] == "acknowledged"
+    result = {"status": "succeeded"}
+    live_decisions.close(owner, {}, result)
+    assert result["needs_human"] and [i["question"] for i in result["hub_issues"]] == ["新增选项？"]
+
+
 def test_empty_kiro_decisions_followed_by_no_issues_comment():
     from agent_hub.workers import parse_output
     raw = ("## 结论\n已完成\n## 需要用户决定的事项\n无\n\nhub_issue\n[]\n"
@@ -2270,3 +2305,22 @@ def test_empty_kiro_decisions_followed_by_no_issues_comment():
     assert hub.report_human_items(report) == []
     assert "授权" in hub.report_human_items(report + "是否授权发布？")[0]
     assert hub.report_human_items(report + "\n- 选择端口？") == ["选择端口？"]
+
+
+def test_live_reject_blocks_previous_recovery_grant(settings, monkeypatch):
+    from agent_hub import intervention, live_decisions, recovery
+    prior = _record(settings, 1, "kiro", result={"status": "succeeded"})
+    child = _record(settings, 2, parent_id=prior.name, result={"status": "succeeded"})
+    spec = dict(retry_of=child.name, optional=False, isolate=False, depends_on=[])
+    owner = _record(settings, 3, "kiro", main_id=prior.name, continue_of=prior.name, recovery={child.name: spec})
+    monkeypatch.setenv(hub.PARENT_ENV, owner.name)
+    for action in ("answer", "reject"):
+        question = dict(question=f"操作 {action}？", level="L2", action="user",
+                        evidence="配置为空", reason="用户选择", unit_ids=[child.name])
+        live_decisions.exchange(settings, [question])
+        item, = intervention.inbox(settings)
+        intervention.respond(settings, item["decision_id"], dict(main_id=prior.name, revision=1,
+                             request_id=action, action=action, answer="确认" if action == "answer" else ""))
+        live_decisions.exchange(settings, ack_batch=live_decisions.exchange(settings)["batch"])
+    with pytest.raises(hub.HubError, match="拒绝"):
+        recovery.check_retry(settings, owner.name, hub._safe_meta(owner), child.name, False, workdir(settings))
