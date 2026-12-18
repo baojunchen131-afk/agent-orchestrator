@@ -65,11 +65,6 @@ def check_retry(settings, owner, parent, retry, isolate, cwd):
         raise hub.HubError("该子任务正在执行或已经恢复")
     if isolate != spec["isolate"] or str(cwd) != (parent["cwd"] if isolate else meta["cwd"]):
         raise hub.HubError("恢复子任务应沿用原工作目录和隔离方式")
-    for dep in spec["depends_on"]:
-        unit = current.get(dep)
-        if not unit or (dep in allowed and unit["task_id"] == allowed[dep]["retry_of"]):
-            raise hub.HubError("依赖任务尚未恢复")
-        result = hub._status(hub.task_path(unit["task_id"], settings))
-        if result["status"] != "succeeded" or result.get("blocked_by_issue") or result.get("needs_human"):
-            raise hub.HubError("依赖任务尚未成功")
+    from . import dependencies
+    dependencies.check(settings, owner, parent, spec["depends_on"], uid, row, allowed)
     return spec

@@ -556,13 +556,11 @@ def delegate(
                 dependencies = []
                 for dependency in depends_on or []:
                     prior_meta = check_owner(dependency, parent_id, settings)
-                    prior_result = _status(task_path(dependency, settings))
-                    if (prior_result["status"] != "succeeded" or prior_result.get("blocked_by_issue")
-                            or prior_result.get("needs_human")):
-                        raise HubError("依赖任务尚未成功")
                     dependencies.append(prior_meta.get("unit_id") or dependency)
                 depends_on = list(dict.fromkeys(dependencies))
-                from . import recovery
+                from . import dependencies as deps, recovery
+                # 新任务按逻辑子任务的当前执行校验，不采信某次历史成功
+                deps.check(settings, parent_id, parent, depends_on)
                 if retry_of:
                     prior = task_path(retry_of, settings)
                     if child_owner(_safe_meta(prior), tasks_dir(settings)) == parent_id:
@@ -582,6 +580,7 @@ def delegate(
                         raise HubError("只能重试同一主控已失败的子任务")
                     optional = previous.get("optional", False)
                     depends_on = previous.get("depends_on", [])
+                    deps.check(settings, parent_id, parent, depends_on, previous.get("unit_id") or retry_of)
                 if economy:
                     key = parent.get("agent_root") or parent_id
                     count = sum(1 for d in tasks_dir(settings).iterdir() if d.is_dir()
