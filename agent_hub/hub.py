@@ -172,8 +172,10 @@ def _status(task_dir: Path) -> dict:
     result_file = task_dir / "result.json"
     if result_file.exists():
         try:
-            return json.loads(result_file.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+            result = json.loads(result_file.read_text(encoding="utf-8"))
+            if isinstance(result, dict) and result.get("status") in STATUSES:
+                return result
+        except (ValueError, RecursionError):
             pass
     extra = {}
     if (task_dir / "live-decisions.json").exists() and not (task_dir / "cancel_requested").exists():
@@ -510,6 +512,7 @@ def delegate(
         task_dir = tasks_dir(settings) / task_id
         project = Path((continue_info or {}).get("project", workdir))
         adopts = None
+        takeover_hint = ""
         recovery_scope = (continue_info or {}).get("repair_scope")
         retry_spec = None
         if continue_info:
@@ -517,8 +520,17 @@ def delegate(
                 from . import intervention
                 recovery_scope = intervention.check_target(settings, continue_info["task_id"], continue_info["decision_batch"])
             _check_session_free(worker, continue_info, settings)
-            if is_kiro:
-                prior_dir = task_path(continue_info["task_id"], settings)
+            prior_dir = task_path(continue_info["task_id"], settings)
+            if _status(prior_dir)["status"] == "lost":
+                from . import takeover
+                if continue_info.get("decision_batch") and not continue_info.get("manual_retry"):
+                    raise HubError("主控已丢失，请核对后手动重投")
+                if source != "web" or not controller:
+                    raise HubError("丢失的主控仅允许人工接管")
+                recovery_scope, takeover_hint = takeover.prepare(
+                    prior_dir, settings, continue_info.get("decision_batch"), recovery_scope)
+                adopts = prior_dir.name
+            elif is_kiro:
                 # 只接管可续跑的中断轮次、同一任务链、尚未移交过的子任务
                 if (_status(prior_dir).get("resumable") and not _handover_target(prior_dir)
                         and (_safe_meta(prior_dir).get("agent_root") or prior_dir.name) == continue_info.get("agent_root")):
@@ -534,7 +546,7 @@ def delegate(
                     raise HubError("主控正在退出")
                 if (task_dir.parent / parent_id / "cancel_requested").exists():
                     raise HubError("主控已请求取消")
-                if (task_dir.parent / parent_id / "resumes.json").exists() and not retry_of:
+                if (parent.get("takeover") or (task_dir.parent / parent_id / "resumes.json").exists()) and not retry_of:
                     # MCP 请求可能已经成功，但断线时主控没有收到 task_id。
                     for tid, child in owned_children(parent_id, task_dir.parent).items():
                         child_cwd = parent["cwd"] if child.get("isolated_child") else child.get("cwd")
@@ -605,7 +617,11 @@ def delegate(
                 workdir = workspace.create(root, task_id, isolate)
                 rollback.callback(_rollback_tree, root, task_id, workdir, isolate, head)
             git_root = workspace.root_of(workdir)
+            from . import takeover
+            takeover.check_workspace(task_dir.parent, workdir, git_root)
             work_prompt = prompt + (f"\n\n{planned['brief']}" if planned and planned.get("brief") else "")
+            if takeover_hint:
+                work_prompt += "\n" + takeover_hint
             if recovery_scope is not None:
                 work_prompt += ("\n本轮派发仅限以下任务，请按依赖顺序用 retry_of 和原隔离方式逐项恢复，"
                                 "空清单表示不得派发。\n" + json.dumps(recovery_scope, ensure_ascii=False))
@@ -726,7 +742,7 @@ def delegate(
             "agent_root": (continue_info or {}).get("agent_root") or (task_id if controller else None),
             "kiro_session_id": (continue_info or {}).get("session_id") if is_kiro else None,
             "session_id": (continue_info or {}).get("session_id") if not is_kiro else None,
-            "adopts": adopts,
+            "adopts": adopts, "takeover": bool(takeover_hint), "runner_guard_version": 1,
             "fix_round": (continue_info or {}).get("fix_round", 0),
             "sandboxed": sandboxed if is_kiro or protect_bailian else None,
             "snapshot": snap,
@@ -862,7 +878,7 @@ def _review_requirement(settings, meta):
 
 def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Settings,
                   source: str = "web", as_requirement: bool = True, fix_round: int = 0,
-                  *, decision_batch: str | None = None, repair_scope: dict | None = None) -> dict:
+                  *, decision_batch: str | None = None, repair_scope: dict | None = None, manual_retry: bool = False) -> dict:
     """在原 Kiro 会话上继续：新建一个任务，用 --resume-id 接着原来的上下文跑。"""
     task_dir = task_path(task_id, settings)
     meta = _read_meta(task_dir)
@@ -872,11 +888,14 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
         raise HubError("规划任务只读且已退出，请继续它启动的监工任务")
     if meta["worker"] == "kiro" and not routing.lead(meta):
         raise HubError("Kiro 执行任务不支持主控续接")
-    chain_roles = {"repair_scope": repair_scope, "decision_batch": decision_batch,
+    chain_roles = {"repair_scope": repair_scope, "decision_batch": decision_batch, "manual_retry": manual_retry,
                    "planner": meta.get("planner"), "planner_id": meta.get("planner_id")}
     if meta["worker"] in ("codex", "claude"):
         result = _status(task_dir)
         sid = result.get("session_id")
+        if result["status"] == "lost" and routing.lead(meta):
+            from . import takeover
+            sid = takeover.session(task_dir, meta)
         if result["status"] == "running" or not sid or not re.fullmatch(r"[0-9a-fA-F-]{36}", sid):
             raise HubError("任务仍在运行或没有有效会话")
         if meta.get("parent_id") or meta.get("review_of"):
@@ -900,7 +919,7 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
     session_id = _status(task_dir).get("kiro_session_id") or meta.get("kiro_session_id")
     if not session_id:
         from .runner import _find_kiro_session
-        session_id = _find_kiro_session(meta)
+        session_id = _find_kiro_session(meta, strict=_status(task_dir)["status"] == "lost")
     if not session_id:
         raise HubError("没有找到这个任务的 Kiro 会话，无法继续；请用“以此为模板重新派发”")
     root = meta.get("agent_root") or task_id
@@ -1095,7 +1114,8 @@ def detail(task_id: str, settings: Settings) -> dict:
                              if d.is_dir() and _worker_of(d) == meta["worker"]
                              and _safe_meta(d).get("continue_of") == task_id] if meta["worker"] in ("kiro", "codex", "claude") else [],
             "can_continue": bool(meta["worker"] in ("codex", "claude") and not meta.get("parent_id") and not meta.get("review_of")
-                                 and meta.get("role") != "planner" and info.get("session_id") and info["status"] != "running")
+                                 and meta.get("role") != "planner" and (info.get("session_id") or
+                                 (info["status"] == "lost" and routing.lead(meta))) and info["status"] != "running")
                             or routing.lead(meta) and meta["worker"] == "kiro" and info["status"] not in ("running", "succeeded")
                             or bool(routing.lead(meta) and meta["worker"] == "kiro" and info["status"] == "succeeded"
                                     and (info.get("kiro_session_id") or meta.get("kiro_session_id")))}

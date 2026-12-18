@@ -244,18 +244,23 @@ def respond(settings, decision_id, body):
             i.update(batch=batch, state="queued", error="")
         save(path, store, item["target"], title, detail)
         # 退出钩子可能在首次写入之前已经检查过队列，锁内重新查询一次。
-        if not _busy(row) or not _busy(main_detail.find(settings, main)):
-            _launch(settings, path, store, group)
+        target = settings.home / "tasks" / item["target"]
+        if hub._status(target)["status"] == "lost" and body["action"] != "retry":
+            for i in group:
+                i.update(state="failed", error="主控进程丢失，请核对后手动重投")
+            save(path, store, item["target"], "等待人工接管", batch)
+        elif not _busy(row) or not _busy(main_detail.find(settings, main)):
+            _launch(settings, path, store, group, manual_retry=body["action"] == "retry")
         return item
 
 
-def _launch(settings, path, store, group):
+def _launch(settings, path, store, group, *, manual_retry=False):
     target, batch = group[0]["target"], group[0]["batch"]
     prompt = ("请按下列人工答复继续原任务。ask 只补充说明，reject 拒绝原方案，两者均未授权执行。"
               "L3 仅限 answer 明确许可的操作。仅恢复受影响的子任务，保留已通过成果，重新验收并终审。\n"
               + json.dumps(choices(group), ensure_ascii=False))
     try:
-        result = hub.continue_task(target, prompt, None, settings, decision_batch=batch)
+        result = hub.continue_task(target, prompt, None, settings, decision_batch=batch, manual_retry=manual_retry)
     except (hub.HubError, ValueError, OSError, KeyError) as exc:
         for item in group:
             item.update(state="failed", error=str(exc))

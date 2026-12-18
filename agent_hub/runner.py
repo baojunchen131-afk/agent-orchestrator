@@ -58,6 +58,8 @@ def revert_handover(task_dir: Path, meta: dict) -> None:
 def run(task_dir: Path) -> int:
     meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
     from agent_hub.routing import lead as is_lead
+    from agent_hub.runner_guard import RunnerGroups
+    groups = RunnerGroups(task_dir)
     lead = is_lead(meta)
     stdin_file = task_dir / "stdin.txt"
     started = time.time()
@@ -89,8 +91,8 @@ def run(task_dir: Path) -> int:
         open(stdin_file if stdin_file.exists() else os.devnull, "rb") as inp,
     ):
         try:
-            proc = subprocess.Popen(
-                meta["argv"], cwd=meta.get("run_dir") or meta["cwd"], stdin=inp, stdout=out, stderr=err, start_new_session=True
+            proc = groups.start(
+                meta["argv"], cwd=meta.get("run_dir") or meta["cwd"], stdin=inp, stdout=out, stderr=err
             )
         except OSError as exc:
             revert_handover(task_dir, meta)
@@ -151,9 +153,9 @@ def run(task_dir: Path) -> int:
                         out.write(b"\n")
                         out.flush()
                         offset = out.tell()
-                        proc = subprocess.Popen(codex_recovery.resume_argv(meta["argv"], sid),
-                                                cwd=meta.get("run_dir") or meta["cwd"], stdin=followup,
-                                                stdout=out, stderr=err, start_new_session=True)
+                        proc = groups.start(codex_recovery.resume_argv(meta["argv"], sid),
+                                            cwd=meta.get("run_dir") or meta["cwd"], stdin=followup,
+                                            stdout=out, stderr=err)
                 except (OSError, ValueError) as exc:
                     recovery_error = f"Codex 续接失败：{exc}"
                     err.write(f"\n{recovery_error}\n".encode())
@@ -183,8 +185,8 @@ def run(task_dir: Path) -> int:
             argv = kiro_resume_argv(_strip_resume(meta["argv"]), session_id,
                                     kiro_continue_prompt("", meta["cwd"], interrupted=True))
             try:
-                proc = subprocess.Popen(argv, cwd=meta.get("run_dir") or meta["cwd"], stdin=subprocess.DEVNULL,
-                                        stdout=out, stderr=err, start_new_session=True)
+                proc = groups.start(argv, cwd=meta.get("run_dir") or meta["cwd"], stdin=subprocess.DEVNULL,
+                                    stdout=out, stderr=err)
             except OSError:
                 break
             if cancelled:
@@ -335,8 +337,8 @@ def run(task_dir: Path) -> int:
                         if meta.get("sandboxed"):
                             from agent_hub import sandbox
                             cmd = sandbox.wrap(cmd, task_dir / "sandbox.sb")
-                        proc = subprocess.Popen(cmd, cwd=meta["cwd"], stdin=subprocess.DEVNULL,
-                                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                        proc = groups.start(cmd, cwd=meta["cwd"], stdin=subprocess.DEVNULL,
+                                            stdout=log, stderr=subprocess.STDOUT)
                         code, expired = _wait(proc, deadline)
                 except OSError as exc:
                     log.write(str(exc).encode())
@@ -497,7 +499,7 @@ def _strip_resume(argv: list[str]) -> list[str]:
     return argv
 
 
-def _find_kiro_session(meta: dict) -> str | None:
+def _find_kiro_session(meta: dict, *, strict: bool = False) -> str | None:
     """按会话标题里的 “agent-hub 任务 <task_id>” 找到本任务的 Kiro 会话（会话按运行目录存储）。"""
     from agent_hub.workers import SESSION_TAG
     argv = _strip_resume(meta["argv"])
@@ -505,11 +507,19 @@ def _find_kiro_session(meta: dict) -> str | None:
     try:
         out = subprocess.run([*argv[:argv.index("chat") + 1], "--list-sessions", "-f", "json"],
                              cwd=meta.get("run_dir") or meta["cwd"], capture_output=True, text=True, timeout=30,
-                             stdin=subprocess.DEVNULL).stdout
+                             stdin=subprocess.DEVNULL, check=strict).stdout
         groups = json.loads(out[out.find("["):]) if "[" in out else []
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    sessions = [s for g in (groups if isinstance(groups, list) else []) for s in g.get("sessions") or []]
+    if not isinstance(groups, list) or any(not isinstance(g, dict) or not isinstance(g.get("sessions") or [], list)
+                                           for g in groups):
+        return None
+    sessions = [s for g in groups for s in g.get("sessions") or []]
+    if any(not isinstance(s, dict) or not isinstance(s.get("title") or "", str) for s in sessions):
+        return None
+    if strict:
+        matches = [s.get("sessionId") for s in sessions if (s.get("title") or "").startswith(f"【{tag}】")]
+        return matches[0] if len(matches) == 1 and isinstance(matches[0], str) else None
     for s in sessions:
         if tag in (s.get("title") or ""):
             return s.get("sessionId")
