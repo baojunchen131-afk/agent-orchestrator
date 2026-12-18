@@ -96,7 +96,8 @@ def _questions(row, settings):
             info.pop("review_id", None)
         for old in hub.human_items(tid, info, settings):
             source = rid if old["source"] == "独立审查" and rid in members else tid
-            add(source, {"question": old["text"], "reason": old["source"]})
+            add(source, {"question": old["text"], "reason": old["source"],
+                         **{key: old[key] for key in ("unit_ids", "evidence") if key in old}})
         if tid == target or rid not in members:
             break
         tid = hub._status(settings.home / "tasks" / rid).get("autofix_id")

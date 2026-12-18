@@ -121,7 +121,8 @@ def kiro_prompt(task: str, project_dir: str, task_id: str = "") -> str:
 def kiro_fix_prompt(issues: list[dict], human: list[dict], round_no: int, review_id: str) -> str:
     """审查不通过时交回给 Kiro 的修复要求（续接原会话）。"""
     fmt = lambda n, i: (f"{n}. [{i.get('severity', '')}] {i.get('file', '')}{':' + str(i['line']) if i.get('line') else ''} "
-                        f"{i.get('problem', '')}\n   证据：{i.get('evidence', '')}")
+                        f"{i.get('problem', '')}\n   责任子任务：{i.get('unit_id') or '主控核对'}"
+                        f"\n   验收项：{i.get('acceptance') or '核对原需求'}\n   证据：{i.get('evidence', '')}")
     text = (f"独立审查（任务 {review_id}）没有通过，这是第 {round_no} 轮自动修复。"
             "审查员看不到你的汇报，可能误报：先逐条复现确认问题是否真实存在，再修复真实的问题；不属实的在汇报里说明理由。"
             "修复后重新运行验收命令。\n\n需要修复的问题：\n" + "\n".join(fmt(n + 1, i) for n, i in enumerate(issues)))

@@ -9,6 +9,7 @@ import subprocess
 import os
 import tempfile
 import hashlib
+import json
 from pathlib import Path
 
 from .workspace import current_commit
@@ -88,7 +89,9 @@ def collect_changes(cwd: Path, base: dict) -> dict:
             diff += "\n暂存区相对派发时索引的改动：\n" + staged_diff
     if removed:
         diff += "\n原未跟踪文件已删除或纳入版本控制：" + repr(removed)
-    return {"files": sorted(set(tracked + new + removed)), "untracked": new,
+    content = [diff, {k: current[k] for k in new}, removed]
+    return {"digest": hashlib.sha256(json.dumps(content, ensure_ascii=False).encode()).hexdigest(),
+            "files": sorted(set(tracked + new + removed)), "untracked": new,
             "diff": diff[:MAX_DIFF_CHARS], "truncated": len(diff) > MAX_DIFF_CHARS}
 
 
@@ -127,6 +130,7 @@ def build_prompt(task: str, cwd: Path, base: dict, changes: dict) -> str:
 
 ## 规则
 - 每个问题必须附可复现的证据：文件和行号、你运行的命令及输出。没有证据的怀疑不要写成问题。
+- file 使用相对目标目录的精确路径，acceptance 写出问题对应的原始验收要求。无法定位时留空。
 - severity：high（任务没完成、会出错、安全问题）、medium（明显缺陷但不影响主要功能）、low（风格、建议）。
 - 没有发现 high / medium 问题时 verdict 才能是 pass。
 - needs_human：问题需要用户决定才能处理时为 true（需求本身不明确或互相矛盾、要在几种方案里取舍、涉及删除数据或改外部系统等）；
@@ -136,6 +140,6 @@ def build_prompt(task: str, cwd: Path, base: dict, changes: dict) -> str:
 最后输出一个 json 代码块（只输出一个），格式：
 ```json
 {{"verdict": "pass 或 fail", "summary": "一两句结论",
-  "issues": [{{"severity": "high|medium|low", "file": "路径", "line": 0, "problem": "问题", "evidence": "证据：命令和输出或代码片段", "needs_human": false}}]}}
+  "issues": [{{"severity": "high|medium|low", "file": "路径", "line": 0, "problem": "问题", "acceptance": "对应验收要求", "evidence": "证据：命令和输出或代码片段", "needs_human": false}}]}}
 ```
 """

@@ -89,7 +89,11 @@ def _attempt(tid, meta, result):
     if role != "review" and isinstance(skipped, str) and skipped.strip():
         _put(out, "review", done, tid, "跳过审查", _clip(skipped), 81, f"review-skip:{tid}")
     reason = result.get("autofix_skipped")
-    if isinstance(reason, str) and reason.strip():
+    pause = result.get("retry_pause")
+    if pause:
+        _put(out, "pause", done, tid, "暂停自动重试", pause["reason"] + " · " + "、".join(pause["attempts"]),
+             85, f"pause:{tid}")
+    elif isinstance(reason, str) and reason.strip():
         _put(out, "autofix", done, tid, "未自动返工", _clip(reason), 85, f"autofix-skip:{tid}")
     status = result.get("status")
     if status in _FINISH:

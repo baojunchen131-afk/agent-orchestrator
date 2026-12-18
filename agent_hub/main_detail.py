@@ -37,13 +37,16 @@ def _evidence(root, attempt, meta, result):
             verdict = hub.parse_output(meta["worker"], text)["extra"].get("verdict") or {}
         except (OSError, ValueError, TypeError, KeyError):
             pass
+    issues = result.get("review_issues")
+    if issues is None:
+        issues = [dict(i, unit_id=None) for i in verdict.get("issues", [])]
     return {
         **{k: attempt[k] for k in ("task_id", "role", "worker", "status")},
-        **{k: result.get(k) for k in ("validation", "validation_tail", "review_skipped", "error")},
+        **{k: result.get(k) for k in ("validation", "validation_tail", "review_skipped", "error", "retry_pause", "autofix_skipped")},
         "cwd": meta.get("cwd"), "git_base": meta.get("git_base"),
         "branch": f"agent/{tid}" if meta.get("isolated_child") else (meta.get("snapshot") or {}).get("branch"),
-        "files": result.get("review_files", []), "verdict": result.get("verdict_value"),
-        "issues": verdict.get("issues", []), "summary": verdict.get("summary", ""),
+        "files": result.get("review_files") or result.get("changed_files", []), "verdict": result.get("verdict_value"),
+        "issues": issues, "summary": verdict.get("summary", ""),
     }
 
 

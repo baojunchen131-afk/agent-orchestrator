@@ -2050,3 +2050,105 @@ async def test_mcp_live_decision_round_trip(settings):
         assert reply["answers"][0]["answer"] == "8080"
         assert (await exchange(ack_batch=reply["batch"]))["state"] == "acknowledged"
         assert (await exchange())["state"] == "idle"
+
+
+async def test_child_repeated_failure_stops_only_its_own_retries(settings, monkeypatch):
+    from agent_hub import main_detail
+    lead = _record(settings, 1, "kiro")
+    monkeypatch.setenv(hub.PARENT_ENV, lead.name)
+    chain = []
+    for index in range(3):
+        task = hub.delegate("dsh", "FAIL", workdir(settings), None, settings,
+                            retry_of=chain[-1] if chain else None)
+        chain.append(task["task_id"])
+        info = await finish(chain[-1], settings)
+        assert bool(info.get("retry_pause")) == (index == 2)
+    assert info["retry_pause"]["attempts"] == chain[::-1]
+    with pytest.raises(hub.HubError, match="暂停重试"):
+        hub.delegate("dsh", "another", workdir(settings), None, settings, retry_of=chain[-1])
+    with pytest.raises(hub.HubError, match="最新一次"):
+        hub.delegate("dsh", "another", workdir(settings), None, settings, retry_of=chain[0])
+    independent = hub.delegate("dsh", "ok", workdir(settings), None, settings)
+    assert (await finish(independent["task_id"], settings))["status"] == "succeeded"
+    events = main_detail.build(settings, lead.name)["events"]
+    assert [e["task_id"] for e in events if e["kind"] == "pause"] == [chain[-1]]
+
+
+def test_review_uses_verified_files_and_recovery_scope(settings, monkeypatch):
+    import json
+    from agent_hub import main_detail
+    lead = _record(settings, 1, "kiro")
+    one = _record(settings, 2, parent_id=lead.name, result=dict(status="succeeded", changed_files=["x", "shared"]))
+    two = _record(settings, 3, parent_id=lead.name, result=dict(status="succeeded", changed_files=["y", "shared"]))
+    review = _record(settings, 4, "claude", review_of=lead.name, role="review")
+    result = dict(status="succeeded", review_id=review.name, review_files=["x", "shared"])
+    (lead / "result.json").write_text(json.dumps(result))
+    findings = [dict(file=f, severity="high", problem="bug", unit_id=two.name,
+                     acceptance="检查缺省值", needs_human=False) for f in ("x", "shared", "y")]
+    verdict = dict(verdict="fail", issues=findings)
+    text = "```json\n" + json.dumps(verdict) + "\n```"
+    (review / "stdout.log").write_text(json.dumps(dict(type="result", result=text, is_error=False)))
+    calls = []
+    monkeypatch.setattr(hub, "continue_task", lambda *a, **kw: calls.append(kw) or {"task_id": "new"})
+    feedback = hub.after_review(review.name, settings)
+    assert [i["unit_id"] for i in feedback["review_issues"]] == [one.name, None, None]
+    assert set(calls[0]["repair_scope"]) == {one.name}
+    feedback.pop("autofix_id")
+    (review / "result.json").write_text(json.dumps(dict(status="succeeded", verdict_value="fail", **feedback)))
+    evidence = main_detail.build(settings, lead.name)["evidence"][-1]
+    assert evidence["issues"][0]["acceptance"] == "检查缺省值"
+
+
+def test_rejection_history_and_manual_boundary(settings):
+    import json
+    from agent_hub import feedback
+    root = hub.tasks_dir(settings)
+    lead = _record(settings, 1, "kiro")
+    first = _record(settings, 2, "claude", review_of=lead.name)
+    issue = [{"file": "x", "problem": "missing test"}]
+    key = feedback.rejection(root, lead.name, first.name, issue)["rejection_key"]
+    fix = _record(settings, 3, "kiro", continue_of=lead.name, source="autofix")
+    second = _record(settings, 4, "claude", review_of=fix.name)
+    def write(directory, **kwargs):
+        (directory / "result.json").write_text(json.dumps(dict(status="succeeded", **kwargs)))
+    write(lead, review_digest="A", review_id=first.name)
+    write(first, verdict_value="fail", rejection_key=key, autofix_id=fix.name)
+    write(fix, review_digest="A", review_id=second.name)
+    assert "未变化" in feedback.rejection(root, fix.name, second.name, issue)["retry_pause"]["reason"]
+    write(fix, review_digest="B", review_id=second.name)
+    assert "相同驳回" in feedback.rejection(root, fix.name, second.name, issue)["retry_pause"]["reason"]
+    different = [{"problem": "new defect"}]
+    assert "retry_pause" not in feedback.rejection(root, fix.name, second.name, different)
+    again = _record(settings, 5, "kiro", continue_of=fix.name, source="autofix")
+    write(second, verdict_value="fail", autofix_id=again.name)
+    write(again, review_digest="A")
+    assert "回退" in feedback.rejection(root, again.name, "current", different)["retry_pause"]["reason"]
+    manual = _record(settings, 6, "kiro", continue_of=again.name, source="web")
+    write(manual, review_digest="A")
+    assert "retry_pause" not in feedback.rejection(root, manual.name, "manual", issue)
+
+
+async def test_child_change_record_preserves_prior_user_files(settings, monkeypatch):
+    work = Path(workdir(settings))
+    _git_repo(work)
+    (work / "mine.txt").write_text("already here")
+    parent = _record(settings, 1, "kiro")
+    monkeypatch.setenv(hub.PARENT_ENV, parent.name)
+    child = hub.delegate("dsh", "PARALLEL_WRITE", str(work), None, settings)
+    result = await finish(child["task_id"], settings)
+    assert result["changed_files"] == ["old.py"]
+    assert (work / "mine.txt").read_text() == "already here"
+
+
+def test_digest_detects_new_file_contents_and_revert(settings):
+    from agent_hub import review
+    work = Path(workdir(settings))
+    _git_repo(work)
+    base = review.baseline(work)
+    path = work / "new.py"
+    path.write_text("a")
+    original = review.collect_changes(work, base)["digest"]
+    path.write_text("b")
+    assert review.collect_changes(work, base)["digest"] != original
+    path.write_text("a")
+    assert review.collect_changes(work, base)["digest"] == original

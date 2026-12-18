@@ -235,6 +235,14 @@ def run(task_dir: Path) -> int:
                 item["unit_ids"] = [meta.get("unit_id") or task_dir.name]
             if any(i["blocking"] for i in items):
                 result["blocked_by_issue"] = True
+    if meta.get("parent_id") and not meta.get("review_of"):
+        from agent_hub import feedback, review
+        feedback.child_failure(task_dir, meta, result)
+        if result["status"] == "succeeded" and meta.get("git_base"):
+            try:
+                result["changed_files"] = review.collect_changes(Path(meta["cwd"]), meta["git_base"])["files"]
+            except (OSError, ValueError, subprocess.SubprocessError):
+                result["changed_files"] = []
     if lead and not result.get("resumable"):
         children = _finish_children(task_dir)
         result.update(children)

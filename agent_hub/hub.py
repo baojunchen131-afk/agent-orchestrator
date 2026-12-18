@@ -505,7 +505,8 @@ def delegate(
         task_dir = tasks_dir(settings) / task_id
         project = Path((continue_info or {}).get("project", workdir))
         adopts = None
-        recovery_scope = retry_spec = None
+        recovery_scope = (continue_info or {}).get("repair_scope")
+        retry_spec = None
         if continue_info:
             if continue_info.get("decision_batch"):
                 from . import intervention
@@ -538,6 +539,14 @@ def delegate(
                     dependencies.append(prior_meta.get("unit_id") or dependency)
                 depends_on = list(dict.fromkeys(dependencies))
                 from . import recovery
+                if retry_of:
+                    prior = task_path(retry_of, settings)
+                    if child_owner(_safe_meta(prior), tasks_dir(settings)) == parent_id:
+                        paused = _status(prior).get("retry_pause")
+                        if paused:
+                            raise HubError(paused["reason"] + "，已暂停重试，请主控核对")
+                        if any(m.get("retry_of") == retry_of for m in owned_children(parent_id, tasks_dir(settings)).values()):
+                            raise HubError("请使用该子任务最新一次执行的 ID 重试")
                 retry_spec = recovery.check_retry(settings, parent_id, parent, retry_of, isolate, workdir)
                 if retry_spec is not None:
                     optional = retry_spec["optional"]
@@ -624,6 +633,11 @@ def delegate(
                     raise HubError(f"Git 工作区正由 {other.name} 使用，请等待或使用独立工作树")
             if controller and not git_base:
                 git_base = review.baseline(workdir)
+            if parent_id and git_root and (isolate or workdir == Path(parent["cwd"])):
+                try:
+                    git_base = review.baseline(workdir)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    git_base = None  # 无法定位文件时由主控核对
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise HubError(f"无法准备工作区或验收配置: {exc}") from exc
         task_dir.mkdir()
@@ -818,7 +832,7 @@ def _claude_path_env(base: dict[str, str]) -> dict[str, str]:
 
 def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Settings,
                   source: str = "web", as_requirement: bool = True, fix_round: int = 0,
-                  *, decision_batch: str | None = None) -> dict:
+                  *, decision_batch: str | None = None, repair_scope: dict | None = None) -> dict:
     """在原 Kiro 会话上继续：新建一个任务，用 --resume-id 接着原来的上下文跑。"""
     task_dir = task_path(task_id, settings)
     meta = _read_meta(task_dir)
@@ -828,7 +842,8 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
         raise HubError("规划任务只读且已退出，请继续它启动的监工任务")
     if meta["worker"] == "kiro" and not routing.lead(meta):
         raise HubError("Kiro 执行任务不支持主控续接")
-    chain_roles = {"decision_batch": decision_batch, "planner": meta.get("planner"), "planner_id": meta.get("planner_id")}
+    chain_roles = {"repair_scope": repair_scope, "decision_batch": decision_batch,
+                   "planner": meta.get("planner"), "planner_id": meta.get("planner_id")}
     if meta["worker"] in ("codex", "claude"):
         result = _status(task_dir)
         sid = result.get("session_id")
@@ -889,30 +904,42 @@ def after_review(review_id: str, settings: Settings) -> dict:
         return {"autofix_skipped": "审查没有给出结构化结论"}
     if verdict["verdict"] == "pass":
         return {}
-    blocking = [i for i in verdict["issues"] if str(i.get("severity", "")).lower() in ("high", "medium")]
-    fixable = [i for i in blocking if not i["needs_human"]]
-    # 审查员的结构化决策标记优先。证据里出现环境限制不能撤销人工请求。
-    human = [i for i in verdict["issues"] if i["needs_human"]]
-    if not fixable:
-        return {"autofix_skipped": "剩下的问题都需要你决定" if human else "没有需要修复的 high / medium 问题"}
-    if settings.review_fix_rounds <= 0:
-        return {"autofix_skipped": "自动修复已关闭（配置页“审查不通过时自动修复的轮数”为 0）"}
+    from . import feedback, main_detail
     kdir = task_path(kiro_id, settings)
-    round_no = int(_read_meta(kdir).get("fix_round") or 0) + 1
-    if _read_meta(kdir).get("economy") and round_no > 1:
-        return {"autofix_skipped": "节省模式最多自动修复一次"}
-    if round_no > settings.review_fix_rounds:
-        return {"autofix_skipped": f"已自动修复 {settings.review_fix_rounds} 轮仍未通过，需要你看一下"}
-    for _ in range(60):  # Kiro 的 runner 在启动审查后才写 result.json；审查很快时等它写完
+    meta = _read_meta(kdir)
+    for _ in range(60):  # 快速裁判可能先于主控写回
         if (kdir / "result.json").exists():
             break
         time.sleep(0.5)
+    result = _status(kdir)
+    if result.get("review_id") != review_id or result.get("status") != "succeeded":
+        return {"autofix_skipped": "无法确认当前审查归属"}
+    row = main_detail.find(settings, meta.get("main_id") or kiro_id)
+    if row["current_id"] != kiro_id or row.get("review_id") != review_id:
+        return {"autofix_skipped": "该轮审查已过期"}
+    mapped = feedback.assign(row, kdir.parent, result.get("review_files", []), verdict["issues"])
+    evidence = {"review_issues": mapped}
+    fixable = [i for i in mapped if i["severity"] in ("high", "medium") and not i["needs_human"]]
+    human = [i for i in mapped if i["needs_human"]]
+    if not fixable:
+        return {**evidence, "autofix_skipped": "剩下的问题都需要你决定" if human else "没有需要修复的 high / medium 问题"}
+    evidence.update(feedback.rejection(kdir.parent, kiro_id, review_id, fixable))
+    if evidence.get("retry_pause"):
+        return evidence
+    if settings.review_fix_rounds <= 0:
+        return {**evidence, "autofix_skipped": "自动修复已关闭（配置页“审查不通过时自动修复的轮数”为 0）"}
+    round_no = int(meta.get("fix_round") or 0) + 1
+    if meta.get("economy") and round_no > 1:
+        return {**evidence, "autofix_skipped": "节省模式最多自动修复一次"}
+    if round_no > settings.review_fix_rounds:
+        return {**evidence, "autofix_skipped": f"已自动修复 {settings.review_fix_rounds} 轮仍未通过，请主控核对"}
     try:
         t = continue_task(kiro_id, kiro_fix_prompt(fixable, human, round_no, review_id), None, settings,
-                          source="autofix", as_requirement=False, fix_round=round_no)
+                          source="autofix", as_requirement=False, fix_round=round_no,
+                          repair_scope=feedback.repair_scope(row, mapped))
     except HubError as exc:
-        return {"autofix_skipped": f"无法自动修复: {exc}"}
-    return {"autofix_id": t["task_id"], "autofix_round": round_no}
+        return {**evidence, "autofix_skipped": f"无法自动修复: {exc}"}
+    return {**evidence, "autofix_id": t["task_id"], "autofix_round": round_no}
 
 
 def start_review(kiro_task_id: str, settings: Settings) -> dict:
@@ -941,7 +968,8 @@ def start_review(kiro_task_id: str, settings: Settings) -> dict:
                      source="review", review_of=kiro_task_id, economy=meta.get("economy", False))
     except (HubError, ValueError) as exc:
         return {"review_skipped": f"无法启动审查: {exc}"}
-    return {"review_id": t["task_id"], "review_pair": pairing, "review_worker": reviewer, "review_files": changes["files"]}
+    return {"review_id": t["task_id"], "review_pair": pairing, "review_worker": reviewer, "review_files": changes["files"],
+            "review_digest": changes["digest"]}
 
 
 def get(task_id: str, settings: Settings, tail_chars: int = 6000) -> dict:
@@ -1061,13 +1089,18 @@ def human_items(task_id: str, info: dict, settings: Settings) -> list[dict]:
         rid = task_id
     if rid:
         try:
-            v = get(rid, settings, tail_chars=0).get("verdict") or {}
+            reviewed = get(rid, settings, tail_chars=0)
         except HubError:
-            v = {}
-        for i in v.get("issues", []):
+            reviewed = {}
+        for i in reviewed.get("review_issues", (reviewed.get("verdict") or {}).get("issues", [])):
             if i.get("needs_human"):
                 loc = f"{i.get('file', '')}{':' + str(i['line']) if i.get('line') else ''}"
-                items.append({"source": "独立审查", "text": f"{i.get('problem', '')}" + (f"（{loc}）" if loc else "")})
+                item = {"source": "独立审查", "text": f"{i.get('problem', '')}" + (f"（{loc}）" if loc else "")}
+                if i.get("unit_id") and reviewed.get("review_issues"):
+                    item["unit_ids"] = [i["unit_id"]]
+                if i.get("evidence") and reviewed.get("review_issues"):
+                    item["evidence"] = i["evidence"]
+                items.append(item)
     return items
 
 

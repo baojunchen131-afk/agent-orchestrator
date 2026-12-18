@@ -111,6 +111,8 @@
     return h("li", {},
       sev ? h("span", {class: "pill " + (sev === "high" ? "pill-bad" : sev === "medium" ? "pill-warn" : "")}, sev) : null,
       h("div", {}, issue.problem || issue.summary || "问题"),
+      issue.unit_id ? taskLink(issue.unit_id, "责任子任务 " + issue.unit_id) : null,
+      issue.acceptance ? fact("验收项", issue.acceptance) : null,
       where ? h("div", {class: "muted mono small"}, where) : null,
       issue.evidence ? h("pre", {class: "evidence"}, typeof issue.evidence === "string" ? issue.evidence : JSON.stringify(issue.evidence)) : null,
       issue.needs_human === true ? h("div", {class: "warn small"}, "需要人工决定") : null);
@@ -240,6 +242,7 @@
           e.summary ? h("p", {}, e.summary) : null,
           e.review_skipped ? h("p", {class: "muted"}, "未审查：" + e.review_skipped) : null,
           e.error ? h("p", {class: "warn"}, e.error) : null,
+          e.autofix_skipped ? h("p", {class:"warn"}, e.autofix_skipped) : null,
           issues.length ? h("ol", {class: "md-issues"}, issues.map(issueItem)) : null);
       }),
       attempts.map((a) => h("p", {}, taskLink(a.task_id, "审查执行 " + a.task_id), " · ", STATUS[a.status] || a.status || "无状态")));

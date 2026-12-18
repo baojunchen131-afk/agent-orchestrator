@@ -182,3 +182,11 @@ def test_child_report_waits_for_lead_and_retains_evidence(tmp_path):
     item, = intervention.inbox(s)
     assert item["sources"] == item["unit_ids"] == [key(2)]
     assert item["evidence"] == "生产环境" and item["level"] == "L3"
+
+
+def test_unintegrated_result_never_becomes_completed(tmp_path):
+    record(tmp_path, 1, "lead", {"review_id": key(2), "validation": "passed",
+                                 "unintegrated_children": {key(3): "未合入"}})
+    record(tmp_path, 2, "review", {"verdict_value": "pass"}, review_of=key(1))
+    row, = main_tasks.rebuild(SimpleNamespace(home=tmp_path))["tasks"]
+    assert row["state"] == "abnormal" and row["delivery"] == "failed"

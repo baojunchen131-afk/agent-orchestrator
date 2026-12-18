@@ -48,6 +48,8 @@ def delivery(directory, result, read_status, details=None):
             return "fixing" if len(seen) > 1 else "running"
         if status != "succeeded":
             return status
+        if result.get("pending_children") or result.get("failed_children") or result.get("unintegrated_children"):
+            return "failed"
         human |= bool(result.get("needs_human"))
         review = result.get("review_id")
         if not review:
