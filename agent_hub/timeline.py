@@ -36,7 +36,7 @@ def build(row, settings):
         results[tid] = result if isinstance(result, dict) else {}
     staged = []
     for tid, meta in metas.items():
-        staged += _attempt(tid, meta, results[tid])
+        staged += _attempt(tid, meta, results[tid], root)
     links = _links(root, metas)
     staged += _handovers(metas, links)
     staged += _integration(metas, results, links)
@@ -47,7 +47,7 @@ def build(row, settings):
     return [item[3] for item in staged]
 
 
-def _attempt(tid, meta, result):
+def _attempt(tid, meta, result, root):
     out = []
     role = "review" if meta.get("review_of") else (meta.get("role") or ("lead" if meta.get("worker") == "kiro" else "worker"))
     start = _time(meta.get("created_at"))
@@ -65,6 +65,12 @@ def _attempt(tid, meta, result):
             if role == "worker" and meta.get("continue_of"):
                 title = "续接执行"
             _put(out, "dispatch", start, tid, title, _who(meta), 40, f"dispatch:{tid}")
+    resumes = result.get("resumes") or _json(root / tid / "resumes.json") or []
+    for index, resume in enumerate(resumes, start=1):
+        at = _time(resume.get("at")) if isinstance(resume, dict) else None
+        if at is not None:
+            _put(out, "resume", at, tid, f"网络中断后第 {index} 次自动续接",
+                 _clip(resume.get("reason")), 45, f"resume:{tid}:{index}")
     done = _time(result.get("finished_at"))
     if done is None:
         return out

@@ -259,6 +259,12 @@ uv run agent-hub-web            # 默认端口 8765，--port 可改
 
 ## 继续任务和自动续跑
 
+Codex 主控遇到网络中断时，Runner 会尝试在同一个任务内用 `codex exec resume` 续接原会话。不会新建主任务，也不会重置超时上限。
+
+- 只识别当前进程 JSONL 事件中的网络错误，要求有效的会话 ID。正常结束、主动取消、鉴权失败、额度耗尽、普通工具输出和日志静默都不会触发重试。Codex Worker、规划和审查不启用此机制。
+- 进程退出时检查最后一条事件。进程仍在运行时，仅在剩余时间不超过 240 秒、连续收到至少两条网络重连错误且没有未结束的工具调用时，才提前结束该次 CLI 进程并尝试续接。最多两次，默认等待 10 秒、20 秒，等待后须剩余超过 60 秒，提前结束进程还要预留 10 秒。超时后不会自动重启。
+- 续接提供原子任务 ID、状态及已确认答复。原 MCP 归属、工作目录、模型和沙箱配置保持不变。恢复后，对相同目录和相同提示词的重复派发，Hub 会返回已有执行 ID 供查询。改写提示词的重复意图无法通过文本匹配识别。时间线和执行详情展示续接次数及原因。
+
 Kiro 的会话会保存下来。每个 Kiro 任务的第一条消息带有 `【agent-hub 任务 <task_id>】` 标记，agent-hub 据此找到对应的会话。
 
 - **自动续跑**：Kiro 因网络类错误退出（`dispatch failure`、`error sending request`、`having trouble responding` 等）时，runner 用 `kiro-cli chat --resume-id <会话>` 接着原会话继续，最多 2 次，间隔 10 秒、20 秒；离超时不足 60 秒时不再续跑。续跑记录在任务详情的“自动续跑”里。
@@ -362,6 +368,10 @@ uv run pytest -q
 ```
 
 执行者先只读分析，由主控提交一道固定的 L2 演示问题。脚本只对新建主任务中符合预期的题目、选项和子任务编号答复“绿色”。收到答复后，原逻辑子任务重派给 Kiro 实现，Hub 运行测试并交百炼终审。验收核对重派关联、运行输出、裁判、交付状态和剩余待办。脚本保留临时目录，便于诊断失败。只读复核使用 `.venv/bin/python scripts/live_decisions.py --verify <首次输出的临时目录>`，不再调用模型。
+
+### Codex 主控断线验收
+
+`.venv/bin/python scripts/live_decisions.py --controller codex-lead --disconnect` 会消耗模型额度。在上述隔离项目中，测试脚本把首次成功的完成信号替换为断线错误。实际续接仍由原 Codex CLI 执行。验收逐段检查相同会话 ID、每次错误、最终完成事件、任务归属、自动测试和百炼终审。复核已有记录用 `.venv/bin/python scripts/live_decisions.py --verify <临时目录> --disconnect`，不重复调用模型。
 
 ### 真实三 Worker 集成测试
 

@@ -11,11 +11,12 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 KILL_GRACE_S = 10
-MAX_RESUMES = 2          # Kiro 网络中断后自动续跑的次数
+MAX_RESUMES = 2          # 主控网络中断后自动续跑的次数
 MIN_RESUME_LEFT_S = 60   # 离超时不到这么多秒就不再续跑
 
 
@@ -106,8 +107,64 @@ def run(task_dir: Path) -> int:
         deadline = started + meta["timeout_s"]
         # 自动巡检在本进程里随等待循环执行，不另起常驻进程；取消后不再检查
         patrol_tick = _patrol_ticker(task_dir, meta if lead else {}, lambda: cancelled)
-        exit_code, timed_out = _wait(proc, deadline, patrol_tick)
         resumes: list[dict] = []
+        recovery_error = None
+        if lead and meta.get("worker") == "codex":
+            from agent_hub import codex_recovery
+            sid = meta.get("session_id")
+            while True:
+                offset = resumes[-1]["offset"] if resumes else 0
+                stream = codex_recovery.Stream(task_dir / "stdout.log", offset, sid)
+                delay = float(os.environ.get("AGENT_HUB_RESUME_DELAY_S", "10")) * (len(resumes) + 1)
+
+                def interrupted(remaining):
+                    return (len(resumes) < MAX_RESUMES and not cancelled
+                            and remaining > MIN_RESUME_LEFT_S + KILL_GRACE_S + delay
+                            and not (task_dir / "cancel_requested").exists() and stream.stalled(remaining))
+
+                exit_code, timed_out = _wait(proc, deadline, patrol_tick, interrupted)
+                stream.update(final=True)
+                if resumes and (stream.wrong_session or stream.session != sid):
+                    recovery_error = "Codex 续接未确认原会话，已停止自动恢复"
+                    break
+                if (cancelled or timed_out or not stream.reason or len(resumes) >= MAX_RESUMES
+                        or deadline - time.time() <= MIN_RESUME_LEFT_S + delay):
+                    break
+                sid = stream.session
+                wake = time.time() + delay
+                while not cancelled and time.time() < wake and not (task_dir / "cancel_requested").exists():
+                    time.sleep(max(0, min(0.2, wake - time.time())))
+                if cancelled or (task_dir / "cancel_requested").exists():
+                    cancelled = True
+                    break
+                if deadline - time.time() <= MIN_RESUME_LEFT_S:
+                    break
+                try:
+                    with tempfile.TemporaryFile() as followup:
+                        followup.write(codex_recovery.prompt(task_dir, meta).encode())
+                        followup.seek(0)
+                        if cancelled or (task_dir / "cancel_requested").exists():
+                            cancelled = True
+                            break
+                        if deadline - time.time() <= MIN_RESUME_LEFT_S:
+                            break
+                        out.write(b"\n")
+                        out.flush()
+                        offset = out.tell()
+                        proc = subprocess.Popen(codex_recovery.resume_argv(meta["argv"], sid),
+                                                cwd=meta.get("run_dir") or meta["cwd"], stdin=followup,
+                                                stdout=out, stderr=err, start_new_session=True)
+                except (OSError, ValueError) as exc:
+                    recovery_error = f"Codex 续接失败：{exc}"
+                    err.write(f"\n{recovery_error}\n".encode())
+                    exit_code = 1
+                    break
+                resumes.append(dict(at=time.time(), reason=stream.reason, exit_code=exit_code, offset=offset))
+                write_json(task_dir / "resumes.json", resumes)
+                if cancelled:
+                    stop_group(proc)
+        else:
+            exit_code, timed_out = _wait(proc, deadline, patrol_tick)
         session_id = meta.get("kiro_session_id")
         # Kiro 因网络错误退出时，续接原会话继续跑（子任务不取消，续跑后的 Kiro 接着等它们）
         while (lead and meta.get("worker") == "kiro" and not cancelled and not timed_out and exit_code != 0
@@ -144,6 +201,8 @@ def run(task_dir: Path) -> int:
         "status": status, "exit_code": exit_code,
         "duration_s": round(time.time() - started, 1), "finished_at": time.time(),
     }
+    if resumes:
+        result["resumes"] = resumes
     if status == "timeout":
         result["error"] = f"执行超过 {meta['timeout_s']} 秒上限，已停止本次执行"
     # 未登录时 worker 可能以退出码 0 结束但没有产出，此时按失败处理
@@ -185,6 +244,8 @@ def run(task_dir: Path) -> int:
                 result["session_id"] = str(sid)
         except OSError:
             pass
+    if recovery_error and status not in ("timeout", "cancelled"):
+        result.update(status="failed", error=recovery_error, session_id=sid)
     if meta.get("role") == "planner":
         result.update(_finish_planning(task_dir, meta, result))
     if meta.get("review_of") and result["status"] == "succeeded":
@@ -207,8 +268,6 @@ def run(task_dir: Path) -> int:
         session_id = session_id or _find_kiro_session(meta)
         if session_id:
             result["kiro_session_id"] = session_id
-        if resumes:
-            result["resumes"] = resumes
         if status == "failed" and _startup_offline(task_dir):
             # 启动时连不上服务，模型列表拿不到，CLI 会报“模型不存在”，容易误判成配置问题
             result["error"] = ("Kiro 启动时连不上服务（取不到 MCP 设置和模型列表），多半是网络或代理问题。"
@@ -349,7 +408,7 @@ def _finish_planning(task_dir: Path, meta: dict, result: dict) -> dict:
     return out
 
 
-def _wait(proc: subprocess.Popen, deadline: float, tick=None) -> tuple[int | None, bool]:
+def _wait(proc: subprocess.Popen, deadline: float, tick=None, interrupted=None) -> tuple[int | None, bool]:
     """用墙上时间判断截止：proc.wait(timeout) 基于 monotonic 时钟，macOS 睡眠期间不计时。
 
     tick：每次醒来时调用的巡检（自己判断是否到期），步长不超过巡检间隔。
@@ -360,6 +419,9 @@ def _wait(proc: subprocess.Popen, deadline: float, tick=None) -> tuple[int | Non
         if remaining <= 0:
             stop_group(proc)
             return proc.returncode, True
+        if interrupted and proc.poll() is None and interrupted(remaining):
+            stop_group(proc)
+            return proc.returncode, False
         if tick:
             tick(proc)
         try:

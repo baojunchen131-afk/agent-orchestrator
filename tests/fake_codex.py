@@ -30,6 +30,23 @@ if "resume" in args:
     assert args[-3:] == ["resume", sid, "-"]
 print(json.dumps({"type": "thread.started", "thread_id": sid}))
 print('{"type":"turn.started"}')
+import os
+mode = os.environ.get("FAKE_CODEX_DISCONNECT", "")
+if mode and ("resume" not in args or mode == "always"):
+    for n in (2, 3):
+        print(json.dumps({"type": "error", "message": f"Reconnecting... {n}/5 (request timed out)"}), flush=True)
+    if mode == "hang":
+        import time
+        time.sleep(120)
+    if mode == "quota":
+        print(json.dumps({"type": "turn.failed", "error": {"message": "429 quota exceeded"}}))
+    sys.exit(1)
+if mode == "wrong":
+    print(json.dumps({"type": "thread.started", "thread_id": "01a27dd3-2b7c-7793-b6ca-ea9d6a5ca062"}))
+if mode:
+    assert args.count("resume") == 1 and "继续原任务" in prompt
+    assert "mcp_servers.agent_hub" in " ".join(args)
+    prompt = "restored"
 if prompt.startswith("FAIL"):
     print('{"type":"turn.failed","error":{"message":"failed turn"}}')
 else:

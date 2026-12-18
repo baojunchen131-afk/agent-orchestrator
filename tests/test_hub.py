@@ -2181,3 +2181,82 @@ def test_review_requirement_keeps_acknowledged_answers_private_to_owner(settings
                                          "3": dict(answer, state="queued", answer="未确认")}}))
     requirement = hub._review_requirement(settings, hub._safe_meta(lead))
     assert "绿色" in requirement and "不可见" not in requirement and "未确认" not in requirement
+
+
+@pytest.mark.parametrize("mode,timeout,count", [
+    ("exit", 180, 1), ("hang", 180, 1), ("always", 180, 2), ("quota", 180, 0), ("exit", 30, 0),
+    ("wrong", 180, 1),
+])
+async def test_codex_lead_recovery(settings, monkeypatch, mode, timeout, count):
+    from dataclasses import replace
+    from agent_hub import main_detail
+    s = replace(settings, codex_cmd=[sys.executable, str(Path(FAKE).with_name("fake_codex.py"))])
+    monkeypatch.setenv("FAKE_CODEX_DISCONNECT", mode)
+    monkeypatch.setenv("AGENT_HUB_RESUME_DELAY_S", "0")
+    _git_repo(workdir(s))
+    task = hub.delegate("codex-lead", "code", workdir(s), timeout, s, source="web")["task_id"]
+    result = await finish(task, s)
+    assert len(result.get("resumes", [])) == count, result
+    detail = main_detail.build(s, task)
+    assert len(detail["attempts"]) == 1
+    assert len([e for e in detail["events"] if e["kind"] == "resume"]) == count
+    if mode == "wrong":
+        assert result["status"] == "failed" and "原会话" in result["error"]
+    elif count == 1:
+        assert result["status"] == "succeeded" and result["output"] == "restored"
+        assert result["session_id"] == "01a27dd3-2b7c-7793-b6ca-ea9d6a5ca061"
+    else:
+        assert result["status"] == "failed"
+
+
+async def test_codex_cancel_during_backoff(settings, monkeypatch):
+    import asyncio
+    from dataclasses import replace
+    s = replace(settings, codex_cmd=[sys.executable, str(Path(FAKE).with_name("fake_codex.py"))])
+    monkeypatch.setenv("FAKE_CODEX_DISCONNECT", "exit")
+    monkeypatch.setenv("AGENT_HUB_RESUME_DELAY_S", "10")
+    _git_repo(workdir(s))
+    task = hub.delegate("codex-lead", "code", workdir(s), 180, s, source="web")["task_id"]
+    path = hub.task_path(task, s) / "stdout.log"
+    for _ in range(100):
+        if path.exists() and "Reconnecting" in path.read_text():
+            break
+        await asyncio.sleep(.05)
+    assert "Reconnecting" in path.read_text()
+    hub.cancel(task, s)
+    outcome = await finish(task, s)
+    assert outcome["status"] == "cancelled" and not outcome.get("resumes")
+
+
+def test_codex_reconnect_requires_unambiguous_idle_session(tmp_path):
+    from agent_hub.codex_recovery import Stream, resume_argv
+    stream = Stream(tmp_path / "log")
+    stream.path.touch()
+    sid = "01a27dd3-2b7c-7793-b6ca-ea9d6a5ca061"
+    def errors():
+        for n in (2, 3):
+            stream.feed({"type": "error", "message": f"Reconnecting... {n}/5 (request timed out)"})
+    errors()
+    assert not stream.stalled(150)
+    stream.feed({"type": "thread.started", "thread_id": sid})
+    stream.feed({"type": "item.started", "item": {"id": "active"}})
+    errors()
+    assert not stream.stalled(150)
+    stream.feed({"type": "item.completed", "item": {"id": "active"}})
+    errors()
+    assert not stream.stalled(500) and stream.stalled(150)
+    stream.feed({"type": "turn.completed"})
+    assert not stream.stalled(150) and not stream.reason
+    argv = ["codex", "exec", "--json", "resume", sid, "-"]
+    assert resume_argv(argv, sid) == argv
+
+
+def test_codex_resume_reuses_existing_child(settings, monkeypatch):
+    from agent_hub.codex_recovery import prompt
+    lead = _record(settings, 1, "codex", role="lead")
+    child = _record(settings, 2, parent_id=lead.name, result={"status": "succeeded"})
+    (lead / "resumes.json").write_text("[]")
+    monkeypatch.setenv(hub.PARENT_ENV, lead.name)
+    assert child.name in prompt(lead, hub._safe_meta(lead))
+    with pytest.raises(hub.HubError, match=child.name):
+        hub.delegate("dsh", "sample", workdir(settings), None, settings)

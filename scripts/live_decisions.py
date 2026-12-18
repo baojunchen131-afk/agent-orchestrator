@@ -1,5 +1,7 @@
 """Opt-in real provider test. Only answer a fixed, synthetic L2 question in a new private Hub."""
 import argparse
+from dataclasses import replace
+import subprocess
 import json
 import os
 from pathlib import Path
@@ -49,8 +51,34 @@ def setup():
     return config.load_settings(), project
 
 
-def run(controller):
+def simulate_disconnect(command):
+    """仅测试进程拦截首次成功结束信号。续接调用直接运行原 CLI。"""
+    if "resume" in command:
+        os.execvp(command[0], command)
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
+        completed = False
+        for line in proc.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                event = {}
+            if event.get("type") == "turn.completed":
+                completed = True
+                continue
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+        code = proc.wait()
+    if code == 0 and completed:
+        print(json.dumps({"type": "turn.failed", "error": {"message": "stream disconnected before completion (test)"}}))
+        return 1
+    return code
+
+
+def run(controller, disconnect=False):
     settings, project = setup()
+    if disconnect:
+        settings = replace(settings, codex_cmd=[sys.executable, str(Path(__file__).resolve()),
+                                                 "--inject-cli", *settings.codex_cmd])
     print(project.parent, flush=True)
     main = hub.delegate(controller, PROMPT, str(project), 900, settings, source="web",
                         reviewer="claude", preferred_worker="kiro")["task_id"]
@@ -81,10 +109,34 @@ def run(controller):
         if not any(a["status"] == "running" for a in row["attempts"]):
             break
         time.sleep(1)
-    verify(settings, project, main)
+    verify(settings, project, main, disconnect)
 
 
-def verify(settings, project, main):
+def verify_recovery(settings, main, detail):
+    lead = hub.get(main, settings)
+    retries = lead.get("resumes", [])
+    assert 1 <= len(retries) <= 2 and detail["current_id"] == main
+    assert detail["decisions"][0].get("received_by") == main
+    assert sum(a["role"] == "lead" for a in detail["attempts"]) == 1
+    assert sum(e["kind"] == "resume" for e in detail["events"]) == len(retries)
+    log = (settings.home / "tasks" / main / "stdout.log").read_bytes()
+    offsets = [0, *(r["offset"] for r in retries), len(log)]
+    for index, (start, end) in enumerate(zip(offsets, offsets[1:])):
+        events = [json.loads(line) for line in log[start:end].splitlines() if line.strip()]
+        assert [e["thread_id"] for e in events if e["type"] == "thread.started"] == [lead["session_id"]]
+        if not index:
+            assert events[-1]["type"] == "turn.failed"
+            assert events[-1]["error"]["message"] == "stream disconnected before completion (test)"
+            assert retries[0]["reason"] == "stream disconnected before completion"
+        elif index < len(retries):
+            assert events[-1]["type"] in ("error", "turn.failed")
+            assert retries[index]["reason"] in json.dumps(events[-1])
+        else:
+            assert events[-1]["type"] == "turn.completed"
+    print("RESUME PASS", main, len(retries), flush=True)
+
+
+def verify(settings, project, main, disconnect=False):
     detail = main_detail.build(settings, main)
     assert detail["report"]["completed"], (detail["state"], detail["error"], detail.get("review_skipped"))
     item, = detail["decisions"]
@@ -100,19 +152,25 @@ def verify(settings, project, main):
     assert hub.get(detail["review_id"], settings)["worker"] == "claude"
     assert (project / "check.py").read_text() == CHECK
     assert hub.get(detail["current_id"], settings)["validation_tail"].strip() == "PASS 绿色"
+    if disconnect:
+        verify_recovery(settings, main, detail)
     print("PASS", main, flush=True)
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--inject-cli"]:
+        raise SystemExit(simulate_disconnect(sys.argv[2:]))
     parser = argparse.ArgumentParser()
+    parser.add_argument("--disconnect", action="store_true", help="Simulate losing the first Codex completion event")
     parser.add_argument("--controller", choices=["kiro", "codex-lead"], default="kiro")
     parser.add_argument("--verify", type=Path, help="Recheck a previous test directory without invoking any CLI")
     args = parser.parse_args()
     if args.verify:
-        from dataclasses import replace
         base = args.verify.resolve(strict=True)
         settings = replace(config.load_settings(), home=base / "hub")
         main, = [p.stem for p in (settings.home / "decisions").glob("*.json")]
-        verify(settings, base / "project", main)
+        verify(settings, base / "project", main, args.disconnect)
     else:
-        run(args.controller)
+        if args.disconnect and args.controller != "codex-lead":
+            parser.error("--disconnect requires --controller codex-lead")
+        run(args.controller, args.disconnect)

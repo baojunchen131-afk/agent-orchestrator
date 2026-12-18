@@ -181,6 +181,11 @@ def _status(task_dir: Path) -> dict:
         questions = pending(task_dir)
         if questions:
             extra = {"needs_human": True, "hub_issues": questions}
+    if (task_dir / "resumes.json").exists():
+        try:
+            extra["resumes"] = json.loads((task_dir / "resumes.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
     pid_file = task_dir / "runner.pid"
     if not pid_file.exists():
         # runner 刚启动、还没写 pid；超过 30 秒仍没有则视为丢失
@@ -529,6 +534,13 @@ def delegate(
                     raise HubError("主控正在退出")
                 if (task_dir.parent / parent_id / "cancel_requested").exists():
                     raise HubError("主控已请求取消")
+                if (task_dir.parent / parent_id / "resumes.json").exists() and not retry_of:
+                    # MCP 请求可能已经成功，但断线时主控没有收到 task_id。
+                    for tid, child in owned_children(parent_id, task_dir.parent).items():
+                        child_cwd = parent["cwd"] if child.get("isolated_child") else child.get("cwd")
+                        if (child_cwd == str(workdir) and child.get("prompt", "").strip() == prompt.strip()
+                                and _status(task_dir.parent / tid)["status"] in ("running", "succeeded")):
+                            raise HubError(f"续接前已派发相同任务 {tid}，请用 get_task 或 wait_task 核对，不要重复派发")
                 dependencies = []
                 for dependency in depends_on or []:
                     prior_meta = check_owner(dependency, parent_id, settings)
