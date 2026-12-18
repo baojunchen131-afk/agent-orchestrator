@@ -826,8 +826,26 @@ def _claude_path_env(base: dict[str, str]) -> dict[str, str]:
     import shutil
     dirs = [os.path.dirname(p) for p in [shutil.which("claude", path=base.get("PATH"))] if p]
     dirs += sorted(os.path.dirname(p) for p in glob.glob(os.path.expanduser("~/.nvm/versions/node/*/bin/claude")))
+    if not dirs:
+        # npm 原生包在更新时可能已安装二进制，但 bin/claude 链接尚未生成。
+        import platform
+        arch = {"arm64": "arm64", "x86_64": "x64"}.get(platform.machine())
+        if arch and platform.system() == "Darwin":
+            native = ("~/.nvm/versions/node/*/lib/node_modules/@anthropic-ai/claude-code/"
+                      f"node_modules/@anthropic-ai/claude-code-darwin-{arch}/claude")
+            dirs.extend(os.path.dirname(p) for p in sorted(glob.glob(os.path.expanduser(native)), reverse=True)
+                        if os.path.isfile(p) and os.access(p, os.X_OK))
     path = os.pathsep.join(dict.fromkeys([*dirs, *base.get("PATH", "").split(os.pathsep)]))
     return {**base, "PATH": path}
+
+
+def _review_requirement(settings, meta):
+    from . import intervention
+    requirement = meta.get("original_prompt") or meta["prompt"]
+    answers = intervention.received(settings, meta)
+    if answers:
+        requirement += "\n本轮运行中已确认的用户答复（ask 和 reject 不授权执行）\n" + json.dumps(answers, ensure_ascii=False)
+    return requirement
 
 
 def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Settings,
@@ -851,7 +869,7 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
             raise HubError("任务仍在运行或没有有效会话")
         if meta.get("parent_id") or meta.get("review_of"):
             raise HubError("子工作树由主控管理，不能从网页续接")
-        original = meta.get("original_prompt") or meta["prompt"]
+        original = _review_requirement(settings, meta)
         requirement = extra.strip() if as_requirement and extra.strip() else None
         if requirement:
             original += "\n补充要求：" + extra
@@ -876,7 +894,7 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
     root = meta.get("agent_root") or task_id
     # 同一会话 / 任务链的互斥在 delegate 的派发锁内检查
     # as_requirement=False：extra 是审查问题而不是新需求，不并入“原始任务”，下一轮审查仍按原需求判断
-    original = (meta.get("original_prompt") or meta["prompt"]) + (
+    original = _review_requirement(settings, meta) + (
         f"\n\n补充要求：\n{extra.strip()}" if extra.strip() and as_requirement else "")
     return delegate("kiro", extra or "继续完成上一轮未完成的工作。", meta["cwd"], timeout_s,
                     settings, source=source, economy=meta.get("economy", False), reviewer=meta.get("reviewer", "auto"),
@@ -963,7 +981,8 @@ def start_review(kiro_task_id: str, settings: Settings) -> dict:
         contributors = [m for d in tasks_dir(settings).iterdir() if d.is_dir()
                         and (m := _safe_meta(d)).get("budget_root") == key and m.get("worker")]
         reviewer, pairing = routing.reviewer(meta, settings, contributors)
-        t = delegate(reviewer, review.build_prompt(meta.get("original_prompt") or meta["prompt"], cwd, base, changes),
+        requirement = _review_requirement(settings, meta)
+        t = delegate(reviewer, review.build_prompt(requirement, cwd, base, changes),
                      str(cwd), None, settings,
                      source="review", review_of=kiro_task_id, economy=meta.get("economy", False))
     except (HubError, ValueError) as exc:

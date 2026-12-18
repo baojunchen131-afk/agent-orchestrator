@@ -73,6 +73,7 @@ async def test_timeout_kills_worker(settings):
     t = hub.delegate("dsh", "SLEEP", workdir(settings), 1, settings)
     info = await finish(t["task_id"], settings, rounds=6)
     assert info["status"] == "timeout"
+    assert "1 秒上限" in info["error"]
 
 
 async def test_cancel(settings):
@@ -2152,3 +2153,31 @@ def test_digest_detects_new_file_contents_and_revert(settings):
     assert review.collect_changes(work, base)["digest"] != original
     path.write_text("a")
     assert review.collect_changes(work, base)["digest"] == original
+
+
+def test_bailian_native_npm_path_fallback(tmp_path, monkeypatch):
+    import platform
+    import shutil
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    binary = (tmp_path / ".nvm/versions/node/v24/lib/node_modules/@anthropic-ai/claude-code"
+              / "node_modules/@anthropic-ai/claude-code-darwin-arm64/claude")
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o700)
+    assert shutil.which("claude", path=hub._claude_path_env({"PATH": "/nonexistent"})["PATH"]) == str(binary)
+
+
+def test_review_requirement_keeps_acknowledged_answers_private_to_owner(settings):
+    import json
+    from agent_hub import intervention
+    lead = _record(settings, 1, "kiro")
+    path = intervention._path(settings, lead.name)
+    path.parent.mkdir()
+    answer = dict(question="选择？", unit_ids=[], level="L2", response="choose",
+                  answer="绿色", state="dispatched", received_by=lead.name)
+    path.write_text(json.dumps({"items": {"1": answer, "2": dict(answer, received_by="other", answer="不可见"),
+                                         "3": dict(answer, state="queued", answer="未确认")}}))
+    requirement = hub._review_requirement(settings, hub._safe_meta(lead))
+    assert "绿色" in requirement and "不可见" not in requirement and "未确认" not in requirement

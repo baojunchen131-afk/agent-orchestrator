@@ -356,7 +356,8 @@ def parse_output(worker: str, stdout: str) -> dict:
         # Kiro 的输出里先是工具调用过程，最终汇报以 “## 结论” 开头（orchestrator agent 规定的格式）
         idx = text.rfind("## 结论")
         if idx != -1:
-            report = text[idx:]
+            from .issues import restore_kiro_blocks
+            report = restore_kiro_blocks(text[idx:])
             return {"text": report.strip(), "extra": {"report_found": True}}
         return {"text": text, "extra": {"report_found": False}}
     if worker == "claude":

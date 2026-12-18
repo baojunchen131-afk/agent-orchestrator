@@ -40,6 +40,16 @@ def choices(group):
     return [{k: i[k] for k in ("question", "unit_ids", "level", "response", "answer")} for i in group]
 
 
+def received(settings, meta):
+    """只向本轮审查提供主控已确认的答复。"""
+    owner = meta.get("id")
+    if not owner:
+        return []
+    store = _load(_path(settings, meta.get("main_id") or owner))
+    return choices([i for i in store["items"].values() if i.get("received_by") == owner
+                    and i.get("state") == "dispatched"])
+
+
 def _busy(row):
     return any(a["status"] == "running" for a in row["attempts"])
 

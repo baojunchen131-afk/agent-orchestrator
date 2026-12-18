@@ -352,6 +352,17 @@ uv run pytest -q
 - 派发结果包含实际 cwd 和 branch。Worker 使用相对路径，不自行提交。主控验收后在子目录提交、在主控目录合并，再运行集成测试。未完成合并时不要宣告任务完成。
 - 主控调用 `release_worktree(task_id)` 释放已合入、无遗留文件的子工作树，保留 Git 分支。冲突、任务失败、取消或存在忽略文件时保留现场。没有主控会话或仓库不干净时使用普通串行派发。
 
+### 真实人工决策验收
+
+在项目根目录运行以下任一命令会使用真实模型额度。脚本创建临时 Git 仓库和独立 Hub 数据目录，沿用本机 CLI 配置，启用 Kiro 沙箱。需要 Kiro 工作空间已配置 agent-hub MCP，以及对应主控和百炼裁判可用。
+
+```sh
+.venv/bin/python scripts/live_decisions.py --controller kiro
+.venv/bin/python scripts/live_decisions.py --controller codex-lead
+```
+
+执行者先只读分析，由主控提交一道固定的 L2 演示问题。脚本只对新建主任务中符合预期的题目、选项和子任务编号答复“绿色”。收到答复后，原逻辑子任务重派给 Kiro 实现，Hub 运行测试并交百炼终审。验收核对重派关联、运行输出、裁判、交付状态和剩余待办。脚本保留临时目录，便于诊断失败。只读复核使用 `.venv/bin/python scripts/live_decisions.py --verify <首次输出的临时目录>`，不再调用模型。
+
 ### 真实三 Worker 集成测试
 
 在项目根目录执行 `.venv/bin/python scripts/live_parallel.py`。该脚本使用当前 Kiro、DSH、WorkBuddy 及独立审查配置，会消耗模型额度，需要至少三个可用 Worker 名额、已启用独立审查和允许写入的 Kiro 工作空间。普通 pytest 不会启动此测试。

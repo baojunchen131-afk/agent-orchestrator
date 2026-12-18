@@ -144,6 +144,8 @@ def run(task_dir: Path) -> int:
         "status": status, "exit_code": exit_code,
         "duration_s": round(time.time() - started, 1), "finished_at": time.time(),
     }
+    if status == "timeout":
+        result["error"] = f"执行超过 {meta['timeout_s']} 秒上限，已停止本次执行"
     # 未登录时 worker 可能以退出码 0 结束但没有产出，此时按失败处理
     if status == "succeeded" and _auth_failed(task_dir):
         result["status"] = "failed"
@@ -162,6 +164,9 @@ def run(task_dir: Path) -> int:
             ):
                 reason = output["text"].strip()[:1000] or "CLI 返回错误标记"
                 result.update(status="failed", error=f"{meta['worker']} 执行失败：{reason}")
+            if meta["worker"] == "codex" and status == "timeout":
+                if "request timed out" in str(parsed.get("codex_error", "")).lower():
+                    result["error"] += "。Codex 报告请求超时，请检查网络连接"
             if meta["worker"] == "codex" and result["status"] in ("succeeded", "failed"):
                 if result["status"] == "succeeded" and parsed.get("codex_error"):
                     result.update(status="failed", error=parsed["codex_error"])

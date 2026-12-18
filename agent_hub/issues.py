@@ -61,6 +61,21 @@ def _flag(value) -> bool | None:
     return None
 
 
+def restore_kiro_blocks(text: str) -> str:
+    """Kiro 渲染 Markdown 时去掉围栏。只恢复独占一行的标记及其完整 JSON。"""
+    out, start = [], 0
+    for match in re.finditer(r"(?im)^[ \t]*hub_issue[ \t]*\n\s*(?=[{\[])", text):
+        if match.start() < start:
+            continue
+        try:
+            _, end = json.JSONDecoder().raw_decode(text, match.end())
+        except (ValueError, RecursionError):
+            continue
+        out.extend((text[start:match.start()], "```hub_issue\n", text[match.end():end], "\n```\n"))
+        start = end
+    return "".join(out) + text[start:]
+
+
 def _rows(text: str) -> list[dict]:
     found: list[dict] = []
     for block in _FENCE_RE.findall(text or ""):
@@ -110,7 +125,7 @@ def _one(raw: dict, *, lead: bool) -> dict | None:
     evidence, reason = _text(raw.get("evidence")), _text(raw.get("reason"))
     level = _text(raw.get("level")).upper()
     level = level if level in _LEVELS else ""
-    requested = _text(raw.get("action")).lower()
+    requested = _text(raw.get("action") or raw.get("classification")).lower()
     requested = requested if requested in _CHOICES else ""
     if lead:
         if not _known(reason):

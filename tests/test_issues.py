@@ -96,3 +96,17 @@ def test_lead_later_classification_wins():
     assert len(got) == 1
     assert got[0]["action"] == "self" and got[0]["blocking"] is False
     assert got[0]["unit_ids"] == ["price", "tax"] and got[0]["recommendation"] == "主控先按月付实现"
+
+
+def test_kiro_rendered_block_is_not_a_second_human_item():
+    from agent_hub.workers import parse_output
+    from agent_hub.decisions import report_human_items
+    question = "演示标签用蓝色还是绿色？"
+    raw = "## 结论\n完成\n## 需要用户决定的事项\n无\n\n\x1b[1mhub_issue\n\x1b[0m" + json.dumps(
+        {"classification": "notify", "question": question, "level": "L2", "reason": "已确认"}
+    )
+    report = parse_output("kiro", raw)["text"]
+    assert not report_human_items(report)
+    assert parse(report, lead=True)[0]["action"] == "notify"
+    assert report_human_items(report + "\n- 端口用哪个？") == ["端口用哪个？"]
+    assert parse_output("kiro", "## 结论\nhub_issue\n不合法")["text"].endswith("不合法")
