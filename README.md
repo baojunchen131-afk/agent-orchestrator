@@ -373,6 +373,10 @@ uv run pytest -q
 
 `.venv/bin/python scripts/live_decisions.py --controller codex-lead --disconnect` 会消耗模型额度。在上述隔离项目中，测试脚本把首次成功的完成信号替换为断线错误。实际续接仍由原 Codex CLI 执行。验收逐段检查相同会话 ID、每次错误、最终完成事件、任务归属、自动测试和百炼终审。复核已有记录用 `.venv/bin/python scripts/live_decisions.py --verify <临时目录> --disconnect`，不重复调用模型。
 
+### 同轮多批决策验收
+
+`.venv/bin/python scripts/live_multibatch.py` 会消耗 Kiro 和百炼额度。脚本在同类隔离项目中启动一个 Kiro 主控，主控在拆解前依次提交两批固定的 L2 测试问题：标签颜色（蓝色或绿色）和尺寸（小号或大号）。每批确认后才提交下一批。脚本只对题目和选项完全符合预期的批次分别答复“绿色”“大号”，其他问题一律不答复并报错。两批确认后主控一次派发 Kiro worker，测试输出 `PASS 绿色/大号` 后交百炼终审。只读复核使用 `.venv/bin/python scripts/live_multibatch.py --verify <首次输出的临时目录>`，不再调用模型。
+
 **真实终审返工验收**
 
 运行 `.venv/bin/python scripts/live_rework.py` 会消耗 Kiro 和百炼额度。脚本新建临时项目和独立 Hub，由 Kiro 顺序派发加法、减法两个子任务。首次冒烟测试通过后，脚本只在临时项目的减法函数中注入一次符号错误。百炼独立审查，脚本核对驳回文件、责任子任务、返工范围、重试关联和复审结论，并验证加法文件未变化、负数用例通过、没有剩余待办。运行 `.venv/bin/python scripts/live_rework.py --verify <临时目录>` 可只读复核已有记录。
