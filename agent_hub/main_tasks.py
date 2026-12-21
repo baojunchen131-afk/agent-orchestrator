@@ -273,6 +273,14 @@ def _project(root, metas, results, errors, archived, search, *, center=False):
             _center(rows[-1], metas, results)
             if (root.parent / "manual" / (main + ".json")).is_file():
                 rows[-1].update(manual=True, state="unverified", error="人工接管中")
+            pending = root.parent / "changes" / main / "changes.json"
+            if rows[-1]["state"] == "completed" and pending.is_file():
+                from .changes import ChangeError, _load_changes
+                try:
+                    if any(c.get("delivery") in ("queued", "failed") for c in _load_changes(pending)["changes"]):
+                        rows[-1].update(state="unverified", error="追加需求尚未投递")
+                except ChangeError as exc:
+                    rows[-1].update(state="abnormal", error=str(exc))
     rows.sort(key=lambda row: (row["updated_at"], row["main_id"]), reverse=True)
     return {"tasks": rows, "projects": sorted(projects),
             "exceptions": [{"task_id": k, "reason": errors[k]} for k in sorted(errors)],

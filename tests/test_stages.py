@@ -374,3 +374,48 @@ async def test_manual_take_stops_running_lead_and_resumes_for_tests(s):
     done = await finish(result["task_id"],s)
     assert done["validation"]=="passed", done
     await finish(done["review_id"],s)
+
+
+async def test_change_and_manual_http_controls(s, monkeypatch):
+    from starlette.testclient import TestClient
+    from agent_hub import changes, web
+    work = s.allowed_roots[0]
+    _git(work)
+    tid = hub.delegate("kiro","WAITDECISION",str(work),60,s,source="web")["task_id"]
+    base = f"/api/main-tasks/{tid}"
+    url = base + "/changes"
+    client = TestClient(web.create_app("tok",8765),base_url="http://127.0.0.1:8765")
+    body = dict(requirement_text="检查日志",reason="排查需要")
+    assert client.post(url,json=body).status_code in (401,403)
+    client.headers.update({"Authorization":"Bearer tok"})
+    first = client.post(url,json=body).json()
+    assert client.get(url+"/pending").json()["pending"]["id"] == first["id"]
+    assert client.post(url+"/"+first["id"]+"/reject",json={}).json()["status"] == "rejected"
+    second = client.post(url,json=body).json()
+    entry = url+"/"+second["id"]
+    assert client.post(entry+"/confirm",json={}).json()["delivery"] == "queued"
+    assert client.post(entry+"/confirm",json={}).status_code == 400
+    with monkeypatch.context() as m:
+        def busy(*args, **kwargs):
+            raise hub.HubError("并发已满")
+        m.setattr(hub, "continue_task",busy)
+        changes.deliver(s,tid,tid)
+    assert client.get(url).json()["changes"][0]["delivery"] == "failed"
+    retry = lambda: client.post(entry+"/retry",json={"owner":tid})
+    assert retry().status_code == 400
+    (work/"finish-decision").touch()
+    result = await finish(tid,s)
+    if result.get("review_id"):
+        await finish(result["review_id"],s)
+    item = retry().json()
+    assert item["delivery"] == "dispatched" and not item.get("error"), item
+    new = item["successor"]
+    assert retry().status_code == 400
+    done = await finish(new,s)
+    if done.get("review_id"):
+        await finish(done["review_id"],s)
+    def control(op):
+        return client.post(base+"/manual",json=dict(owner=new,action=op,confirm=True))
+    assert control("take").json()["held"]
+    assert control("preview").json()["ticket"]
+    assert not control("release").json()["held"]

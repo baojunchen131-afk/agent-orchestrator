@@ -344,6 +344,14 @@ async def change_confirm(request, settings):
 
 
 @handler
+async def change_retry(request, settings):
+    from . import changes
+    body = await _json(request)
+    return await asyncio.to_thread(changes.deliver, settings, request.path_params["main_id"],
+                                   body.get("owner"), retry_id=request.path_params["change_id"])
+
+
+@handler
 async def change_reject(request, settings):
     """拒绝追加需求变更。"""
     from . import changes
@@ -545,6 +553,7 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/main-tasks/{main_id}/changes", change_list, methods=["GET"]),
         Route("/api/main-tasks/{main_id}/changes/pending", change_pending, methods=["GET"]),
         Route("/api/main-tasks/{main_id}/changes/{change_id}/confirm", change_confirm, methods=["POST"]),
+        Route("/api/main-tasks/{main_id}/changes/{change_id}/retry", change_retry, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/changes/{change_id}/reject", change_reject, methods=["POST"]),
         Route("/api/tasks", task_list, methods=["GET"]),
         Route("/api/tasks", task_create, methods=["POST"]),

@@ -205,3 +205,15 @@ def test_template_delivery_counts_main_once_and_all_attempts(tmp_path, monkeypat
         assert group["total"] == group["passed"] == group["rework_count"] == 1
         assert group["executions"] == 3 and group["failure_rate"] == 0.333
         assert group["cost_usd_known"] == 0.2 and group["cost_unknown_count"] == 2
+
+
+def test_undelivered_change_blocks_completion(tmp_path):
+    s = SimpleNamespace(home=tmp_path)
+    record(tmp_path, 1, "lead", {"review_id":key(2), "validation":"passed"})
+    record(tmp_path, 2, "review", {"verdict_value":"pass"}, review_of=key(1))
+    folder = tmp_path / "changes" / key(1)
+    folder.mkdir(parents=True)
+    for delivery in ("queued", "failed", "dispatched"):
+        (folder / "changes.json").write_text(json.dumps({"version":1,"changes":[{"delivery":delivery}]}))
+        row, = main_tasks.rebuild(s)["tasks"]
+        assert (row["state"] == "completed") == (delivery == "dispatched")

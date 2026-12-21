@@ -331,7 +331,11 @@
           takeoverBtn,
           appendBtn),
         (row.requirements || []).map(c => h("p", {}, "需求 v"+(c.version || "-")+" · "+
-          ({queued:"待续接",dispatched:"已投递",failed:"投递失败"}[c.delivery] || "已拒绝")+" · "+c.requirement_text+" · "+c.reason+" "+(c.error||"")))),
+          ({queued:"待续接",dispatched:"已投递",failed:"投递失败"}[c.delivery] || "已拒绝")+" · "+c.requirement_text+" · "+c.reason+" "+(c.error||""),
+          c.delivery==="failed" && !row.is_running && !row.manual ?
+            control("重试投递",()=>confirm("按当前主控和验收清单重试投递？") &&
+              api("/api/main-tasks/"+encodeURIComponent(row.main_id)+"/changes/"+encodeURIComponent(c.id)+"/retry",
+                  {method:"POST",body:{owner:row.current_id}})) : null))),
       h("div", {class: "card"}, h("h3", {}, "时间线"), timeline(row.events)));
   }
 

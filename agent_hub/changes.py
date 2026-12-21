@@ -25,7 +25,8 @@ def _load_changes(path):
         return {"version": 0, "changes": [], "pending_change": None}
     try:
         data = json.loads(path.read_text())
-        if isinstance(data["changes"], list) and isinstance(data["version"], int):
+        if (isinstance(data["changes"], list) and isinstance(data["version"], int)
+                and all(isinstance(c, dict) for c in data["changes"])):
             return data
     except (ValueError, TypeError, KeyError, OSError):
         pass
@@ -88,7 +89,7 @@ def append_requirement(main_id, requirement_text, reason, settings):
         prior = data.get("pending_change")
         if prior and time.time() - prior["created_at"] < 600:
             raise ChangeError("已有待确认变更")
-        if any(c.get("delivery") == "queued" for c in data["changes"]):
+        if any(c.get("delivery") in ("queued","failed") for c in data["changes"]):
             raise ChangeError("已有确认的需求等待续接")
         impact = _impact(row, directory, text)
         meta = hub._safe_meta(directory)
@@ -157,12 +158,19 @@ def queued(path):
     return False
 
 
-def deliver(settings, main, tid):
+def deliver(settings, main, tid, *, retry_id=None):
     path = _changes_file(settings, main)
     with intervention.locked(path):
         data = _load_changes(path)
         for item in data["changes"]:
-            if item.get("delivery") != "queued":
+            if retry_id is not None:
+                if item.get("id") != retry_id or item.get("delivery") != "failed":
+                    continue
+                row = main_detail.find(settings, main)
+                if (row["current_id"] != tid or row["is_running"] or row.get("manual")
+                        or row.get("needs_attention")):
+                    raise ChangeError("主控状态已变化，请刷新后重试")
+            elif item.get("delivery") != "queued":
                 continue
             meta = hub._safe_meta(hub.task_path(tid, settings))
             checks = [i["text"] for i in (meta.get("acceptance") or {}).get("items", [])]
@@ -170,7 +178,11 @@ def deliver(settings, main, tid):
             try:
                 task = hub.continue_task(tid, extra, None, settings, acceptance=checks+[item["requirement_text"]],
                                          acceptance_reason=item["reason"])
+                item.pop("error", None)
                 item.update(delivery="dispatched", successor=task["task_id"])
             except (hub.HubError, ValueError, OSError) as e:
                 item.update(delivery="failed", error=str(e))
             _atomic_write(path, data)
+            return item
+        if retry_id is not None:
+            raise ChangeError("该变更不存在或已投递，请刷新")
