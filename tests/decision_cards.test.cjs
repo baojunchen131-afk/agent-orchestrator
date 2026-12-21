@@ -348,3 +348,23 @@ test("queued replies show waiting status and prevent duplicate delivery", () => 
   assert.equal(buttonText(node, "重新投递"), undefined);
   assert.equal(fields(node, "textarea").length, 0);
 });
+
+test("业务建议可填入和撤销，提交范围随选择变化，L3 不显示记忆", async () => {
+  const ctx = boot(), requests = [];
+  ctx.api = async (url, opts) => { requests.push({url,...opts}); return {}; };
+  const md = {id:"a/b", answer:"原答复", scope:"project", source:"user", expires_at:2000000000};
+  const card = level => ctx.renderDecisions([sample({level,matched_decision:md})],async()=>{});
+  const node = card("L2");
+  assert.match(textOf(node),/用户决策.*本项目.*有效至/);
+  await buttonText(node,"填入建议").listeners.click();
+  assert.equal(fields(node,"textarea")[0].value,md.answer);
+  assert.equal(requests.length,0);
+  await buttonText(node,"撤销记忆").listeners.click();
+  assert.equal(requests[0].url,"/api/preferences/a%2Fb");
+  assert.equal(requests[0].method,"DELETE");
+  const next = card("L2");
+  fields(next,"select").find(x=>x.className==="dc-scope").value="project";
+  await buttonText(next,"采纳建议").listeners.click();
+  assert.equal(requests[1].body.scope,"project");
+  assert.doesNotMatch(textOf(card("L3")),/原答复|撤销记忆|决策有效期/);
+});

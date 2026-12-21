@@ -148,3 +148,12 @@ test("窄屏：恢复点与指标样式在 700px 下单列", () => {
   assert.match(narrow, /\.md-cp-ops button/);
   assert.match(css, /\.md-cp-path[^}]*overflow-wrap: anywhere/);
 });
+
+test("省额报告复制交接摘要而非完整日志", async () => {
+  const {t, copied} = boot(() => ({}));
+  const brief = "主任务 T1 测试通过，终审驳回，app.py:42 需补测试";
+  const panel = t.reportPanel({...row,report:{...row.report,brief}});
+  assert(text(panel).includes(brief));
+  await btn(panel,"复制验收与交接摘要").onclick();
+  assert.deepEqual(copied,[brief]);
+});

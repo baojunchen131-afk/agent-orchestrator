@@ -776,7 +776,7 @@ async function viewNew() {
       economy.disabled = false;
     }
   };
-  saver.addEventListener("change", () => { syncSaver(); sync(); syncSeg(); });
+  saver.addEventListener("change", () => { syncSaver(); sync(); syncSeg(); loadDirs(); });
   // 可选的规划阶段：规划者只读输出执行计划后退出，Hub 再启动上面选的主控作为监工
   const planner = h("select", {}, h("option", {value:"none"}, "不规划（单阶段，原模式）"),
     h("option", {value:"codex"}, "Codex（只读规划）"), h("option", {value:"claude"}, "claude-bailian（只读规划）"),
@@ -921,8 +921,28 @@ const SRC_CN = { default: "默认值", env: "环境变量", config_file: "网页
 
 async function viewConfig() {
   const box = h("div");
+  const memory = h("div", {class:"card"});
+  async function refreshMemory() {
+    try {
+      const {decisions} = await api("/api/preferences");
+      memory.replaceChildren(h("h3", {}, "决策记忆"));
+      for (const item of decisions.filter(x => !x.revoked)) {
+        memory.append(h("p", {}, item.question + " · " + item.answer + " · " +
+          (item.scope==="project" ? "项目" : "任务") + " · " + (item.project || item.main_id || "") +
+          " · " + item.source + " · " + new Date(item.expires_at*1000).toLocaleString() + " 到期 ",
+          h("button", {onclick:async () => {
+            try {
+              await api("/api/preferences/"+encodeURIComponent(item.id),{method:"DELETE"});
+              await refreshMemory();
+            } catch(e) { memory.append(h("p",{},e.message)); }
+          }}, "撤销")));
+      }
+      if (memory.childElementCount === 1) memory.append("暂无已保存的决策");
+    } catch(e) { memory.textContent = e.message; }
+  }
+  refreshMemory();
   const templateBox = h("div");  // 模板配置区域
-  app.append(pageHead("配置", "保存后立即生效，已经在运行的任务不受影响。"), box, templateBox);
+  app.append(pageHead("配置", "保存后立即生效，已经在运行的任务不受影响。"), box, templateBox, memory);
   if (typeof pcView === "function") app.append(pcView());  // 成本策略独立加载与保存，不随上方配置重绘
   const load = async () => {
     try {
