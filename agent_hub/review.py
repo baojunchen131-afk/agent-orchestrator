@@ -95,7 +95,10 @@ def collect_changes(cwd: Path, base: dict) -> dict:
             "diff": diff[:MAX_DIFF_CHARS], "truncated": len(diff) > MAX_DIFF_CHARS}
 
 
-def build_prompt(task: str, cwd: Path, base: dict, changes: dict) -> str:
+def build_prompt(task: str, cwd: Path, base: dict, changes: dict, acceptance: dict | None = None,
+                 evidence: dict | None = None) -> str:
+    from .acceptance import review_section
+    checklist = review_section(acceptance, evidence)
     untracked = "\n".join(f"- {f}" for f in changes["untracked"]) or "（无）"
     note = ("\n（diff 超过长度上限已截断，其余部分用 `git diff " + base.get("tree", base["head"])[:12] + " -- <文件>` 查看）"
             if changes["truncated"] else "")
@@ -106,7 +109,7 @@ def build_prompt(task: str, cwd: Path, base: dict, changes: dict) -> str:
 
 ## 原始任务
 {task.strip()}
-
+{checklist}
 ## 目标目录
 {cwd}
 基线树：{base.get("tree", base["head"])}

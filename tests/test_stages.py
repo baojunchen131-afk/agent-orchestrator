@@ -88,8 +88,12 @@ async def test_codex_plans_kiro_supervises_bailian_judges(s):
     assert "Hub 已完成规划阶段" in smeta["argv"][-1] and "[S1] 实现" in smeta["argv"][-1]
     assert "用户指定执行者 dsh" in smeta["argv"][-1]
 
+    # 用户没填清单：仍按计划冻结每步和全局验收，监工须逐项取证
+    assert [i["id"] for i in smeta["acceptance"]["items"]] == ["P-S1", "P-G1"] and "hub_acceptance" in smeta["argv"][-1]
+
     done = await finish(sup, s)
     assert done["status"] == "succeeded" and done["review_worker"] == "claude"
+    assert [(i["id"], i["passed"]) for i in done["acceptance"]["items"]] == [("P-S1", True), ("P-G1", True)]
     review = await finish(done["review_id"], s)
     assert review["verdict"]["verdict"] == "pass"
     assert "规划者" not in (hub.task_path(done["review_id"], s) / "stdin.txt").read_text()
@@ -132,7 +136,9 @@ async def test_bailian_planner_codex_supervisor(s, monkeypatch):
     assert r["status"] == "succeeded", r
     smeta = _meta(r["supervisor_id"], s2)
     assert smeta["worker"] == "codex" and smeta["role"] == "lead" and smeta["planner"] == "claude"
-    assert (await finish(r["supervisor_id"], s2))["status"] == "succeeded"
+    assert [i["id"] for i in smeta["acceptance"]["items"]] == ["P-S1"]
+    done = await finish(r["supervisor_id"], s2)
+    assert done["status"] == "succeeded" and done["acceptance"]["items"][0]["passed"], done
 
 
 async def test_role_conflicts_and_unavailable_roles(s):
@@ -182,6 +188,7 @@ async def test_legacy_single_stage_unchanged(s):
     meta = _meta(t["task_id"], s)
     assert t["role"] == "lead" and meta["planner"] is None and meta["planner_id"] is None and meta["stage"] is None
     assert "Hub 已完成规划阶段" not in meta["argv"][-1]
+    assert "acceptance" not in meta and "hub_acceptance" not in meta["argv"][-1]  # 单阶段无清单兼容
     await finish(t["task_id"], s)
     d = hub.detail(t["task_id"], s)
     assert d["plan"]["stage"] is None and "## 规划阶段" not in d["plan"]["markdown"]

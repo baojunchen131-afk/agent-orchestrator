@@ -111,7 +111,7 @@ async def test_mcp_server_lists_tools(tmp_path):
     )
     async with Client(params) as client:
         names = {t.name for t in (await client.list_tools()).tools}
-        assert names == {"delegate_task", "release_worktree", "decision_exchange", "wait_task", "get_task", "cancel_task", "list_tasks", "check_workers", "list_models"}
+        assert names == {"delegate_task", "release_worktree", "decision_exchange", "wait_task", "get_task", "cancel_task", "list_tasks", "check_workers", "list_models", "schedule_tasks"}
         r = await client.call_tool("delegate_task", {"worker": "dsh", "prompt": "x", "cwd": "/"})
         assert "不在允许的范围内" in r.content[0].text
 

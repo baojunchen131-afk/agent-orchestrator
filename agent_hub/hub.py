@@ -23,7 +23,7 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from pathlib import Path
 
-from . import bailian, budgets, codex, integration, lifecycle, main_tasks, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
+from . import acceptance as accept, bailian, budgets, codex, integration, lifecycle, main_tasks, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
 from .decisions import is_decision, report_human_items
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
@@ -368,10 +368,12 @@ def delegate(
     isolate: bool = False, reviewer: str = "auto", economy: bool = False, preferred_worker: str = "auto",
     optional: bool = False, retry_of: str | None = None, planner: str = "none",
     planned: dict | None = None, stage: dict | None = None, depends_on: list[str] | None = None,
+    acceptance: list[str] | None = None, review_digest: str | None = None, schedule_key: str | None = None,
 ) -> dict:
     """派发任务。planner 不为 none 时先派只读规划者，规划完成后由 Hub 启动监工（双阶段模式）。
 
     planned（监工，由规划者的 runner 传入）和 stage（规划者自己的后续参数）只供 Hub 内部使用。
+    schedule_key 只用于主控通过 MCP 派发的子任务，记入 meta.schedule_key 供调度器认领；同一主控下不能重复。
     """
     aliases = {"claude-bailian": "claude", "claude-bailian-lead": "claude-lead"}
     if not all(isinstance(x, str) for x in (worker, reviewer, preferred_worker, planner)):
@@ -394,6 +396,20 @@ def delegate(
         worker = worker.removesuffix("-worker")
     if planner != "none" and (not controller or source != "web" or continue_info):
         raise HubError("规划者只用于网页或 API 新派发的主控任务")
+    if acceptance is not None and (not controller or source != "web" or continue_info):
+        raise HubError("验收清单只能在网页或 API 新派发主控时提供，续跑请用 continue_task 显式修订")
+    try:
+        frozen = accept.freeze(acceptance)  # 规划前冻结用户清单
+    except accept.AcceptanceError as exc:
+        raise HubError(str(exc)) from exc
+    if continue_info:
+        frozen = _inherited_acceptance(continue_info, settings)
+    elif planned:
+        frozen = planned.get("acceptance")
+        if frozen is not None and not accept.valid(frozen):
+            raise HubError("执行计划合并后的验收清单无效")
+    elif stage:
+        frozen = stage.get("acceptance")
     execution_name = "kiro-worker" if preferred_worker == "kiro" else preferred_worker
     reason = "手动选择"
     owner = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
@@ -443,7 +459,7 @@ def delegate(
     allowed = SUB_WORKERS if source == "mcp" else WORKERS
     if source == "review" and (not review_of or worker not in ("claude", "codex")):
         raise HubError("裁判必须关联原任务")
-    if review_of and source != "review":
+    if review_of and source != "review" or review_digest and not review_of:
         raise HubError("只允许独立审查流程指定原任务")
     if worker not in allowed:
         raise HubError(f"未知 worker: {worker}，可选值: {', '.join(allowed)}")
@@ -507,13 +523,21 @@ def delegate(
         raise HubError("只有新子任务可以指定依赖，重试自动继承")
     if not isinstance(optional, bool) or ((optional or retry_of) and not parent_id):
         raise HubError("只有子任务可设置 optional 或 retry_of")
+    if schedule_key is not None and not isinstance(schedule_key, str):
+        raise HubError("schedule_key 必须是字符串")
+    schedule_key = (schedule_key or "").strip() or None
+    if schedule_key and (source != "mcp" or not parent_id or review_of):
+        raise HubError("schedule_key 只能用于主控通过 MCP 派发的子任务")
+    if schedule_key and (len(schedule_key) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in schedule_key)):
+        raise HubError("schedule_key 不能超过 200 字或包含控制字符")
     if planner != "none":
         # 双阶段：先派只读规划者，监工参数记在规划任务里，规划成功后由 Hub 启动监工
         lead_name = worker if worker == "kiro" else worker + "-lead"
         return delegate(planner, prompt, str(workdir), timeout, settings, source="web", reviewer=reviewer,
                         economy=economy, preferred_worker=preferred_worker,
                         stage={"worker": lead_name, "preferred_worker": preferred_worker, "reviewer": reviewer,
-                               "economy": economy, "timeout_s": timeout, "route_reason": reason})
+                               "economy": economy, "timeout_s": timeout, "route_reason": reason,
+                               **({"acceptance": frozen} if frozen else {})})
     with _lock(settings), ExitStack() as rollback:
         if planned and (tasks_dir(settings) / planned["task_id"] / "cancel_requested").exists():
             raise HubError("规划任务已取消，不再启动监工")
@@ -642,6 +666,13 @@ def delegate(
             if isolate and (not parent or not routing.lead(parent) or
                             workdir != Path(parent["cwd"]) or worker not in SUB_WORKERS):
                 raise HubError("隔离派发需要运行中的主控，cwd 必须是主控项目根目录")
+            if schedule_key:
+                # 锁内检查：同一主控下同一调度键只能派发一次，调度器据此精确认领
+                for other in tasks_dir(settings).iterdir():
+                    m = _safe_meta(other) if other.is_dir() and other.name != task_id else {}
+                    if m.get("schedule_key") == schedule_key and m.get("parent_id") and (
+                            m["parent_id"] == parent_id or child_owner(m, tasks_dir(settings)) == parent_id):
+                        raise HubError(f"调度键 {schedule_key} 已由子任务 {other.name} 认领，不能重复派发")
             if parent_id:
                 for sibling, existing in owned_children(parent_id, tasks_dir(settings)).items():
                     if (bool(existing.get("isolated_child")) != isolate
@@ -674,11 +705,14 @@ def delegate(
             if controller or (parent_id and not review_of):
                 from .issues import LEAD_HINT, WORKER_HINT
                 work_prompt += "\n\n" + (LEAD_HINT if controller else WORKER_HINT)
+            if controller and frozen:
+                work_prompt += accept.hint(frozen)
             if not is_kiro:
                 run_dir = workdir
                 if stage:
+                    plan_task = prompt + (accept.listing(frozen) + "执行计划不得删减或放宽上述清单。" if frozen else "")
                     argv, stdin_text = stages.command(worker, settings, stages.planner_prompt(
-                        prompt, str(workdir), stage["worker"].removesuffix("-lead"), preferred_worker, reviewer))
+                        plan_task, str(workdir), stage["worker"].removesuffix("-lead"), preferred_worker, reviewer))
                 elif worker == "claude" and not review_of:
                     argv, stdin_text = bailian.command(settings, work_prompt, workdir, task_id, controller,
                                                        (continue_info or {}).get("session_id"))
@@ -798,6 +832,15 @@ def delegate(
             # 自动巡检配置随任务固定下来，Runner 按它定时检查（只对主控）
             "patrol": patrol.config_of(settings) if controller else None,
         }
+        if schedule_key:
+            meta["schedule_key"] = schedule_key
+        if review_digest:
+            meta["review_digest"] = review_digest  # 送审时的代码摘要，裁判返回时据此复核
+        if controller and frozen:
+            meta["acceptance"] = frozen
+            history = (continue_info or {}).get("acceptance_history") or []
+            if history:
+                meta["acceptance_history"] = history
         meta.update(main_tasks.identity(meta, task_dir.parent))
         (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         if adopts:
@@ -855,7 +898,8 @@ def start_supervisor(planner_id: str, execution_plan: dict, settings: Settings) 
                      reviewer=stage.get("reviewer", "auto"), economy=stage.get("economy", False),
                      preferred_worker=stage.get("preferred_worker", "auto"),
                      planned={"task_id": planner_id, "worker": meta["worker"], "route_reason": stage.get("route_reason"),
-                              "brief": stages.brief(execution_plan, planner_id, meta["worker"])})
+                              "brief": stages.brief(execution_plan, planner_id, meta["worker"]),
+                              "acceptance": accept.merge_plan(stage.get("acceptance"), execution_plan)})
     except (HubError, KeyError, ValueError, OSError) as exc:
         return {"supervisor_error": f"监工启动失败：{exc}"}
     return {"supervisor_id": t["task_id"], "supervisor_worker": t["worker"]}
@@ -925,12 +969,47 @@ def _review_requirement(settings, meta):
     return requirement
 
 
+def _inherited_acceptance(continue_info: dict, settings: Settings) -> dict | None:
+    """续跑、接管、返工继承上一轮清单；只有用户修订（版本递增）才能改变，不能自动降低。"""
+    try:
+        prior = _safe_meta(task_path(continue_info["task_id"], settings)).get("acceptance")
+    except HubError:
+        prior = None
+    if "acceptance" not in continue_info:
+        return prior
+    new = continue_info["acceptance"]
+    if new is not None and not accept.valid(new):
+        raise HubError("验收清单格式无效")
+    if prior and not continue_info.get("acceptance_changed") and new != prior:
+        raise HubError("验收清单只能由用户显式修订，不能自动降低")
+    if prior and continue_info.get("acceptance_changed") and (not new or new["version"] <= prior["version"]
+                                                            or not new["reason"].strip()):
+        raise HubError("修订验收清单必须写明理由并递增版本")
+    return new
+
+
 def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Settings,
                   source: str = "web", as_requirement: bool = True, fix_round: int = 0,
-                  *, decision_batch: str | None = None, repair_scope: dict | None = None, manual_retry: bool = False) -> dict:
-    """在原 Kiro 会话上继续：新建一个任务，用 --resume-id 接着原来的上下文跑。"""
+                  *, decision_batch: str | None = None, repair_scope: dict | None = None, manual_retry: bool = False,
+                  acceptance: list[str] | None = None, acceptance_reason: str = "") -> dict:
+    """在原 Kiro 会话上继续：新建一个任务，用 --resume-id 接着原来的上下文跑。
+
+    验收清单默认继承；只有网页 / API 显式传入 acceptance 且写明理由时才修订，版本递增并保留历史。
+    """
     task_dir = task_path(task_id, settings)
     meta = _read_meta(task_dir)
+    if acceptance is not None and (source != "web" or not routing.lead(meta)):
+        raise HubError("只有用户在网页或 API 续跑主控时可以修订验收清单")
+    prior = meta.get("acceptance")
+    if prior is not None and not accept.valid(prior):
+        raise HubError("原任务的验收清单记录无效，不能续跑")
+    try:
+        revised, changed = accept.revise(prior, acceptance, acceptance_reason)
+    except accept.AcceptanceError as exc:
+        raise HubError(str(exc)) from exc
+    history = list(meta.get("acceptance_history") or [])
+    if changed and prior:
+        history.append(prior)
     if timeout_s is None:
         timeout_s = meta["timeout_s"]
     if meta.get("role") == "planner":
@@ -938,7 +1017,8 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
     if meta["worker"] == "kiro" and not routing.lead(meta):
         raise HubError("Kiro 执行任务不支持主控续接")
     chain_roles = {"repair_scope": repair_scope, "decision_batch": decision_batch, "manual_retry": manual_retry,
-                   "planner": meta.get("planner"), "planner_id": meta.get("planner_id")}
+                   "planner": meta.get("planner"), "planner_id": meta.get("planner_id"),
+                   "acceptance": revised, "acceptance_history": history, "acceptance_changed": changed}
     if meta["worker"] in ("codex", "claude"):
         result = _status(task_dir)
         sid = result.get("session_id")
@@ -1045,7 +1125,22 @@ def after_review(review_id: str, settings: Settings) -> dict:
     return {**evidence, "autofix_id": t["task_id"], "autofix_round": round_no}
 
 
-def start_review(kiro_task_id: str, settings: Settings) -> dict:
+def review_stale(review_id: str, settings: Settings) -> str:
+    """裁判返回时复核：送审后代码摘要若已变化或无法复核，返回原因，该结论不能用于交付。"""
+    try:
+        rmeta = _read_meta(task_path(review_id, settings))
+        if not rmeta.get("review_digest"):
+            return ""  # 旧记录没有送审摘要
+        meta = _read_meta(task_path(rmeta["review_of"], settings))
+        if not meta.get("git_base"):
+            return "无法复核送审后的代码摘要：原任务缺少基线，已阻断交付"
+        now = review.collect_changes(Path(meta["cwd"]), meta["git_base"])["digest"]
+    except Exception as exc:  # noqa: BLE001  复核出错不能默认通过
+        return f"无法复核送审后的代码摘要：{type(exc).__name__}: {exc}，已阻断交付"
+    return "" if now == rmeta["review_digest"] else "送审后代码已变更，裁判结论已过期，已阻断交付"
+
+
+def start_review(kiro_task_id: str, settings: Settings, result: dict | None = None) -> dict:
     """Kiro 任务结束后调用（runner 里）。返回 {review_id} 或 {review_skipped: 原因}。"""
     if settings.review_mode == "off":
         return {"review_skipped": "独立审查已关闭"}
@@ -1067,9 +1162,12 @@ def start_review(kiro_task_id: str, settings: Settings) -> dict:
                         and (m := _safe_meta(d)).get("budget_root") == key and m.get("worker")]
         reviewer, pairing = routing.reviewer(meta, settings, contributors)
         requirement = _review_requirement(settings, meta)
-        t = delegate(reviewer, review.build_prompt(requirement, cwd, base, changes),
+        result = result if result is not None else _status(task_dir)
+        t = delegate(reviewer, review.build_prompt(requirement, cwd, base, changes, meta.get("acceptance"),
+                                                   result.get("acceptance")),
                      str(cwd), None, settings,
-                     source="review", review_of=kiro_task_id, economy=meta.get("economy", False))
+                     source="review", review_of=kiro_task_id, economy=meta.get("economy", False),
+                     review_digest=changes["digest"])
     except (HubError, ValueError) as exc:
         return {"review_skipped": f"无法启动审查: {exc}"}
     return {"review_id": t["task_id"], "review_pair": pairing, "review_worker": reviewer, "review_files": changes["files"],
@@ -1161,6 +1259,11 @@ def detail(task_id: str, settings: Settings) -> dict:
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             info["patrol"] = {"error": f"巡检记录不可用：{exc}"}
     review, review_history = _review_view(info, settings)
+    # 网页展示用：冻结的原始完整清单（失败、未取证时也返回）；本轮逐项结果另放 acceptance_result
+    info["acceptance_result"] = info.pop("acceptance", None)
+    info["acceptance"] = meta.get("acceptance")
+    if meta.get("acceptance_history"):
+        info["acceptance_history"] = meta["acceptance_history"]
     return {**info, "prompt": meta["prompt"], "argv": meta["argv"], "timeout_s": meta["timeout_s"],
             "created_at": meta["created_at"], "source": meta.get("source", "mcp"),
             "run_dir": meta.get("run_dir", meta["cwd"]), "children": children,
@@ -1255,7 +1358,11 @@ def _review_info(review_id: str | None, settings: Settings) -> dict | None:
         r = get(review_id, settings, tail_chars=0)
     except HubError:
         return None
-    return {"task_id": review_id, "status": r["status"], "verdict": r.get("verdict"), "models": r.get("models")}
+    item = {"task_id": review_id, "status": r["status"], "verdict": r.get("verdict"), "models": r.get("models")}
+    if r.get("review_stale"):
+        # 结论已过期或无法复核：不把旧的 pass 当作有效终审
+        item.update(verdict=None, stale_verdict=r.get("verdict"), review_stale=r["review_stale"])
+    return item
 
 
 def _review_view(info: dict, settings: Settings) -> tuple[dict | None, list]:

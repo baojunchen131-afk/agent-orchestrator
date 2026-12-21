@@ -11,6 +11,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import json  # noqa: E402
 
+
+def acceptance_block(prompt):
+    """主控提示里有冻结清单时，像真实主控那样逐项输出 hub_acceptance（双阶段监工也会带上计划清单）。"""
+    if "hub_acceptance" not in prompt or "验收清单（第" not in prompt:
+        return ""
+    lines = prompt.rsplit("验收清单（第", 1)[1].splitlines()[1:]
+    ids = []
+    for line in lines:
+        if not line.startswith("- "):
+            break
+        ids.append(line[2:].split("：", 1)[0])
+    rows = [{"id": i, "passed": True, "evidence": "fake: 本轮已检查"} for i in ids]
+    return "\n```hub_acceptance\n" + json.dumps({"items": rows}, ensure_ascii=False) + "\n```"
+
 # 会话存储：模拟 kiro-cli 按运行目录保存会话；FLAKY 模式用来测试网络中断后的续跑
 _store = Path(os.environ.get("FAKE_HUB_HOME", "/tmp")) / "fake_kiro_sessions.json"
 _sessions = json.loads(_store.read_text()) if _store.exists() else []
@@ -32,7 +46,7 @@ else:
         target = Path(os.environ["FAKE_HUB_WORK"], "new_file.py")
         if target.exists():
             target.write_text(target.read_text().replace("BUGGY", "fixed"))
-    print("## 结论\n完成\n## 子任务\n续跑：" + prompt.splitlines()[0] + "\n## 需要用户决定的事项\n无")
+    print("## 结论\n完成\n## 子任务\n续跑：" + prompt.splitlines()[0] + "\n## 需要用户决定的事项\n无" + acceptance_block(prompt))
     sys.exit(0)
 if "FLAKY" in prompt or "NETFAIL" in prompt:
     print("Kiro is having trouble responding right now: dispatch failure", file=sys.stderr)
@@ -64,7 +78,7 @@ if "SHELLWRITE" in prompt:  # 模拟 Kiro 用 shell 重定向往目标目录外�
 print("\x1b[32m> 正在处理\x1b[0m")
 print(f"cwd={os.getcwd()}")
 human = "\n- 默认端口用 80 还是 8080 需要你定" if "ASKHUMAN" in prompt else "\n无"
-print("## 结论\n完成\n## 子任务\n自己：" + prompt.splitlines()[0] + "\n## 需要用户决定的事项" + human)
+print("## 结论\n完成\n## 子任务\n自己：" + prompt.splitlines()[0] + "\n## 需要用户决定的事项" + human + acceptance_block(prompt))
 
 if "PORTQUESTION" in prompt:
     print("```hub_issue")

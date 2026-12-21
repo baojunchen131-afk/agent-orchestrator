@@ -6,12 +6,30 @@
 import json
 import sys
 
+
+def acceptance_block(prompt):
+    """主控提示里有冻结清单时，像真实主控那样逐项输出 hub_acceptance（双阶段监工也会带上计划清单）。"""
+    if "hub_acceptance" not in prompt or "验收清单（第" not in prompt:
+        return ""
+    lines = prompt.rsplit("验收清单（第", 1)[1].splitlines()[1:]
+    ids = []
+    for line in lines:
+        if not line.startswith("- "):
+            break
+        ids.append(line[2:].split("：", 1)[0])
+    rows = [{"id": i, "passed": True, "evidence": "fake: 本轮已检查"} for i in ids]
+    return "\n```hub_acceptance\n" + json.dumps({"items": rows}, ensure_ascii=False) + "\n```"
+
 prompt = sys.stdin.read()
 if "Agent Hub 规划者" in prompt:  # 只读规划者：输出执行计划
     assert "Write" not in sys.argv and "Edit" not in sys.argv and "Bash" not in sys.argv
     plan = {"summary": "百炼规划", "steps": [{"id": "S1", "title": "实现", "acceptance": "pytest -q"}]}
     text = "```json\n" + json.dumps(plan, ensure_ascii=False) + "\n```"
     print(json.dumps({"type": "result", "is_error": False, "result": text,
+                      "session_id": "01234567-1234-1234-1234-0123456789ab", "modelUsage": {"qwen4-max": {}}}))
+    sys.exit(0)
+if acceptance_block(prompt):  # 百炼主控：按清单逐项取证
+    print(json.dumps({"type": "result", "is_error": False, "result": "## 结论\n完成" + acceptance_block(prompt),
                       "session_id": "01234567-1234-1234-1234-0123456789ab", "modelUsage": {"qwen4-max": {}}}))
     sys.exit(0)
 changes = prompt.split("## 新增的未跟踪文件", 1)[-1]  # 只看改动，不看“原始任务”

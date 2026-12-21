@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 
-HUB_TOOLS = ("delegate_task", "get_task", "wait_task", "release_worktree", "decision_exchange")
+HUB_TOOLS = ("delegate_task", "get_task", "wait_task", "release_worktree", "decision_exchange", "schedule_tasks")
 
 
 def command(settings, prompt, cwd, task_id, lead, resume=None):

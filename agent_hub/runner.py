@@ -263,7 +263,14 @@ def run(task_dir: Path) -> int:
                 if any(i["needs_human"] for i in v["issues"]):
                     result["needs_human"] = True
                 result["verdict_value"] = v["verdict"]
-                result.update(hub.after_review(task_dir.name, load_settings()))
+                try:
+                    stale = hub.review_stale(task_dir.name, load_settings())
+                except Exception as exc:  # noqa: BLE001  复核出错不能默认通过
+                    stale = f"无法复核送审后的代码摘要：{type(exc).__name__}: {exc}，已阻断交付"
+                if stale:  # 送审后代码变化：结论不覆盖当前代码，不据此返工或交付
+                    result["review_stale"] = stale
+                else:
+                    result.update(hub.after_review(task_dir.name, load_settings()))
         except Exception as exc:  # noqa: BLE001
             result["autofix_skipped"] = f"启动自动修复出错: {exc}"
     if lead and meta.get("worker") == "kiro":
@@ -293,6 +300,12 @@ def run(task_dir: Path) -> int:
         items = issues.parse(report, lead=lead)
         if items:
             result["hub_issues"] = items
+        if lead and meta.get("acceptance"):
+            # 每轮只认本轮输出里的取证；未通过或缺证据都不能算完成
+            from agent_hub import acceptance
+            result["acceptance"], reason = acceptance.evaluate(meta["acceptance"], report)
+            if reason:
+                result.update(status="failed", error=reason)
         if lead:
             if report_human_items(report) or any(i["action"] in ("user", "approval") for i in items):
                 result["needs_human"] = True
@@ -320,6 +333,11 @@ def run(task_dir: Path) -> int:
         if children.get("unintegrated_children") and result["status"] == "succeeded":
             reasons = "；".join(f"{name}：{msg}" for name, msg in children["unintegrated_children"].items())
             result.update(status="failed", error="无法确认子任务已整合：" + reasons)
+        incomplete = _schedule_incomplete(task_dir)
+        if incomplete:
+            result["incomplete_nodes"] = incomplete
+            if result["status"] == "succeeded":
+                result.update(status="failed", error="调度计划仍有未成功的节点：" + ", ".join(incomplete))
         if cancelled:
             result["status"] = "cancelled"
     if lead and (task_dir / "live-decisions.json").exists():
@@ -357,7 +375,9 @@ def run(task_dir: Path) -> int:
         try:
             from agent_hub import hub
             from agent_hub.config import load_settings
-            result.update(hub.start_review(task_dir.name, load_settings()))
+            # 有验收清单时把本轮初审证据一并送审（result.json 此时尚未写出）
+            extra = (result,) if meta.get("acceptance") else ()
+            result.update(hub.start_review(task_dir.name, load_settings(), *extra))
         except Exception as exc:  # noqa: BLE001  审查出错不能让结果写不出来
             result["review_skipped"] = f"启动审查出错: {exc}"
     if lead and meta.get("snapshot"):
@@ -587,6 +607,20 @@ def _finish_children(task_dir: Path) -> dict:
     outcomes = {"unintegrated_children": unintegrated, "cancelled_children": stopped,
                 "pending_children": sorted(pending), "failed_children": failed}
     return {key: value for key, value in outcomes.items() if value}
+
+
+def _schedule_incomplete(task_dir: Path) -> list[str]:
+    """主控目录有 schedule.json 时，由调度器给出未成功的节点；没有文件不导入调度器。"""
+    if not (task_dir / "schedule.json").exists():
+        return []
+    try:
+        from agent_hub import scheduler
+        nodes = scheduler.incomplete(task_dir)
+    except Exception as exc:  # noqa: BLE001  无法确认调度完成时按未完成处理
+        return [f"无法读取调度状态：{type(exc).__name__}: {exc}"]
+    if not isinstance(nodes, (list, tuple)):
+        return ["无法读取调度状态：返回值不是节点列表"]
+    return [str(n) for n in nodes]
 
 
 def _auth_failed(task_dir: Path) -> bool:

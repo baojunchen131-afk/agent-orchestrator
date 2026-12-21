@@ -15,6 +15,10 @@ WORKER_HINT = (
     "字段：question、evidence、tried、impact、recommendation、options、blocking、level（L0到L3）、unit_ids。"
     "不要填写 action，也不要声称已经批准。"
 )
+SCHEDULE_HINT = (
+    "多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，"
+    "返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。"
+)
 LEAD_HINT = (
     "如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。"
     "从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。"
@@ -24,6 +28,7 @@ LEAD_HINT = (
     "ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。"
     "核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。"
     "L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。"
+    + SCHEDULE_HINT
 )
 
 _FENCE_RE = re.compile(r"```[ \t]*hub_issue[^\n]*\n(.*?)```", re.S | re.I)

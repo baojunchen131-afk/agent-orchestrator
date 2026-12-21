@@ -1,6 +1,20 @@
 import json
 import sys
 
+
+def acceptance_block(prompt):
+    """主控提示里有冻结清单时，像真实主控那样逐项输出 hub_acceptance（双阶段监工也会带上计划清单）。"""
+    if "hub_acceptance" not in prompt or "验收清单（第" not in prompt:
+        return ""
+    lines = prompt.rsplit("验收清单（第", 1)[1].splitlines()[1:]
+    ids = []
+    for line in lines:
+        if not line.startswith("- "):
+            break
+        ids.append(line[2:].split("：", 1)[0])
+    rows = [{"id": i, "passed": True, "evidence": "fake: 本轮已检查"} for i in ids]
+    return "\n```hub_acceptance\n" + json.dumps({"items": rows}, ensure_ascii=False) + "\n```"
+
 args = sys.argv[1:]
 assert args[:2] == ["exec", "--json"]
 scope = args[args.index("--sandbox") + 1]
@@ -54,5 +68,6 @@ else:
     print('{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"starting"}}')
     if not prompt.startswith("EMPTY"):
         print(json.dumps({"type": "item.completed", "item": {"type": "agent_message",
-                          "phase": "final_answer", "text": prompt if scope == "read-only" else prompt.splitlines()[0]}}))
+                          "phase": "final_answer", "text": prompt if scope == "read-only"
+                          else prompt.splitlines()[0] + acceptance_block(prompt)}}))
     print('{"type":"turn.completed","usage":{"input_tokens":30,"output_tokens":4}}')

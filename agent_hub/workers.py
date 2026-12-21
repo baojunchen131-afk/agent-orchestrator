@@ -58,6 +58,13 @@ def write_task_agent(settings: Settings, task_id: str, project_dir: Path, agent_
         base.update(prompt="你是 Kiro 执行者。自己完成任务并测试，禁止派发子任务。用 ## 结论 汇报结果。",
                     description="独立执行任务", tools=local, mcpServers={},
                     allowedTools=[t for t in base.get("allowedTools", []) if t in local])
+    else:
+        # 主控批量调度需要无人值守续调：把 schedule_tasks 加入 agent-hub 的自动批准白名单
+        hub_server = (base.get("mcpServers") or {}).get("agent-hub")
+        if isinstance(hub_server, dict):
+            approve = hub_server.setdefault("autoApprove", [])
+            if isinstance(approve, list) and "schedule_tasks" not in approve:
+                approve.append("schedule_tasks")
     tools = base.setdefault("toolsSettings", {})
     write = tools.setdefault("write", {})
     shell = tools.setdefault("shell", {})
@@ -138,6 +145,7 @@ def kiro_continue_prompt(extra: str, project_dir: str, interrupted: bool = False
     return (
         f"{head}\n目标项目目录仍是：{project_dir}\n"
         "之前派发的子任务如果还在运行，用 wait_task 继续等待它们的结果；已经结束的用 get_task 查看。"
+        "如果之前用 schedule_tasks 提交过批量调度，继续空参调用 schedule_tasks() 直到 done=true。"
         "完成后按原来的格式汇报（## 结论 开头）。\n"
         + (f"\n补充要求：\n{extra.strip()}\n" if extra.strip() else "")
     )

@@ -22,6 +22,15 @@ def policy(home: Path, project: Path):
     return cfg
 
 
+def _acceptance_failed(result):
+    acc = result.get("acceptance")
+    if acc is None:
+        return False
+    items = acc.get("items") if isinstance(acc, dict) else None
+    return not isinstance(items, list) or not all(isinstance(i, dict) and i.get("passed") is True
+                                                  and str(i.get("evidence") or "").strip() for i in items)
+
+
 DELIVERY_STATES = ("validating", "reviewing", "fixing", "needs_human", "unverified", "reviewed", "rejected", "passed")
 
 
@@ -51,7 +60,7 @@ def delivery(directory, result, read_status, details=None):
             return "fixing" if len(seen) > 1 else "running"
         if status != "succeeded":
             return status
-        if (result.get("pending_children") or result.get("failed_children") or result.get("unintegrated_children")
+        if (result.get("incomplete_nodes") or _acceptance_failed(result) or result.get("pending_children") or result.get("failed_children") or result.get("unintegrated_children")
                 or isinstance(result.get("integration"), dict) and result["integration"].get("status") == "failed"):
             return "failed"
         human |= bool(result.get("needs_human"))
@@ -78,6 +87,11 @@ def delivery(directory, result, read_status, details=None):
         if check["status"] == "running":
             return "reviewing"
         if check["status"] != "succeeded":
+            return "unverified"
+        if check.get("review_stale"):
+            # 送审后代码又被改动，裁判结论不覆盖当前代码
+            if details is not None:
+                details["review_stale"] = check["review_stale"]
             return "unverified"
         human |= bool(check.get("needs_human"))
         if not check.get("autofix_id"):

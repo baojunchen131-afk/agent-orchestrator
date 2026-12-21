@@ -70,7 +70,7 @@ def lead_command(settings, prompt, cwd, task_id, economy):
     import sys
     # Per-process MCP configuration. No global Codex config edits.
     quote = lambda v: json.dumps(str(v), ensure_ascii=False)
-    tools = ["delegate_task", "wait_task", "get_task", "release_worktree", "decision_exchange"]
+    tools = ["delegate_task", "wait_task", "get_task", "release_worktree", "decision_exchange", "schedule_tasks"]
     approvals = ",".join(name + '={approval_mode="approve"}' for name in tools)
     server = ('mcp_servers.agent_hub={command=' + quote(sys.executable)
               + ',args=["-m","agent_hub.server"],cwd=' + quote(Path(__file__).resolve().parents[1])

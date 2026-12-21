@@ -99,6 +99,23 @@ def decision_exchange(questions: list[dict] | None = None, ack_batch: str = "") 
 
 
 @mcp.tool()
+async def schedule_tasks(tasks: list[dict] | None = None, wait_s: int = 30) -> str:
+    """仅运行中的主控使用。批量提交 DAG 子任务，Hub 按依赖、优先级（整数，大者先）和提交顺序派发并补位。
+
+    tasks 每项：id（批内唯一）、prompt（自包含）、worker（默认 auto）、depends_on（批内 id 列表）、
+    priority（默认 0）、isolate（同仓并行写入设 true）。cwd 固定为主控项目目录。
+    整批先校验（缺失依赖、成环都会拒绝），失败节点阻塞下游，无关节点继续。
+    本次最多等 wait_s 秒（上限 50）。返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，
+    重复提交同一批按续调处理。不要再用 delegate_task 重复派发这些节点。
+    """
+    from . import scheduler
+    try:
+        return _dump(await scheduler.schedule(load_settings(), tasks=tasks, wait_s=wait_s))
+    except (hub.HubError, ConfigError) as exc:
+        return _dump({"error": str(exc)})
+
+
+@mcp.tool()
 def release_worktree(task_id: str) -> str:
     """主控合并后释放已成功子任务的干净工作树，保留分支。"""
     return _safe(hub.release_worktree, task_id)
