@@ -1,0 +1,41 @@
+# 排障知识库
+
+记录 agent-orchestrator（agent-hub）已遇到的故障。每条一个文件，放在 `entries/`。来源为 BUGS.md、REVIEW_ROUND_2.md、plan1.md、源码、测试和本地复现。源码路径相对仓库根目录。
+
+## 索引
+
+| 编号 | 标题 | 根因 | 状态 | 关键词 |
+| --- | --- | --- | --- | --- |
+| [KB-001](entries/KB-001-kiro-mcp-init.md) | Kiro MCP 初始化失败 | 待查 | 未解决，重跑可过 | mcp, 初始化, kiro, 重跑 |
+| [KB-002](entries/KB-002-kiro-dispatch-failure.md) | Kiro CLI dispatch failure (io error) 传输中断 | 已确认 | 已处理 | dispatch failure, io error, 续跑, resume |
+| [KB-003](entries/KB-003-nested-sandbox.md) | 嵌套 sandbox-exec 报 sandbox_apply Operation not permitted | 已确认 | 已规避，测试环境仍受影响 | sandbox-exec, sandbox_apply, exit 71, 沙箱 |
+| [KB-004](entries/KB-004-protected-dir.md) | Hub 受保护目录拒绝自身派发 | 已确认（设计行为） | 按设计 | 受保护目录, protected_roots, HUB_ROOT |
+| [KB-005](entries/KB-005-empty-hub-issue.md) | 空 hub_issue 或“无”被误报为待办 | 已确认 | 已修复 | hub_issue, 误报, 需要用户决定, 无 |
+| [KB-006](entries/KB-006-codex-disconnect.md) | Codex 主控断线 | 已确认 | 已处理，有次数上限 | codex, 断线, request timed out, Reconnecting |
+| [KB-007](entries/KB-007-runner-lost.md) | Runner 丢失 / 主控失联 | 已确认 | 可手动接管，真实模型待实测 | lost, runner, 接管, takeover, 进程组 |
+| [KB-008](entries/KB-008-dependency-cycle.md) | 循环依赖漏检 | 已确认 | 已修复 | 循环, 成环, depends_on, 依赖 |
+| [KB-009](entries/KB-009-test-env-parent-task.md) | 在 Hub 任务内跑测试，用例报“任务不存在” | 已确认 | 有绕过方法 | AGENT_HUB_PARENT_TASK, 任务不存在, pytest |
+| [KB-010](entries/KB-010-autofix-budget-reset.md) | 手动续跑后自动返工预算被重置 | 已确认 | 已改为整链统计，回归通过 | max_autofix, 自动返工, fix_round, 续跑 |
+
+B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
+
+## 查询
+
+每个条目开头都有 `关键词:` 和 `症状:` 两行，可以直接按报错文本或现象搜。
+
+```sh
+rg -n -i "sandbox_apply" knowledge/            # 按报错原文
+rg -n "^症状:.*断线" knowledge/entries/        # 按症状
+rg -n "^关键词:.*续跑" knowledge/entries/      # 按关键词
+rg -n "^根因: 待查" knowledge/entries/         # 列出根因未确认的条目
+rg -n -A3 "^## 未解决风险" knowledge/entries/  # 汇总遗留风险
+rg -l -i "codex" knowledge/entries/            # 只列文件名
+```
+
+## 追加条目
+
+1. 复制模板：`cp knowledge/TEMPLATE.md knowledge/entries/KB-0NN-短名.md`，编号顺延。
+2. 按模板填写。根因只写 `已确认` 或 `待查`，已确认需写明依据（测试、复现或代码位置）。
+3. 验证命令写能直接运行的命令，回归证据写测试名或文档出处。
+4. 在本页索引表加一行。
+5. 不写密钥、个人目录绝对路径、原始日志全文、会话或任务 ID。报错只摘关键一行。

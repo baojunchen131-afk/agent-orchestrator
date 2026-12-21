@@ -1,5 +1,7 @@
 # agent-orchestrator
 
+排障知识库见 [knowledge/](knowledge/README.md)。配置文档：[自动路由](docs/routing.md)、[任务预算](docs/budgets.md)、[临时避让](docs/failover.md)。
+
 网页派发时可选 Kiro、Codex、claude-bailian 或自动、随机选主控。主控负责规划、派发、整合和验收。直接派发给执行者时不会额外启动主控。
 
 当前支持四个 worker：
