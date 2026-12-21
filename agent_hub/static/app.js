@@ -508,7 +508,7 @@ function viewTask(taskId) {
     const rerunBtn = t.review_of
       ? (t.review_of ? h("a", { class: "btn", href: `#/tasks/${encodeURIComponent(t.review_of)}` }, "打开被审查的主控任务") : null)
       : t.status !== "running"
-      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify(t.role === "planner" && t.stage ? { worker: t.stage.worker, planner: t.worker, reviewer: t.stage.reviewer, preferred_worker: t.stage.preferred_worker, economy: t.stage.economy, prompt: t.prompt, cwd: t.cwd, timeout_s: t.stage.timeout_s } : { worker: t.role === "worker" && t.parent_id ? (t.worker === "kiro" ? "kiro-worker" : t.worker) : t.requested || t.worker, planner: t.planner || "none", reviewer: t.reviewer, preferred_worker:t.preferred_worker, economy: t.economy, prompt: t.prompt, cwd: t.project || t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
+      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify(t.role === "planner" && t.stage ? { worker: t.stage.worker, planner: t.worker, reviewer: t.stage.reviewer, preferred_worker: t.stage.preferred_worker, economy: t.stage.economy, saver: t.stage.saver, prompt: t.prompt, cwd: t.cwd, timeout_s: t.stage.timeout_s } : { worker: t.role === "worker" && t.parent_id ? (t.worker === "kiro" ? "kiro-worker" : t.worker) : t.requested || t.worker, planner: t.planner || "none", reviewer: t.reviewer, preferred_worker:t.preferred_worker, economy: t.economy, saver: t.saver, prompt: t.prompt, cwd: t.project || t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
     head.replaceChildren(
       h("div", { class: "page-head" },
         h("div", {}, h("div", { class: "row" }, workerTag(t.worker), deliveryBadge(t)),
@@ -529,6 +529,7 @@ function viewTask(taskId) {
         ...(t.route_reason ? ["路由", t.route_reason] : []),
         ...(t.role === "lead" ? ["指定执行者", actorName(t.preferred_worker), "裁判", actorName(t.review_worker || t.reviewer)] : []),
         ...(t.review_pair ? ["审查模型家族", t.review_pair] : []),
+        ...(t.saver ? ["策略", "极致省额（已锁定 Kiro 主控、百炼终审）"] : []),
         ...(t.budget ? ["派发次数", t.budget.dispatched + (t.economy ? " / 2（节省模式）" : "（标准模式）"),
           "任务链用量", t.budget.metered ? `已上报 ${t.budget.metered} 项 · 输入 ${t.budget.input} / 输出 ${t.budget.output} / 缓存读取 ${t.budget.cached}` : "暂无上报",
           "已上报费用", t.budget.priced ? `$${t.budget.usd.toFixed(4)}（仅含 ${t.budget.priced} 项）` : "暂无报价"] : []),
@@ -697,7 +698,7 @@ function renderReview(card, t) {
   const sev = { high: "pill-bad", medium: "pill-warn", low: "" };
   const fixBtn = t.role === "lead" && t.delivery === "rejected" && v.verdict === "fail" ? h("button", { class: "primary", onclick: () => {
     const issues = v.issues.map((i, n) => `${n + 1}. [${i.severity}] ${i.file || ""}${i.line ? ":" + i.line : ""} ${i.problem}\n   证据：${i.evidence || ""}`).join("\n");
-    sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: t.worker === "kiro" ? "kiro" : t.worker + "-lead", reviewer:t.reviewer, preferred_worker:t.preferred_worker, economy:t.economy, cwd: t.cwd, timeout_s: t.timeout_s,
+    sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: t.worker === "kiro" ? "kiro" : t.worker + "-lead", reviewer:t.reviewer, preferred_worker:t.preferred_worker, economy:t.economy, saver:t.saver, cwd: t.cwd, timeout_s: t.timeout_s,
       prompt: `${t.prompt}\n\n---\n上一轮（任务 ${current}）完成后，独立审查发现以下问题。先逐条复现确认是否真实存在，再修复真实的问题，不属实的说明理由：\n${issues}` }));
     location.hash = "#/new";
   } }, "按审查意见继续修改") : null;
@@ -750,6 +751,31 @@ async function viewNew() {
   reviewer.value = draft.reviewer || "auto";
   const economy = h("input", {type:"checkbox"});
   economy.checked = !!draft.economy;
+  // 极致省额模式：锁定 Kiro 主控执行、百炼终审
+  const saver = h("input", {type:"checkbox"});
+  saver.checked = !!draft.saver;
+  const syncSaver = () => {
+    recommend.disabled = saver.checked;
+    if (saver.checked) {
+      worker.value = "kiro";
+      preferred.value = "kiro";
+      reviewer.value = "claude";
+      planner.value = "none";
+      economy.checked = false;
+      worker.disabled = true;
+      preferred.disabled = true;
+      reviewer.disabled = true;
+      planner.disabled = true;
+      economy.disabled = true;
+    } else {
+      worker.disabled = false;
+      preferred.disabled = false;
+      reviewer.disabled = false;
+      planner.disabled = false;
+      economy.disabled = false;
+    }
+  };
+  saver.addEventListener("change", () => { syncSaver(); syncSeg(); });
   // 可选的规划阶段：规划者只读输出执行计划后退出，Hub 再启动上面选的主控作为监工
   const planner = h("select", {}, h("option", {value:"none"}, "不规划（单阶段，原模式）"),
     h("option", {value:"codex"}, "Codex（只读规划）"), h("option", {value:"claude"}, "claude-bailian（只读规划）"),
@@ -765,6 +791,7 @@ async function viewNew() {
       h("label", {}, "裁判", reviewer)),
     recommend,
     h("label", {}, economy, " 节省模式 · 最多派发两次、自动修复一次，Codex 使用低推理强度"),
+    h("label", {}, saver, " 极致省额 · 锁定 Kiro 主控执行、百炼终审，禁用隐式 Codex"),
     h("div", {class:"hint"}, "选了规划者时先只读规划，计划通过校验后 Hub 再启动主控作为监工；规划失败不会启动监工。裁判不能与规划者或主控相同。自动裁判优先使用百炼，避开相同模型家族。沿用全局审查开关。"));
   // 目标目录：下拉选择（来自“允许的工作目录”下一层的项目），最后一项“自定义路径”可以手填
   const cwd = h("input", { class: "full mono", value: draft.cwd || "", placeholder: "/Users/...", hidden: true });
@@ -844,7 +871,7 @@ async function viewNew() {
   const submit = h("button", { class: "primary", onclick: async () => {
     submit.disabled = true;
     try {
-      const body = { worker: target(), preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", planner:isLead() ? planner.value : "none", economy:isLead() && economy.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_s: timeout.value === "" ? null : Number(timeout.value) };
+      const body = { worker: target(), preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", planner:isLead() ? planner.value : "none", economy:isLead() && economy.checked, saver:isLead() && saver.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_s: timeout.value === "" ? null : Number(timeout.value) };
       const items = isLead() ? acceptanceLines(acceptance.value) : [];
       if (items.length) body.acceptance = items;
       const r = await api("/api/tasks", { method: "POST", body });
@@ -867,7 +894,8 @@ async function viewNew() {
         h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "超时（秒）")), timeout, h("div", { class: "hint" }, `上限 ${maxTimeout}`))),
       h("div", { class: "form-foot" }, scopeNote, h("span", { class: "spacer" }), submit)));
   sync();
-  syncSeg();
+  syncSaver();
+  syncSeg();  // 草稿恢复时锁定选项
   worker.addEventListener("change", loadDirs);  // 不同 worker 能用的目录不同（Kiro 可能允许运行目录）
   loadDirs();
 }

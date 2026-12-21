@@ -99,6 +99,9 @@ def child_failure(directory: Path, meta, result):
             break
         attempts.append(prior)
         repeated = repeated and previous.get("failure_key") == key
+        if len(attempts) >= 3 and meta.get("saver"):
+            result["retry_pause"] = {"reason": "连续三次执行失败，已暂停，请复制交接摘要", "attempts": attempts}
+            return
         if (len(attempts) >= 3 and repeated) or len(attempts) == 5:
             reason = "子任务连续三次相同错误" if repeated else "子任务连续五次未成功"
             result["retry_pause"] = {"reason": reason, "attempts": attempts}

@@ -537,6 +537,8 @@
     return h("article", {class: "card"},
       h("div", {class: "card-head"}, h("h3", {}, report.title || "交付报告"),
         h("span", {class: done ? "pill pill-ok" : "pill"}, done ? "已完成" : "未完成")),
+      report.brief ? h("div", {}, h("p", {class:"md-summary"}, report.brief),
+        h("button", {type:"button", onclick:()=>copyText(report.brief, "交接摘要")}, "复制验收与交接摘要")) : null,
       metricsNode(report.metrics),
       statusLine(row), staleNode(row), integrationNode(intg, "当前轮集成检查"),
       h("div", {class: "row md-report-ops"}, summary ? h("button", {type: "button", onclick: () => copyText(summary, "完整报告")}, "复制完整报告") : null),

@@ -66,6 +66,7 @@ POST /api/tasks 示例：
 - Codex 主控按进程配置本仓库的 MCP 服务，预授权 delegate_task、wait_task、get_task、release_worktree 四个工具，不更改用户全局 Codex 配置。仅对自己的项目派发，查询和释放自己的子任务。Codex 默认 workspace-write。非交互模式可能无法提交 Git 变更，可让隔离的子任务只读分析、由主控在项目目录整合并测试。
 - reviewer 传 `auto`、`claude` 或 `codex`。全局审查配置优先。自动审查优先使用 Claude Code 配置的审查模型，其次是只读 Codex。按配置的模型标识推断家族，默认 Codex 推断为 OpenAI，未知 Kiro 模型标为 unknown。模型别名和代理可能影响判断。明确同家族或不可用的手动选项会被拒绝。审查失败续接原主控，沿用原 Git 基线。
 - economy 默认为 false。启用后同一主控会话含续接最多派发两次，自动修复上限降至一次，原配置关闭时保持关闭。Codex 使用 low 推理强度。仅合计已有上报的 Token 和美元金额，供应商对缓存输入口径有差异，不代表账单或固定节省比例。历史任务可能缺少统计。
+- saver（极致省额）默认为 false。启用后锁定 Kiro 主控执行、百炼终审，禁用隐式 Codex。适用于对成本敏感且不需要额外规划的场景。saver 与 economy 互斥，启用 saver 时 economy 被强制设为 false。
 - 运行 `.venv/bin/python scripts/live_controller.py` 会实际使用模型额度，在新测试仓库验证 Codex 主控、两个并行只读子任务、主控整合和独立审查。附加任务 ID 可以复核已有结果。
 
 所有任务都异步执行，每个任务在独立的后台进程里运行。重启 MCP server 或网页服务不会中断正在运行的任务。

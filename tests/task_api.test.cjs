@@ -142,3 +142,36 @@ test("manual continuation and skipped re-review never offer a stale repair", () 
   render(card, {role:"lead", delivery:"unverified", review_history:[review], latest_review_skipped:"没有代码改动"});
   assert.match(JSON.stringify(card.nodes), /返工后未复审：没有代码改动/);
 });
+
+
+test("saver checkbox locks controller and executor selections", () => {
+  const code = source.slice(source.indexOf("async function viewNew("), source.indexOf("// ---------- 配置 ----------"));
+  // 验证 saver 复选框存在并锁定选项
+  assert.match(code, /const saver = h\("input", \{type:"checkbox"\}/);
+  assert.match(code, /syncSaver/);
+  assert.match(code, /saver\.checked/);
+  // 验证锁定逻辑：saver 勾选时禁用其他选项
+  assert.match(code, /worker\.disabled = true/);
+  assert.match(code, /preferred\.disabled = true/);
+  assert.match(code, /reviewer\.disabled = true/);
+  assert.match(code, /planner\.disabled = true/);
+  assert.match(code, /economy\.disabled = true/);
+  // 验证锁定值
+  assert.match(code, /worker\.value = "kiro"/);
+  assert.match(code, /preferred\.value = "kiro"/);
+  assert.match(code, /reviewer\.value = "claude"/);
+  assert.match(code, /planner\.value = "none"/);
+});
+
+test("saver parameter is sent in dispatch request", () => {
+  const code = source.slice(source.indexOf("async function viewNew("), source.indexOf("// ---------- 配置 ----------"));
+  assert.match(code, /saver:isLead\(\) && saver\.checked/);
+});
+
+test("saver status displays in task detail", () => {
+  // saver 显示在第 532 行附近，在 viewTask 函数内
+  const code = source.slice(source.indexOf("function viewTask("), source.indexOf("function renderReview("));
+  // 检查 t.saver 在任务详情中的显示
+  assert.match(code, /t\.saver/);
+  assert.match(code, /极致省额/);
+});

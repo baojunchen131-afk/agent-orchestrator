@@ -299,3 +299,69 @@ def test_decision_batch_and_timeline(client, monkeypatch):
     assert len(calls) == 2 and calls[0] == calls[1]
     assert not client.get("/api/decisions").json()["decisions"]
     assert client.get(url).json()["events"][-1]["title"] == "已投递主控"
+
+
+def test_saver_mode_locks_kiro_and_bailian(client, env, monkeypatch):
+    """saver 模式锁定 Kiro 主控执行、百炼终审"""
+    monkeypatch.setenv("AGENT_HUB_KIRO_SANDBOX", "false")
+    ws = env.parent / "ws"
+    (ws / ".kiro/agents").mkdir(parents=True)
+    (ws / ".kiro/agents/orchestrator.json").write_text("{}")
+    monkeypatch.setenv("AGENT_HUB_KIRO_WORKSPACE", str(ws))
+    monkeypatch.setenv("AGENT_HUB_KIRO_CMD", f"{sys.executable} {Path(FAKE).with_name('fake_kiro.py')}")
+    monkeypatch.setenv("AGENT_HUB_CLAUDE_CMD", f"{sys.executable} {Path(FAKE).with_name('fake_claude.py')}")
+    monkeypatch.setenv("FAKE_HUB_HOME", str(env.parent))
+    monkeypatch.delenv("AGENT_HUB_PARENT_TASK", raising=False)
+    payload = {"worker": "codex-lead", "preferred_worker": "codex", "reviewer": "codex",
+               "planner": "codex", "economy": True, "saver": True, "cwd": str(env), "prompt": "test saver"}
+    r = client.post("/api/tasks", json=payload)
+    assert r.status_code == 200, r.text
+    t = r.json()
+    assert t["worker"] == "kiro"  # 被强制改为 Kiro
+    # 查询任务详情确认参数
+    for _ in range(30):
+        d = client.get(f"/api/tasks/{t['task_id']}").json()
+        if d["status"] != "running":
+            break
+        time.sleep(0.2)
+    assert d["saver"] is True
+    assert d["economy"] is False  # saver 时 economy 被强制为 False
+    assert d["preferred_worker"] == "kiro"
+    assert d["reviewer"] == "claude"
+
+
+def test_saver_requires_controller(client, env):
+    """saver 模式需要主控任务"""
+    # 直接执行模式不能使用 saver
+    r = client.post("/api/tasks", json={"worker": "dsh", "saver": True, "cwd": str(env), "prompt": "test"})
+    assert r.status_code == 400
+    assert "主控" in r.json()["error"]
+
+
+def test_saver_inheritance_on_continue(client, env, monkeypatch):
+    """saver 模式在续跑时继承"""
+    from agent_hub import hub
+    monkeypatch.setenv("AGENT_HUB_KIRO_SANDBOX", "false")
+    # 创建一个 saver 任务的假记录
+    home = config.load_settings().home
+    task_id = "20261221-120000-kiro-abcdef"
+    folder = home / "tasks" / task_id
+    folder.mkdir(parents=True)
+    (folder / "meta.json").write_text(json.dumps({
+        "worker": "kiro", "role": "lead", "prompt": "test", "cwd": str(env),
+        "timeout_s": 120, "created_at": time.time(), "saver": True, "reviewer": "claude",
+        "preferred_worker": "kiro", "economy": False, "project": str(env)
+    }))
+    (folder / "result.json").write_text(json.dumps({
+        "status": "failed", "kiro_session_id": "test-session-id", "finished_at": time.time()
+    }))
+    # 续跑时应该继承 saver=True
+    calls = []
+    def mock_continue(*args, **kwargs):
+        calls.append(kwargs)
+        return {"task_id": "new-task-id"}
+    monkeypatch.setattr(hub, "delegate", mock_continue)
+    r = client.post(f"/api/tasks/{task_id}/continue", json={"prompt": "retry"})
+    assert r.status_code == 200
+    assert calls[0]["saver"] is True
+    assert calls[0]["reviewer"] == "claude"

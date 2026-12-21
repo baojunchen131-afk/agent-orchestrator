@@ -264,8 +264,11 @@ def build(settings, main_id):
     from . import checkpoints
     acceptance = _acceptance(row, records)
     points = checkpoints.list_points(row, records)
+    from .saver import brief
+    report = _report(row, records, intg, decisions, acceptance)
+    brief(row, records, report)
     return {**row, "plan": _plan(root, row, records), "events": events, "evidence": evidence,
-            "decisions": decisions, "report": _report(row, records, intg, decisions, acceptance),
+            "decisions": decisions, "report": report,
             "checkpoints": points, "acceptance": acceptance, "schedule": _schedule(root, row)}
 
 

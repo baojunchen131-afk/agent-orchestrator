@@ -365,8 +365,8 @@ def _autofix_dispatched(settings: Settings, root: str | None) -> int:
 def delegate(
     worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp",
     model: str | None = None, review_of: str | None = None, continue_info: dict | None = None,
-    isolate: bool = False, reviewer: str = "auto", economy: bool = False, preferred_worker: str = "auto",
-    optional: bool = False, retry_of: str | None = None, planner: str = "none",
+    isolate: bool = False, reviewer: str = "auto", economy: bool = False, saver: bool = False,
+    preferred_worker: str = "auto", optional: bool = False, retry_of: str | None = None, planner: str = "none",
     planned: dict | None = None, stage: dict | None = None, depends_on: list[str] | None = None,
     acceptance: list[str] | None = None, review_digest: str | None = None, schedule_key: str | None = None,
 ) -> dict:
@@ -374,6 +374,7 @@ def delegate(
 
     planned（监工，由规划者的 runner 传入）和 stage（规划者自己的后续参数）只供 Hub 内部使用。
     schedule_key 只用于主控通过 MCP 派发的子任务，记入 meta.schedule_key 供调度器认领；同一主控下不能重复。
+    saver 为 True 时启用极致省额模式：锁定 Kiro 主控执行、百炼终审，禁用隐式 Codex。
     """
     aliases = {"claude-bailian": "claude", "claude-bailian-lead": "claude-lead"}
     if not all(isinstance(x, str) for x in (worker, reviewer, preferred_worker, planner)):
@@ -381,7 +382,7 @@ def delegate(
     worker, reviewer, preferred_worker, planner = (aliases.get(x, x) for x in (worker, reviewer, preferred_worker, planner))
     if preferred_worker not in ("auto", "random", *SUB_WORKERS):
         raise HubError("无效的执行者")
-    if reviewer not in ("auto", "claude", "codex") or not isinstance(economy, bool):
+    if reviewer not in ("auto", "claude", "codex") or not isinstance(economy, bool) or not isinstance(saver, bool):
         raise HubError("审查员或成本模式不合法")
     if planner not in stages.PLANNER_CHOICES:
         raise HubError("规划者只能是 none、auto、codex 或 claude-bailian（只读规划）")
@@ -392,6 +393,20 @@ def delegate(
     if source == "mcp" and worker == "kiro":
         raise HubError("未知 worker: kiro，执行模式请用 kiro-worker")
     controller = source in ("web", "autofix", "plan") and worker in ("kiro", "codex-lead", "claude-lead", "auto", "random")
+    # 极致省额模式：锁定 Kiro 主控执行、百炼终审，禁用隐式 Codex
+    if saver:
+        if source not in ("web", "autofix"):
+            raise HubError("极致省额模式仅支持网页或 API 派发")
+        if not controller:
+            raise HubError("极致省额模式需要主控任务")
+        if settings.review_mode == "off":
+            raise HubError("请先开启独立审查再使用极致省额模式")
+        worker = "kiro"
+        model = None
+        preferred_worker = "kiro"
+        reviewer = "claude"
+        planner = "none"
+        economy = False
     if worker in ("kiro-worker", "random-worker", "auto-worker"):
         worker = worker.removesuffix("-worker")
     if planner != "none" and (not controller or source != "web" or continue_info):
@@ -415,6 +430,7 @@ def delegate(
     owner = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
     owner_meta = _safe_meta(task_path(owner, settings)) if owner and TASK_ID_RE.match(owner) else {}
     if owner_meta:
+        saver = owner_meta.get("saver", False)
         economy = owner_meta.get("economy", False)
         selected = owner_meta.get("preferred_worker", "auto")
         if selected != "auto" and worker in ("auto", "random", *SUB_WORKERS):
@@ -534,9 +550,9 @@ def delegate(
         # 双阶段：先派只读规划者，监工参数记在规划任务里，规划成功后由 Hub 启动监工
         lead_name = worker if worker == "kiro" else worker + "-lead"
         return delegate(planner, prompt, str(workdir), timeout, settings, source="web", reviewer=reviewer,
-                        economy=economy, preferred_worker=preferred_worker,
+                        economy=economy, saver=saver, preferred_worker=preferred_worker,
                         stage={"worker": lead_name, "preferred_worker": preferred_worker, "reviewer": reviewer,
-                               "economy": economy, "timeout_s": timeout, "route_reason": reason,
+                               "economy": economy, "saver": saver, "timeout_s": timeout, "route_reason": reason,
                                **({"acceptance": frozen} if frozen else {})})
     with _lock(settings), ExitStack() as rollback:
         if planned and (tasks_dir(settings) / planned["task_id"] / "cancel_requested").exists():
@@ -756,6 +772,12 @@ def delegate(
         if is_kiro:
             agent_root = (continue_info or {}).get("agent_root") or task_id
             instruction = ("节省模式，整条任务链最多派发两次子任务。\n" if economy else "") + work_prompt
+            if saver:
+                from .saver import knowledge
+                instruction += knowledge(prompt)
+                instruction = ("极致省额模式：锁定 Kiro 主控执行、百炼终审，禁止隐式调用 Codex。\n"
+                              "遇到问题先查本地知识库，普通问题自行处理，审批要求不变。\n"
+                              "连续三次失败时暂停，提供可复制的 Codex 交接摘要（包含任务 ID、当前进度、剩余工作）。\n\n") + instruction
             if controller and preferred_worker in ("auto", "random") and not continue_info:
                 instruction += "\n派发编码子任务时使用 worker=auto，由 Hub 按用户的执行策略分配。"
             if preferred_worker not in ("auto", "random"):
@@ -805,7 +827,7 @@ def delegate(
             "stage": stage, "planner": plan_worker if controller else None,
             "planner_id": ((planned or {}).get("task_id") or (continue_info or {}).get("planner_id")) if controller else None,
             "preferred_worker": preferred_worker,
-            "requested": requested, "route_reason": reason, "reviewer": reviewer, "economy": economy,
+            "requested": requested, "route_reason": reason, "reviewer": reviewer, "economy": economy, "saver": saver,
             "review_root": (_safe_meta(task_path(review_of, settings)).get("agent_root") or review_of) if review_of else None,
             "budget_root": (parent.get("agent_root") or parent_id) if parent_id else None,
             "budget": chain_budget,
@@ -1035,7 +1057,7 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
             original += "\n补充要求：" + extra
         return delegate(meta["worker"] + ("-lead" if routing.lead(meta) else ""), extra or "继续上一轮任务", meta["cwd"], timeout_s,
                         settings, source=source, model=meta.get("model"),
-                        economy=meta.get("economy", False), reviewer=meta.get("reviewer", "auto"),
+                        economy=meta.get("economy", False), saver=meta.get("saver", False), reviewer=meta.get("reviewer", "auto"),
                         preferred_worker=meta.get("preferred_worker", "auto"),
                         continue_info={"task_id": task_id, "session_id": sid, "agent_root": meta.get("agent_root"),
                                        "project": meta.get("project", meta["cwd"]), "git_base": meta.get("git_base"),
@@ -1057,7 +1079,8 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
     original = _review_requirement(settings, meta) + (
         f"\n\n补充要求：\n{extra.strip()}" if extra.strip() and as_requirement else "")
     return delegate("kiro", extra or "继续完成上一轮未完成的工作。", meta["cwd"], timeout_s,
-                    settings, source=source, economy=meta.get("economy", False), reviewer=meta.get("reviewer", "auto"),
+                    settings, source=source, economy=meta.get("economy", False), saver=meta.get("saver", False),
+                    reviewer=meta.get("reviewer", "auto"),
                     preferred_worker=meta.get("preferred_worker", "auto"),
                     continue_info={"task_id": task_id, "session_id": session_id, "agent_root": root,
                                    "project": meta.get("project", meta["cwd"]), "git_base": meta.get("git_base"), "original_prompt": original,
@@ -1107,6 +1130,8 @@ def after_review(review_id: str, settings: Settings) -> dict:
     if settings.review_fix_rounds <= 0:
         return {**evidence, "autofix_skipped": "自动修复已关闭（配置页“审查不通过时自动修复的轮数”为 0）"}
     round_no = int(meta.get("fix_round") or 0) + 1
+    if meta.get("saver") and round_no >= 3:
+        return {**evidence, "autofix_skipped": "连续三次审查未通过，已暂停，请复制交接摘要"}
     if meta.get("economy") and round_no > 1:
         return {**evidence, "autofix_skipped": "节省模式最多自动修复一次"}
     if round_no > settings.review_fix_rounds:
@@ -1180,7 +1205,7 @@ def get(task_id: str, settings: Settings, tail_chars: int = 6000) -> dict:
     info = {"task_id": task_id, "worker": meta["worker"], "cwd": meta["cwd"], "model": meta.get("model") or "", **_status(task_dir)}
     info.update(main_id=meta.get("main_id"), unit_id=meta.get("unit_id"),
                 role=meta.get("role", "lead" if routing.lead(meta) else "review" if meta.get("review_of") else "worker"),
-                route_reason=meta.get("route_reason"), economy=meta.get("economy", False),
+                route_reason=meta.get("route_reason"), economy=meta.get("economy", False), saver=meta.get("saver", False),
                 preferred_worker=meta.get("preferred_worker", "auto"), requested=meta.get("requested"), reviewer=meta.get("reviewer", "auto"))
     if routing.lead(meta):
         info["delivery"] = lifecycle.delivery(task_dir, info, _status, info)
