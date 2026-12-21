@@ -20,6 +20,7 @@
 | [KB-012](entries/KB-012-c4-rework-injection.md) | C4 复查与返工脚本在测试阶段注入缺陷冲突 | 已确认 | 改为临时 CLI 退出前注入 | live_rework, 注入, 复查, C4 |
 | [KB-013](entries/KB-013-acceptance-false-alarm.md) | hub_acceptance 验收块被误判为待用户决定 | 已确认 | 已修复 | hub_acceptance, 需要用户决定, 误报, C5 |
 | [KB-014](entries/KB-014-self-l1-note-false-todo.md) | “无”后附 L1 self 说明被误判为待用户决定 | 已确认 | 已修复 | L1, self, 需要用户决定, 假待办 |
+| [KB-015](entries/KB-015-recovery-preview.md) | 恢复预览过期与快照引用失效 | 已确认 | 按设计 | 恢复点, 预览, 暂存区 |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 
