@@ -23,7 +23,7 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from pathlib import Path
 
-from . import bailian, codex, lifecycle, main_tasks, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
+from . import bailian, budgets, codex, lifecycle, main_tasks, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
 from .decisions import is_decision, report_human_items
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
@@ -349,6 +349,19 @@ def _dispatch_failed(directory, exc):
                "error": f"Runner 启动失败：{exc}", "exit_code": None})
 
 
+def _autofix_dispatched(settings: Settings, root: str | None) -> int:
+    """整条任务链已实际派出的自动返工次数；Runner 没启动起来的不算。"""
+    if not root:
+        return 0
+    count = 0
+    for d in tasks_dir(settings).iterdir():
+        m = _safe_meta(d) if d.is_dir() else {}
+        if (m.get("source") == "autofix" and routing.lead(m) and (m.get("agent_root") or d.name) == root
+                and not str(_status(d).get("error") or "").startswith("Runner 启动失败")):
+            count += 1
+    return count
+
+
 def delegate(
     worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp",
     model: str | None = None, review_of: str | None = None, continue_info: dict | None = None,
@@ -535,6 +548,32 @@ def delegate(
                 if (_status(prior_dir).get("resumable") and not _handover_target(prior_dir)
                         and (_safe_meta(prior_dir).get("agent_root") or prior_dir.name) == continue_info.get("agent_root")):
                     adopts = prior_dir.name
+        chain_budget = None
+        if controller:
+            # 根主控派发时快照预算；续跑、自动返工、接管沿用上一轮的快照，不重置限额和起点
+            if continue_info:
+                chain_budget = _safe_meta(task_path(continue_info["task_id"], settings)).get("budget")
+            else:
+                try:
+                    started = _safe_meta(tasks_dir(settings) / planned["task_id"]).get("created_at") if planned else None
+                    chain_budget = budgets.snapshot(settings.home, project, started)
+                except (OSError, ValueError) as exc:
+                    raise HubError(f"预算配置无效: {exc}") from exc
+            if continue_info:
+                # 手动续跑、决策续跑、接管、自动返工都不能越过整链耗时；自动返工按整链实际派出次数限额
+                try:
+                    if source == "autofix":
+                        budgets.check_autofix(chain_budget, economy,
+                                              _autofix_dispatched(settings, continue_info.get("agent_root")))
+                    else:
+                        budgets.check_duration(chain_budget, economy, "续跑")
+                except ValueError as exc:
+                    raise HubError(str(exc)) from exc
+        elif review_of:
+            try:
+                budgets.check_duration(_safe_meta(task_path(review_of, settings)).get("budget"), economy, "独立审查")
+            except ValueError as exc:
+                raise HubError(str(exc)) from exc
         try:
             cfg = lifecycle.policy(settings.home, project) if controller else {}
             parent = {}
@@ -587,6 +626,14 @@ def delegate(
                                 and _safe_meta(d).get("budget_root") == key)
                     if count >= 2:
                         raise HubError("节省模式已派发两次，请主控自行完成剩余任务")
+                if not review_of:
+                    key = parent.get("agent_root") or parent_id
+                    chain = [{"worker": m.get("worker"), "status": _status(d)["status"]} for d in tasks_dir(settings).iterdir()
+                             if d.is_dir() and (m := _safe_meta(d)).get("budget_root") == key]
+                    try:
+                        budgets.check_dispatch(parent.get("budget"), economy, chain, worker)
+                    except ValueError as exc:
+                        raise HubError(str(exc)) from exc
                 if parent and _status(task_path(parent_id, settings))["status"] != "running":
                     raise HubError("父任务已结束")
                 if parent.get("project") != parent.get("cwd") and parent.get("project"):
@@ -727,6 +774,7 @@ def delegate(
             "requested": requested, "route_reason": reason, "reviewer": reviewer, "economy": economy,
             "review_root": (_safe_meta(task_path(review_of, settings)).get("agent_root") or review_of) if review_of else None,
             "budget_root": (parent.get("agent_root") or parent_id) if parent_id else None,
+            "budget": chain_budget,
             "isolated_child": isolate, "optional": optional, "retry_of": retry_of,
             "project": str(project), "tests": cfg.get("tests", []),
             "git_root": str(git_root) if git_root and not stage else None,
@@ -981,6 +1029,11 @@ def after_review(review_id: str, settings: Settings) -> dict:
         return {**evidence, "autofix_skipped": "节省模式最多自动修复一次"}
     if round_no > settings.review_fix_rounds:
         return {**evidence, "autofix_skipped": f"已自动修复 {settings.review_fix_rounds} 轮仍未通过，请主控核对"}
+    try:  # 预检给出明确原因；派发锁内会再按整链次数核对一次
+        budgets.check_autofix(meta.get("budget"), meta.get("economy", False),
+                              _autofix_dispatched(settings, meta.get("agent_root") or kiro_id))
+    except ValueError as exc:
+        return {**evidence, "autofix_skipped": str(exc)}
     try:
         t = continue_task(kiro_id, kiro_fix_prompt(fixable, human, round_no, review_id), None, settings,
                           source="autofix", as_requirement=False, fix_round=round_no,
@@ -1063,7 +1116,8 @@ def detail(task_id: str, settings: Settings) -> dict:
     children = [s for s in (_summary(root / name) for name in sorted(owned)) if s]
     if routing.lead(meta):
         chain = meta.get("agent_root") or task_id
-        spent = {"dispatched": 0, "input": 0, "output": 0, "cached": 0, "usd": 0, "priced": 0, "metered": 0}
+        spent = {"dispatched": 0, "input": 0, "output": 0, "cached": 0, "usd": 0, "priced": 0, "metered": 0, "unpriced": 0}
+        chain_children = []
         planner_id = _safe_meta(root / chain).get("planner_id") if TASK_ID_RE.match(chain) else None
         rows, records = main_tasks.statistics_snapshot(settings)
         # 旧链接保留本次执行和日志。手动续跑后不允许将历史驳回当作当前待修问题。
@@ -1081,6 +1135,8 @@ def detail(task_id: str, settings: Settings) -> dict:
                 continue
             if m.get("budget_root"):
                 spent["dispatched"] += 1
+                if m["budget_root"] == chain:
+                    chain_children.append({"worker": m.get("worker"), "status": res.get("status")})
             usage = res.get("usage") or {}
             if usage:
                 spent["metered"] += 1
@@ -1089,6 +1145,10 @@ def detail(task_id: str, settings: Settings) -> dict:
             if isinstance(res.get("total_cost_usd"), (float, int)):
                 spent["priced"] += 1
                 spent["usd"] += res["total_cost_usd"]
+            else:
+                spent["unpriced"] += 1  # 没有报价的执行不算免费，费用合计只是下限
+        spent["usd_complete"] = spent["unpriced"] == 0
+        spent.update(budgets.view(meta.get("budget"), meta.get("economy", False), chain_children, _autofix_dispatched(settings, chain)))
         info["budget"] = spent
         try:
             info["plan"] = plan.view(root, chain)
