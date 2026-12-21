@@ -66,3 +66,25 @@ def test_acceptance_block_keeps_real_items_around_it():
     assert "是否授权发布？" in "\n".join(report_human_items(broken))
     other = '## 需要用户决定的事项\nhub_acceptance\n{"question":"是否授权发布？"}\n'
     assert report_human_items(other) != []
+
+
+_SELF_NOTE = ("add 节点的执行者上报过一个 L1 问题：当时 double.py 还不存在，所以 check.py 跑不通。"
+              "后续的 double 节点已经补上 double.py，check.py 也已通过，这个问题由主控归类为 self，不需要用户处理。")
+
+
+def test_self_handled_l1_note_after_empty_is_not_decision():
+    assert report_human_items(f"## 需要用户决定的事项\n无\n{_SELF_NOTE}\n") == []
+    assert report_human_items(f"## 需要用户决定的事项\n无\n{_SELF_NOTE}\n\n## 结论\n完成\n") == []
+
+
+def test_self_handled_l1_note_keeps_real_requests():
+    head = "## 需要用户决定的事项\n无\n"
+    for extra in ("请确认是否发布。", "是否发布到生产", "要发布吗？", "需要你审批上线"):
+        items = report_human_items(head + _SELF_NOTE + extra + "\n")
+        assert items and extra in items[0], extra
+    # Kiro 会插入空行，后续真实请求不能丢
+    assert report_human_items(head + "\n" + _SELF_NOTE + "\n") == []
+    assert "请审批上线" in report_human_items(head + "\n" + _SELF_NOTE + "\n\n请审批上线")[0]
+    assert report_human_items(head + "- " + _SELF_NOTE + "\n") != []
+    assert report_human_items(head + _SELF_NOTE.replace("，不需要用户处理", "") + "\n") != []
+    assert report_human_items(head + _SELF_NOTE + "\n请审批上线\n") != []

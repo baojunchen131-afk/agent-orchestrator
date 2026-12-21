@@ -26,6 +26,10 @@ _EMPTY = {"无", "没有", "暂无", "none"}
 _ACCEPT_FENCE_RE = re.compile(r"^[ \t]*```[ \t]*hub_acceptance[^\n]*\n.*?^[ \t]*```[ \t]*$", re.S | re.I | re.M)
 _ACCEPT_BARE_RE = re.compile(r"^[ \t]*hub_acceptance[ \t]*\n\s*(?=[{\[])", re.I | re.M)
 _DECODER = json.JSONDecoder()
+# “无”后紧接的一行说明：L1 问题已由主控归类为 self、不需要用户处理。整行须以此收尾
+_SELF_DONE_RE = re.compile(
+    r"[^\n]*\bL1\b[^\n]*(?:归类为|归为|分类为|判定为)\s*`?self`?[，,。；;\s]*"
+    r"(?:不需要|无需|不用|不必)用户(?:处理|决定|介入|操作)[。.！!]?\s*", re.I)
 
 
 def _strip_acceptance(text: str) -> str:
@@ -75,6 +79,11 @@ def report_human_items(report: str) -> list[str]:
     items: list[str] = []
     for ln in found.group(1).splitlines():
         if not ln.strip():
+            continue
+        # “无”后的说明（Kiro 可能插入空行）：L1 已归类 self、不需用户处理。含请求词的不丢
+        if (items and _empty_item(items[-1]) and not _ITEM_RE.match(ln)
+                and not _KEEP_RE.search(ln) and not re.search(r"审批|请|吗|呢", ln)
+                and _SELF_DONE_RE.fullmatch(ln.strip())):
             continue
         # “无”之后的无上报说明不构成决策。混合了其他请求的句子仍保留。
         if (items and _empty_item(items[-1]) and not _KEEP_RE.search(ln)
