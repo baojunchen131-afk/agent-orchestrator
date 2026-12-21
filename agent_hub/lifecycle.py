@@ -9,13 +9,16 @@ def policy(home: Path, project: Path):
         return {}
     data = json.loads(path.read_text())
     cfg = data.get(str(project), {}) if isinstance(data, dict) else None
-    if not isinstance(cfg, dict) or set(cfg) - {"worktree", "tests"}:
+    if not isinstance(cfg, dict) or set(cfg) - {"worktree", "tests", "build"}:
         raise ValueError("projects.json 项目配置无效")
-    commands = cfg.get("tests", [])
-    if not isinstance(cfg.get("worktree", False), bool) or not isinstance(commands, list) or not all(
-        isinstance(cmd, list) and cmd and all(isinstance(x, str) and x for x in cmd) for cmd in commands
-    ):
+    def valid(commands):
+        return isinstance(commands, list) and all(
+            isinstance(cmd, list) and cmd and all(isinstance(x, str) and x for x in cmd) for cmd in commands)
+
+    if not isinstance(cfg.get("worktree", False), bool) or not valid(cfg.get("tests", [])):
         raise ValueError("worktree 应为布尔值，tests 应为非空命令参数数组的列表")
+    if not valid(cfg.get("build", [])):
+        raise ValueError("build 应为非空命令参数数组的列表")
     return cfg
 
 
@@ -48,7 +51,8 @@ def delivery(directory, result, read_status, details=None):
             return "fixing" if len(seen) > 1 else "running"
         if status != "succeeded":
             return status
-        if result.get("pending_children") or result.get("failed_children") or result.get("unintegrated_children"):
+        if (result.get("pending_children") or result.get("failed_children") or result.get("unintegrated_children")
+                or isinstance(result.get("integration"), dict) and result["integration"].get("status") == "failed"):
             return "failed"
         human |= bool(result.get("needs_human"))
         review = result.get("review_id")

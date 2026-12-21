@@ -26,6 +26,11 @@
 .md-log:hover { background: #f8faff; }
 .md-log-title { min-width: 0; }
 .md-page pre { max-height: 70vh; }
+.md-integration { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.md-integration.bad { background: var(--bad-soft); border-color: #f3a5a5; }
+.md-checks { list-style: none; margin: 6px 0 0; padding: 0; }
+.md-checks li { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; padding: 3px 0; }
+.md-status { flex-wrap: wrap; gap: 6px 14px; }
 @media (max-width: 700px) {
   .md-page .page-head { flex-direction: column; }
   .md-kpis, .md-timeline li, .md-log { grid-template-columns: 1fr; }

@@ -325,31 +325,25 @@ def run(task_dir: Path) -> int:
     if lead and (task_dir / "live-decisions.json").exists():
         from agent_hub import live_decisions
         live_decisions.close(task_dir, meta, result)
-    if result["status"] == "succeeded" and meta.get("tests") and not result.get("review_skipped"):
-        (task_dir / "validating").touch()
-        result["validation"] = "passed"
-        with (task_dir / "validation.log").open("wb") as log:
-            for cmd in meta["tests"]:
-                try:
-                    if cancelled or time.time() >= deadline:
-                        code, expired = None, True
-                    else:
-                        if meta.get("sandboxed"):
-                            from agent_hub import sandbox
-                            cmd = sandbox.wrap(cmd, task_dir / "sandbox.sb")
-                        proc = groups.start(cmd, cwd=meta["cwd"], stdin=subprocess.DEVNULL,
-                                            stdout=log, stderr=subprocess.STDOUT)
-                        code, expired = _wait(proc, deadline)
-                except OSError as exc:
-                    log.write(str(exc).encode())
-                    code, expired = -1, False
-                if cancelled or expired or code:
-                    result.update(status="cancelled" if cancelled else "timeout" if expired else "failed",
-                                  validation="failed", error=f"验收未通过 ({code}): {cmd[0]}，见 validation.log")
-                    break
-        with (task_dir / "validation.log").open("rb") as log:
-            log.seek(max(0, os.fstat(log.fileno()).st_size - 4000))
-            result["validation_tail"] = log.read().decode(errors="replace")
+    if lead:
+        # 独立集成阶段：子任务整合、仓库状态、构建、全量测试和复查；失败则不送审、不交付
+        from agent_hub import integration
+
+        def stage_start(argv, **kwargs):
+            # 让 on_cancel 指向当前的构建/测试进程，而不是早已退出的 CLI
+            nonlocal proc
+            proc = groups.start(argv, **kwargs)
+            if cancelled:  # 信号落在启动和赋值之间
+                stop_group(proc)
+            return proc
+
+        try:
+            integration.stage(task_dir, meta, result, start=stage_start, wait=_wait, deadline=deadline,
+                              cancelled=lambda: cancelled)
+        except Exception as exc:  # noqa: BLE001  集成阶段出错不能让结果写不出来
+            integration.crashed(result, exc)
+        if cancelled:
+            result["status"] = "cancelled"
     if meta.get("agent_file"):
         # 本任务专用的 agent 配置只在运行期间需要；保留一份副本在任务目录里便于事后查看权限
         agent = Path(meta["agent_file"])

@@ -23,7 +23,7 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from pathlib import Path
 
-from . import bailian, budgets, codex, lifecycle, main_tasks, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
+from . import bailian, budgets, codex, integration, lifecycle, main_tasks, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
 from .decisions import is_decision, report_human_items
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
@@ -776,7 +776,9 @@ def delegate(
             "budget_root": (parent.get("agent_root") or parent_id) if parent_id else None,
             "budget": chain_budget,
             "isolated_child": isolate, "optional": optional, "retry_of": retry_of,
-            "project": str(project), "tests": cfg.get("tests", []),
+            "project": str(project), "tests": cfg.get("tests", []), "build": cfg.get("build", []),
+            # 派发时的分支，集成阶段据此判断分支是否被切换
+            "integration_branch": integration.branch_of(workdir) if controller else None,
             "git_root": str(git_root) if git_root and not stage else None,
             "git_base": git_base, "review_of": review_of,
             "recovery": recovery_scope,

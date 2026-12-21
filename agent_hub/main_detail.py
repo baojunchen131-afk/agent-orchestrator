@@ -28,6 +28,39 @@ def _plan(root, row, records):
     return None
 
 
+_STATES = ("passed", "failed", "skipped")
+INTEGRATION = {"passed": "通过", "failed": "未通过", "skipped": "已跳过"}
+
+
+def _text(value, limit):
+    return value[:limit] if isinstance(value, str) else ""
+
+
+def _relpath(value):
+    if not isinstance(value, str) or not value or value.startswith(("/", "\\")) or "\x00" in value:
+        return False
+    return ":" not in value.split("/")[0] and ".." not in value.replace("\\", "/").split("/")
+
+
+def integration(result):
+    """规范化主控 result.json 的 integration；旧记录或格式不符返回 None。"""
+    data = (result or {}).get("integration")
+    if not isinstance(data, dict) or data.get("status") not in _STATES:
+        return None
+    checks = []
+    for c in data.get("checks") if isinstance(data.get("checks"), list) else []:
+        if isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"]:
+            checks.append({"name": c["name"][:80], "status": c.get("status") if c.get("status") in _STATES else None,
+                           "detail": _text(c.get("detail"), 240)})
+    files = data.get("files") if isinstance(data.get("files"), list) else []
+    status = data["status"]
+    if status == "passed" and any(c["status"] == "failed" for c in checks):
+        status = "failed"
+    return {"status": status, "branch": _text(data.get("branch"), 200),
+            "files": [f for f in files if _relpath(f)][:500], "checks": checks[:50],
+            "error": _text(data.get("error"), 500)}
+
+
 def _evidence(root, attempt, meta, result):
     tid = attempt["task_id"]
     verdict = {}
@@ -46,26 +79,44 @@ def _evidence(root, attempt, meta, result):
         "cwd": meta.get("cwd"), "git_base": meta.get("git_base"),
         "branch": f"agent/{tid}" if meta.get("isolated_child") else (meta.get("snapshot") or {}).get("branch"),
         "files": result.get("review_files") or result.get("changed_files", []), "verdict": result.get("verdict_value"),
-        "issues": issues, "summary": verdict.get("summary", ""),
+        "issues": issues, "summary": verdict.get("summary", ""), "integration": integration(result),
     }
 
 
-def _report(row, records):
+def _review_text(row, review):
+    verdict = review.get("verdict_value")
+    if verdict == "pass":
+        return "通过"
+    if verdict == "fail":
+        return "驳回"
+    if row.get("review_skipped"):
+        return "未终审（" + str(row["review_skipped"]) + "）"
+    return "审查中，未终审" if row.get("review_id") else "未终审"
+
+
+def _report(row, records, intg=None):
     current = records.get(row["current_id"], ({}, {}))[1]
     review = records.get(row.get("review_id"), ({}, {}))[1]
     progress = row["progress"]
     done = row["state"] == "completed"
     test = {"passed": "通过", "failed": "未通过"}.get(current.get("validation"), "未确认")
-    verdict = {"pass": "通过", "fail": "驳回"}.get(review.get("verdict_value"), "未确认")
+    verdict = _review_text(row, review)
     lines = [row["prompt"], f"执行记录 {len(records)} 条，涉及 {len(row['units'])} 个逻辑子任务。"]
     if progress["required"]:
         lines.append(f"必需任务完成 {progress['done']}/{progress['required']}，阻塞 {progress['blocked']} 项。")
-    lines.append(f"当前轮测试{test}，独立审查{verdict}。")
+    lines.append(f"当前轮测试{test}；独立审查{verdict}。测试通过不等于审查通过。")
+    if intg:
+        where = f"，分支 {intg['branch']}" if intg["branch"] else ""
+        lines.append(f"当前轮集成检查{INTEGRATION[intg['status']]}{where}，差异文件 {len(intg['files'])} 个。")
+        failed = [c["name"] + ("：" + c["detail"] if c["detail"] else "") for c in intg["checks"] if c["status"] == "failed"]
+        if failed:
+            lines.append("未通过的检查：" + "；".join(failed))
     if row["needs_attention"]:
         lines.append("有待答复的事项，请在人工决策中处理。")
     if row.get("error") or row.get("review_skipped"):
         lines.append(row["error"] or row["review_skipped"])
-    return {"title": "交付完成" if done else "当前交付进展", "completed": done, "summary": "\n".join(lines)}
+    return {"title": "交付完成" if done else "当前交付进展", "completed": done, "summary": "\n".join(lines),
+            "test": test, "review": verdict, "integration": intg}
 
 
 def build(settings, main_id):
@@ -82,8 +133,15 @@ def build(settings, main_id):
     decisions, events = intervention.view(row, settings)
     events.extend(timeline.build(row, settings))
     events.sort(key=lambda e: e["at"])
+    intg = integration(records.get(row["current_id"], ({}, {}))[1])
+    row = {**row, "integration": intg}
+    if intg and intg["status"] == "failed":
+        reason = intg["error"] or next((c["name"] + "未通过" for c in intg["checks"] if c["status"] == "failed"), "")
+        row["error"] = row.get("error") or "当前轮集成检查未通过" + ("：" + reason if reason else "")
+        if row["state"] == "completed":
+            row.update(state="abnormal", delivery="failed")
     return {**row, "plan": _plan(root, row, records), "events": events, "evidence": evidence,
-            "decisions": decisions, "report": _report(row, records)}
+            "decisions": decisions, "report": _report(row, records, intg)}
 
 
 def page(settings, main_id, cursor="", limit=50):

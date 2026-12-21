@@ -15,6 +15,44 @@
   const REL = {retry_of: "重试", continue_of: "续跑", parent_id: "主控", review_of: "审查对象", planner_id: "规划",
     review_id: "审查来源", supervisor_id: "规划来源", autofix_id: "返工来源", adopts: "接管"};
 
+  const CHECK = {passed: ["通过", "pill-ok"], failed: ["未通过", "pill-bad"], skipped: ["已跳过", ""]};
+
+  function checkPill(status) {
+    const [text, cls] = CHECK[status] || ["未确认", "pill-warn"];
+    return h("span", {class: "pill" + (cls ? " " + cls : "")}, text);
+  }
+
+  function integrationNode(intg, title) {
+    if (!intg || typeof intg !== "object") return null;
+    const files = Array.isArray(intg.files) ? intg.files : [];
+    const checks = Array.isArray(intg.checks) ? intg.checks : [];
+    return h("div", {class: "md-integration" + (intg.status === "failed" ? " bad" : "")},
+      h("div", {class: "row"}, h("b", {}, title || "集成检查"), checkPill(intg.status)),
+      fact("分支", intg.branch),
+      intg.status === "failed" ? h("p", {class: "warn"}, "失败原因：" + (intg.error || "见未通过的检查项")) : intg.error ? h("p", {class: "muted"}, String(intg.error)) : null,
+      checks.length ? h("ul", {class: "md-checks"}, checks.map((c) => h("li", {}, checkPill(c && c.status),
+        h("span", {}, String((c && c.name) || "检查")), c && c.detail ? h("span", {class: "muted small"}, String(c.detail)) : null))) : null,
+      files.length ? h("details", {}, h("summary", {}, "差异文件 " + files.length + " 个"),
+        h("ul", {class: "md-files"}, files.map((f) => h("li", {class: "mono"}, String(f))))) : h("div", {class: "muted small"}, "没有差异文件"));
+  }
+
+  function reviewText(row) {
+    if (row.report && row.report.review) return row.report.review;
+    const ev = (row.evidence || []).find((e) => e.role === "review" && e.task_id === row.review_id);
+    if (ev && ev.verdict === "pass") return "通过";
+    if (ev && ev.verdict === "fail") return "驳回";
+    if (row.review_skipped) return "未终审（" + row.review_skipped + "）";
+    return row.review_id ? "审查中，未终审" : "未终审";
+  }
+
+  function statusLine(row) {
+    const cur = (row.evidence || []).find((e) => e.task_id === row.current_id) || {};
+    const test = (row.report && row.report.test) || {passed: "通过", failed: "未通过"}[cur.validation] || "未确认";
+    const intg = row.integration ? (CHECK[row.integration.status] || ["未确认"])[0] : "未提供";
+    return h("div", {class: "md-status row"}, h("span", {}, "当前轮集成：" + intg), h("span", {}, "测试：" + test),
+      h("span", {}, "独立审查：" + reviewText(row)), h("span", {class: "muted small"}, "测试通过不等于审查通过"));
+  }
+
   function decodePart(value) {
     try { return decodeURIComponent(value); } catch (_) { return value; }
   }
@@ -51,6 +89,8 @@
       return ["", "答复已保存，等待主控接收。"];
     if (row.needs_attention || row.delivery === "needs_human" || row.state === "attention")
       return ["attention", "有事项等你决定。" + (running ? "另有 " + running + " 项仍在执行。" : "")];
+    if (row.integration && row.integration.status === "failed")
+      return ["bad", "当前轮集成检查未通过，不能算完成。" + (row.integration.error || "")];
     if (row.delivery === "validating" || row.state === "validating") return ["", "等待约定测试结束。"];
     if (row.delivery === "reviewing" || row.state === "reviewing") return ["", "等待独立审查结论。"];
     if (row.delivery === "fixing") return ["attention", "正在按审查意见自动修复，完成后会再审查。"];
@@ -209,21 +249,23 @@
   }
 
   function changesPanel(evidence) {
-    const rows = (evidence || []).filter((e) => (Array.isArray(e.files) && e.files.length) || e.branch || e.git_base);
+    const rows = (evidence || []).filter((e) => (Array.isArray(e.files) && e.files.length) || e.branch || e.git_base || e.integration);
     if (!rows.length) return h("p", {class: "muted"}, "还没有代码变更。");
-    return h("div", {}, rows.map((e) => h("section", {class: "card"}, evHead(e),
+    return h("div", {}, rows.map((e) => h("section", {class: "card"}, evHead(e), integrationNode(e.integration, "集成结果"),
       e.summary ? h("p", {}, e.summary) : null, e.error ? h("p", {class: "warn"}, e.error) : null,
       fact("分支", e.branch), fact("目录", e.cwd), fact("基线", e.git_base),
       Array.isArray(e.files) && e.files.length ? h("ul", {class: "md-files"}, e.files.map((f) => h("li", {class: "mono"}, String(f)))) : null)));
   }
 
   function testsPanel(row) {
-    const rows = (row.evidence || []).filter((e) => e.validation || e.validation_tail);
+    const rows = (row.evidence || []).filter((e) => e.validation || e.validation_tail || e.integration);
     const note = row.delivery === "validating" || row.state === "validating" ? h("p", {}, "约定测试正在运行。") : null;
-    if (!rows.length) return h("div", {}, note, h("p", {class: "muted"}, "还没有测试记录。"));
+    const head = h("div", {class: "card"}, statusLine(row), integrationNode(row.integration, "当前轮集成检查"));
+    if (!rows.length) return h("div", {}, note, head, h("p", {class: "muted"}, "还没有测试记录。"));
     const text = {passed: "通过", failed: "未通过"};
-    return h("div", {}, note, rows.map((e) => h("section", {class: "card"}, evHead(e),
+    return h("div", {}, note, head, rows.map((e) => h("section", {class: "card"}, evHead(e),
       h("p", {}, "测试结果：", e.validation ? (text[e.validation] || String(e.validation)) : "无结论"),
+      e.task_id !== row.current_id ? integrationNode(e.integration, "集成检查（历史轮次）") : null,
       e.error ? h("p", {class: "warn"}, e.error) : null,
       e.validation_tail ? h("details", {}, h("summary", {}, "测试日志"), h("pre", {}, e.validation_tail)) : null)));
   }
@@ -232,8 +274,8 @@
     const evidence = (row.evidence || []).filter((e) => e.role === "review" || e.verdict || (Array.isArray(e.issues) && e.issues.length));
     const attempts = (row.attempts || []).filter((a) => a.role === "review" && !evidence.some((e) => e.task_id === a.task_id));
     if (!evidence.length && !attempts.length && !row.review_id && !row.review_skipped)
-      return h("p", {class: "muted"}, "还没有审查记录。");
-    return h("div", {},
+      return h("div", {}, h("div", {class: "card"}, statusLine(row)), h("p", {class: "muted"}, "还没有审查记录，独立审查未终审。"));
+    return h("div", {}, h("div", {class: "card"}, statusLine(row)),
       row.review_skipped ? h("p", {class: "card"}, "未终审：", row.review_skipped) : null,
       row.review_id ? h("p", {}, taskLink(row.review_id, "当前审查任务")) : null,
       evidence.map((e) => {
@@ -264,10 +306,12 @@
   function reportPanel(row) {
     const report = row.report;
     if (!report || typeof report !== "object") return h("p", {class: "muted"}, "还没有交付报告。");
-    const done = report.completed === true;
+    const intg = row.integration || report.integration;
+    const done = report.completed === true && !(intg && intg.status === "failed");
     return h("article", {class: "card"},
       h("div", {class: "card-head"}, h("h3", {}, report.title || "交付报告"),
         h("span", {class: done ? "pill pill-ok" : "pill"}, done ? "已完成" : "未完成")),
+      statusLine(row), integrationNode(intg, "当前轮集成检查"),
       h("p", {class: "md-summary"}, report.summary || "没有摘要"));
   }
 
@@ -352,4 +396,5 @@
   }
 
   window.viewMainDetail = viewMainDetail;
+  window.__mainDetailTest = {integrationNode, statusLine, nextInfo, reportPanel, testsPanel, changesPanel, reviewPanel};
 })();
