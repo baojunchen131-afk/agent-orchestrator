@@ -38,3 +38,31 @@ def test_permission_is_preserved_with_environment_or_cleanup():
                      "审查环境无法运行测试时能否部署？", "请确认是否保留 node_modules",
                      "node_modules 要打包进交付物吗？"):
         assert report_human_items(_section("- " + question)) == [question]
+
+
+_ACCEPT_JSON = '{"items":[{"id":"A1","passed":true,"evidence":"pytest 3 passed"}]}'
+
+
+def test_acceptance_block_is_not_decision():
+    fenced = f"## 需要用户决定的事项\n无\n\n```hub_acceptance\n{_ACCEPT_JSON}\n```\n"
+    bare = f"## 需要用户决定的事项\n无\n\nhub_acceptance\n{_ACCEPT_JSON}\n"
+    multi = ("## 需要用户决定的事项\n- 无\nhub_acceptance\n"
+             '{\n  "items": [\n    {"id": "A1", "passed": false, "evidence": "见 ## 结论"}\n  ]\n}\n## 结论\n完成\n')
+    for report in (fenced, bare, multi):
+        assert report_human_items(report) == [], report
+
+
+def test_acceptance_block_keeps_real_items_around_it():
+    report = (f"## 需要用户决定的事项\n- 是否授权部署到生产？\nhub_acceptance\n{_ACCEPT_JSON}\n"
+              "- 端口用 80 还是 8080\n")
+    assert report_human_items(report) == ["是否授权部署到生产？", "端口用 80 还是 8080"]
+    fenced = (f"## 需要用户决定的事项\n1. 是否允许删除客户数据？\n```hub_acceptance\n{_ACCEPT_JSON}\n```\n"
+              "2. 方案 A 还是方案 B\n")
+    assert report_human_items(fenced) == ["是否允许删除客户数据？", "方案 A 还是方案 B"]
+    # 同一行的 hub_acceptance 不是独占行，JSON 不完整或不是验收结构时都不吞
+    assert report_human_items("## 需要用户决定的事项\n- 是否授权 hub_acceptance 写入？\n") == [
+        "是否授权 hub_acceptance 写入？"]
+    broken = "## 需要用户决定的事项\nhub_acceptance\n{\"items\": [\n- 是否授权发布？\n"
+    assert "是否授权发布？" in "\n".join(report_human_items(broken))
+    other = '## 需要用户决定的事项\nhub_acceptance\n{"question":"是否授权发布？"}\n'
+    assert report_human_items(other) != []

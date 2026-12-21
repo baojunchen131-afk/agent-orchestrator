@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 
 REPORT_HUMAN_RE = re.compile(r"##\s*需要用户决定的事项\s*\n(.*?)(?=\n##\s|\Z)", re.S)
@@ -21,6 +22,29 @@ _CLEAN_RE = re.compile(r"删|清理|清除|移除|去掉")
 # “还是不/被/没/无法”多半是“仍然”，不是二选一
 _KEEP_RE = re.compile(r"[?？]|是否|允许|授权|批准|确认|同意|决定|确定|可否|能否|可选|取舍|方案|选择|怎么|哪个|哪种|需要你定|还是(?!被|没|不|无法)")
 _EMPTY = {"无", "没有", "暂无", "none"}
+# 验收结果块不是待办：Markdown 围栏，或 Kiro 渲染后独占一行的 hub_acceptance 紧跟 JSON
+_ACCEPT_FENCE_RE = re.compile(r"^[ \t]*```[ \t]*hub_acceptance[^\n]*\n.*?^[ \t]*```[ \t]*$", re.S | re.I | re.M)
+_ACCEPT_BARE_RE = re.compile(r"^[ \t]*hub_acceptance[ \t]*\n\s*(?=[{\[])", re.I | re.M)
+_DECODER = json.JSONDecoder()
+
+
+def _strip_acceptance(text: str) -> str:
+    """去掉 hub_acceptance 块。裸块只在 JSON 能完整解析时去掉，前后文字原样保留。"""
+    text = _ACCEPT_FENCE_RE.sub("", text)
+    out, pos = [], 0
+    for m in _ACCEPT_BARE_RE.finditer(text):
+        if m.start() < pos:
+            continue
+        try:
+            data, end = _DECODER.raw_decode(text, m.end())
+        except ValueError:
+            continue
+        if not (isinstance(data, dict) and isinstance(data.get("items"), list)):
+            continue
+        out.append(text[pos:m.start()])
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _noise(part: str) -> bool:
@@ -45,7 +69,7 @@ def _empty_item(text: str) -> bool:
 def report_human_items(report: str) -> list[str]:
     """“需要用户决定的事项”的条目。无、没有、暂无（含列表）返回空。"""
     from .issues import _FENCE_RE
-    found = REPORT_HUMAN_RE.search(_FENCE_RE.sub("", report or ""))
+    found = REPORT_HUMAN_RE.search(_strip_acceptance(_FENCE_RE.sub("", report or "")))
     if not found:
         return []
     items: list[str] = []
