@@ -109,7 +109,7 @@ def _review_text(row, review):
     return "审查中，未终审" if row.get("review_id") else "未终审"
 
 
-def _report(row, records, intg=None):
+def _report(row, records, intg=None, decisions=None, acceptance=None):
     current = records.get(row["current_id"], ({}, {}))[1]
     review = records.get(row.get("review_id"), ({}, {}))[1]
     progress = row["progress"]
@@ -130,8 +130,14 @@ def _report(row, records, intg=None):
         lines.append("有待答复的事项，请在人工决策中处理。")
     if row.get("error") or row.get("review_skipped"):
         lines.append(row.get("error") or row["review_skipped"])
+    from . import delivery_report
+    metrics = delivery_report.metrics(row, records, decisions=decisions, acceptance=acceptance,
+                                      intg=intg, review_text=verdict)
+    lines.append(delivery_report.summary(metrics))
+    if current.get("final_snapshot_error"):
+        lines.append(str(current["final_snapshot_error"]))
     return {"title": "交付完成" if done else "当前交付进展", "completed": done, "summary": "\n".join(lines),
-            "test": test, "review": verdict, "integration": intg}
+            "test": test, "review": verdict, "integration": intg, "metrics": metrics}
 
 
 def _int(value):
@@ -255,9 +261,12 @@ def build(settings, main_id):
         row["error"] = row.get("error") or "当前轮集成检查未通过" + ("：" + reason if reason else "")
         if row["state"] == "completed":
             row.update(state="abnormal", delivery="failed")
+    from . import checkpoints
+    acceptance = _acceptance(row, records)
+    points = checkpoints.list_points(row, records)
     return {**row, "plan": _plan(root, row, records), "events": events, "evidence": evidence,
-            "decisions": decisions, "report": _report(row, records, intg),
-            "acceptance": _acceptance(row, records), "schedule": _schedule(root, row)}
+            "decisions": decisions, "report": _report(row, records, intg, decisions, acceptance),
+            "checkpoints": points, "acceptance": acceptance, "schedule": _schedule(root, row)}
 
 
 def page(settings, main_id, cursor="", limit=50):

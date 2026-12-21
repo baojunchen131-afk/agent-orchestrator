@@ -370,6 +370,9 @@ def run(task_dir: Path) -> int:
             agent.unlink()
         except OSError:
             pass
+    if lead and not meta.get("review_of") and result["status"] == "succeeded" and not result.get("review_skipped"):
+        # 集成检查通过、准备送审：给最终交付状态再存一个快照；失败只提示，不改任务状态
+        _final_snapshot(meta, result)
     if lead and result["status"] == "succeeded" and not result.get("review_skipped"):
         # 独立审查：用另一个模型家族、新的上下文看 diff；失败只记录原因，不影响 Kiro 任务本身的状态
         try:
@@ -400,6 +403,31 @@ def run(task_dir: Path) -> int:
         from dataclasses import replace
         intervention.drain(replace(load_settings(), home=task_dir.parent.parent), main)
     return 0
+
+
+def _final_snapshot(meta: dict, result: dict) -> None:
+    """主控收尾快照：只在派发前快照有效时存，且项目路径必须仍是原始仓库（不能是工作树或别的仓库）。"""
+    snap = meta.get("snapshot")
+    if not (isinstance(snap, dict) and all(isinstance(snap.get(k), str) and snap[k] for k in ("root", "commit", "ref"))):
+        return  # 非 Git 或旧任务：没有可对照的派发前快照
+    try:
+        from agent_hub import snapshot
+        workdir = Path(meta["cwd"])
+        root = Path(snap["root"]).resolve()
+        top = Path(snapshot._git(workdir, "rev-parse", "--show-toplevel").strip()).resolve()
+        git_dir = Path(snapshot._git(workdir, "rev-parse", "--absolute-git-dir").strip()).resolve()
+        common = snapshot._git(workdir, "rev-parse", "--git-common-dir").strip()
+        common = Path(common) if Path(common).is_absolute() else workdir / common
+        if top != root or git_dir != common.resolve():
+            raise ValueError(f"项目路径 {workdir} 已不是派发时的原始仓库 {root}")
+        final = snapshot.take(workdir, meta["id"] + "-final")
+        if not final:
+            raise ValueError("目标目录读不到 Git 提交")
+        if Path(final["root"]).resolve() != root:
+            raise ValueError(f"快照仓库 {final['root']} 与原始仓库 {root} 不一致")
+        result["final_snapshot"] = final
+    except Exception as exc:  # noqa: BLE001  快照失败不阻断任务，只留提示
+        result["final_snapshot_error"] = f"收尾快照未保存：{exc}"
 
 
 def _finish_planning(task_dir: Path, meta: dict, result: dict) -> dict:
