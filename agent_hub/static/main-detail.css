@@ -52,3 +52,21 @@
 @media (max-width: 700px) {
   .md-nodes { grid-template-columns: 1fr; }
 }
+.md-report-ops { margin: 8px 0; }
+.md-metrics dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px 12px; margin: 6px 0 0; }
+.md-metric { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.md-metric dt { color: var(--muted); font-size: 12px; }
+.md-metric dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.md-cps { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.md-cp-list { list-style: none; margin: 0; padding: 0; }
+.md-cp { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; min-width: 0; }
+.md-cp-head, .md-cp-ops { flex-wrap: wrap; gap: 6px 10px; }
+.md-cp-preview, .md-cp-done, .md-cp-err { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--warn-soft); border: 1px solid #f5c26b; }
+.md-cp-done { background: var(--card); border-color: var(--line); }
+.md-cp-confirm { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; }
+.md-cp-path { padding: 6px 8px; margin: 6px 0; background: var(--card); border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; user-select: all; }
+.md-cp-preview .md-files { max-height: 40vh; overflow: auto; }
+@media (max-width: 700px) {
+  .md-metrics dl { grid-template-columns: 1fr; }
+  .md-cp-ops button, .md-report-ops button { flex: 1 1 100%; min-height: 40px; }
+}

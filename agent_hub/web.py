@@ -142,6 +142,47 @@ async def main_events(request, settings):
                                    qp.get("cursor", ""), int(qp.get("limit", 50)))
 
 
+def _checkpoints():
+    from . import checkpoints  # 由恢复点模块提供 preview / restore
+    return checkpoints
+
+
+def _checkpoint_ids(request) -> tuple[str, str]:
+    ids = request.path_params["main_id"], request.path_params["task_id"]
+    for value in ids:
+        if not value or len(value) > 200 or ".." in value or "/" in value or "\\" in value:
+            raise hub.HubError("主任务或恢复点 ID 不合法")
+    return ids
+
+
+@handler
+async def checkpoint_preview(request, settings):
+    main_id, task_id = _checkpoint_ids(request)
+    if await _json(request):
+        raise hub.HubError("预览请求体必须是空对象")
+    res = await asyncio.to_thread(_checkpoints().preview, settings, main_id, task_id)
+    files = res.get("files") or []
+    return {"token": str(res.get("token") or ""), "files": [str(f) for f in files],
+            "total": int(res.get("total", len(files))), "stage": res.get("stage") or "",
+            "branch": res.get("branch") or ""}
+
+
+@handler
+async def checkpoint_restore(request, settings):
+    main_id, task_id = _checkpoint_ids(request)
+    data = await _json(request)
+    if data.get("confirm") is not True:
+        raise hub.HubError("恢复必须显式确认（confirm: true）")
+    token = data.get("token")
+    if not isinstance(token, str) or not token.strip() or len(token) > 512:
+        raise hub.HubError("缺少有效的预览 token，请先预览")
+    res = await asyncio.to_thread(_checkpoints().restore, settings, main_id, task_id, token)
+    path = res.get("path") if isinstance(res, dict) else res
+    if not path:
+        raise hub.HubError("恢复没有返回结果目录")
+    return {"path": str(path)}
+
+
 @handler
 async def inbox(request, settings):
     return {"decisions": await asyncio.to_thread(intervention.inbox, settings)}
@@ -376,6 +417,8 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/decisions", inbox, methods=["GET"]),
         Route("/api/decisions/{decision_id}/responses", respond, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/archive", main_archive, methods=["POST"]),
+        Route("/api/main-tasks/{main_id}/checkpoints/{task_id}/preview", checkpoint_preview, methods=["POST"]),
+        Route("/api/main-tasks/{main_id}/checkpoints/{task_id}/restore", checkpoint_restore, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/schedule/{node_id}/priority", schedule_priority, methods=["POST"]),
         Route("/api/tasks", task_list, methods=["GET"]),
         Route("/api/tasks", task_create, methods=["POST"]),

@@ -416,16 +416,132 @@
         h("span", {class: "md-log-title"}, a.prompt || a.task_id))));
   }
 
+  function notify(msg, bad) {
+    if (typeof toast === "function") toast(msg, bad);
+  }
+
+  async function copyText(value, label) {
+    try {
+      if (typeof navigator === "undefined" || !navigator.clipboard) throw new Error("浏览器不支持剪贴板");
+      await navigator.clipboard.writeText(String(value));
+      notify("已复制" + label);
+      return true;
+    } catch (e) {
+      notify("复制失败：" + (e.message || e) + "，请手动选择文本复制", true);
+      return false;
+    }
+  }
+
+  function metricsNode(m) {
+    if (!m?.calls || !m.duration) return null;
+    const seconds = m.duration.wall_s;
+    const entries = [
+      ["执行耗时", seconds == null ? "未知" : seconds + " 秒"],
+      ["执行次数", m.calls.total],
+      ["自动返工", m.rework?.autofix],
+      ["待处理决策", m.decisions?.open],
+      ["累计变更文件", m.changes?.all_count],
+      ["验收通过", m.acceptance ? m.acceptance.passed + " / " + m.acceptance.total : "无清单"]
+    ];
+    return h("div", {class: "md-metrics"}, h("h4", {}, "交付概览"),
+      h("dl", {}, entries.map(([k, v]) => h("div", {class: "md-metric"}, h("dt", {}, k), h("dd", {}, String(v ?? "未知"))))));
+  }
+
+  const PREVIEW_LIMIT = 200;
+  const PREVIEW_TTL = 10 * 60 * 1000; // 前端提示用；以服务端校验为准
+
+  function checkpointUrl(mainId, taskId, op) {
+    return "/api/main-tasks/" + encodeURIComponent(mainId) + "/checkpoints/" + encodeURIComponent(taskId) + "/" + op;
+  }
+
+  function checkpointItem(mainId, cp) {
+    const box = h("div", {class: "md-cp-box", "aria-live": "polite"});
+    const previewBtn = h("button", {type: "button"}, "预览恢复");
+    let busy = false;
+    function show(...nodes) { box.replaceChildren(...nodes.filter(Boolean)); }
+    function failNode(msg) {
+      const expired = /过期|失效|expired|token/i.test(msg);
+      return h("div", {class: "md-cp-err"},
+        h("p", {class: "warn"}, (expired ? "预览已过期或失效：" : "操作失败：") + msg),
+        h("button", {type: "button", onclick: preview}, "重新预览"));
+    }
+    async function preview() {
+      if (busy) return;
+      busy = true; previewBtn.disabled = true;
+      show(h("p", {class: "muted"}, "正在生成预览…"));
+      try {
+        const res = await api(checkpointUrl(mainId, cp.task_id, "preview"), {method: "POST", body: {}});
+        showPreview(res, Date.now());
+      } catch (e) {
+        show(failNode(e.message || "预览失败"));
+      } finally {
+        busy = false; previewBtn.disabled = false;
+      }
+    }
+    function showPreview(res, at) {
+      const files = Array.isArray(res.files) ? res.files.map(String) : [];
+      const total = Number.isInteger(res.total) ? res.total : files.length;
+      const check = h("input", {type: "checkbox", "aria-label": "确认恢复到新目录"});
+      const go = h("button", {type: "button", class: "primary", disabled: true}, "确认恢复");
+      check.onchange = () => { go.disabled = !check.checked; };
+      go.onclick = async () => {
+        if (busy || !check.checked) return;
+        if (Date.now() - at > PREVIEW_TTL) { show(failNode("预览超过 10 分钟，请重新预览后再恢复")); return; }
+        busy = true; go.disabled = true; check.disabled = true; previewBtn.disabled = true;
+        go.textContent = "正在恢复…";
+        try {
+          const out = await api(checkpointUrl(mainId, cp.task_id, "restore"), {method: "POST", body: {token: res.token, confirm: true}});
+          const dir = String(out.path || "");
+          show(h("div", {class: "md-cp-done"},
+            h("p", {}, h("span", {class: "pill pill-ok"}, "已恢复"), " 文件已写入新目录，原项目未改动："),
+            h("div", {class: "md-cp-path mono"}, dir),
+            h("button", {type: "button", onclick: () => copyText(dir, "结果目录")}, "复制目录")));
+        } catch (e) {
+          show(failNode(e.message || "恢复失败"));
+        } finally {
+          busy = false; previewBtn.disabled = false;
+        }
+      };
+      show(h("div", {class: "md-cp-preview"},
+        h("p", {}, h("b", {}, "影响："), "将把 " + total + " 个文件（阶段 " + (res.stage || cp.stage || "-") + "，分支 " +
+          (res.branch || cp.branch || "-") + "）导出到 Hub 私有的新目录。原项目目录、分支和工作区都不会被修改。只导出普通文件，不含 Git 历史、符号链接或子模块。"),
+        files.length ? h("details", {}, h("summary", {}, "文件清单 " + total + " 个" + (total > files.length || files.length > PREVIEW_LIMIT ? "（仅显示前 " + Math.min(files.length, PREVIEW_LIMIT) + " 个）" : "")),
+          h("ul", {class: "md-files"}, files.slice(0, PREVIEW_LIMIT).map((f) => h("li", {class: "mono"}, f)))) : h("p", {class: "muted"}, "没有可恢复的文件。"),
+        h("p", {class: "muted small"}, "预览有时效，过期后需重新预览。"),
+        h("label", {class: "md-cp-confirm"}, check, h("span", {}, "我已核对清单，确认恢复到新目录")),
+        h("div", {class: "row md-cp-ops"}, go, h("button", {type: "button", onclick: () => show()}, "取消"))));
+    }
+    previewBtn.onclick = preview;
+    const commit = cp.commit ? String(cp.commit) : "";
+    return h("li", {class: "md-cp"},
+      h("div", {class: "row md-cp-head"}, h("span", {class: "pill"}, String(cp.stage || "恢复点")),
+        cp.task_id ? taskLink(cp.task_id.replace(/-final$/, ""), String(cp.task_id)) : null,
+        h("time", {class: "muted small"}, fmtTime(cp.created_at))),
+      fact("分支", cp.branch), commit ? h("div", {class: "md-fact"}, h("span", {}, "提交"), h("b", {class: "mono", title: commit}, commit.slice(0, 12))) : null,
+      cp.task_id ? h("div", {class: "row md-cp-ops"}, previewBtn) : null, box);
+  }
+
+  function checkpointsNode(row) {
+    const list = Array.isArray(row.checkpoints) ? row.checkpoints.filter((c) => c && typeof c === "object") : [];
+    return h("section", {class: "md-cps"}, h("h4", {}, "恢复点"),
+      h("p", {class: "muted small"}, "恢复只会导出到 Hub 私有的新目录，不会改动原项目。先预览，再勾选确认。"),
+      list.length ? h("ul", {class: "md-cp-list"}, list.map((cp) => checkpointItem(row.main_id, cp))) : h("p", {class: "muted"}, "还没有恢复点。"));
+  }
+
   function reportPanel(row) {
     const report = row.report;
-    if (!report || typeof report !== "object") return h("p", {class: "muted"}, "还没有交付报告。");
+    if (!report || typeof report !== "object") return h("div", {}, h("p", {class: "muted"}, "还没有交付报告。"), checkpointsNode(row));
     const intg = row.integration || report.integration;
     const done = report.completed === true && !(intg && intg.status === "failed") && !row.review_stale;
+    const summary = typeof report.summary === "string" ? report.summary : "";
     return h("article", {class: "card"},
       h("div", {class: "card-head"}, h("h3", {}, report.title || "交付报告"),
         h("span", {class: done ? "pill pill-ok" : "pill"}, done ? "已完成" : "未完成")),
+      metricsNode(report.metrics),
       statusLine(row), staleNode(row), integrationNode(intg, "当前轮集成检查"),
-      h("p", {class: "md-summary"}, report.summary || "没有摘要"));
+      h("div", {class: "row md-report-ops"}, summary ? h("button", {type: "button", onclick: () => copyText(summary, "完整报告")}, "复制完整报告") : null),
+      h("p", {class: "md-summary"}, summary || "没有摘要"),
+      checkpointsNode(row));
   }
 
   function panel(id, row, select, reload) {
@@ -510,5 +626,5 @@
 
   window.viewMainDetail = viewMainDetail;
   window.__mainDetailTest = {integrationNode, statusLine, nextInfo, reportPanel, testsPanel, changesPanel, reviewPanel,
-    acceptanceNode, staleNode, scheduleNode, layers, unitsPanel};
+    acceptanceNode, staleNode, scheduleNode, layers, unitsPanel, checkpointsNode, metricsNode};
 })();

@@ -237,3 +237,52 @@ async def test_planner_timeout_skips_supervisor(s):
     r = await finish(t["task_id"], s)
     assert r["status"] == "timeout" and "supervisor_id" not in r
     assert len(hub.list_tasks(s)) == 1
+
+
+async def test_delivery_from_planner_to_recovered_copy(s):
+    """跨模块验收。用独立 Git 仓库跑完整链，检查两个阶段、预览失效以及原项目保护。"""
+    from starlette.testclient import TestClient
+    from agent_hub import web
+
+    work = s.allowed_roots[0]
+    _git(work)
+    s.home.mkdir(exist_ok=True)
+    check = [sys.executable, "-B", "-c", "from new_file import x; assert x == 1"]
+    (s.home / "projects.json").write_text(json.dumps({str(work): {"tests": [check]}}))
+    mine = work / "用户笔记.txt"
+    mine.write_text("派发前")
+    main = hub.delegate("kiro", "WRITE 新文件", str(work), None, s, source="web",
+                        planner="codex", reviewer="claude")["task_id"]
+    planned = await finish(main, s)
+    assert "final_snapshot" not in planned
+    lead = planned["supervisor_id"]
+    completed = await finish(lead, s)
+    review = await finish(completed["review_id"], s)
+    assert "final_snapshot" not in review and review["verdict"]["verdict"] == "pass"
+    url = "/api/main-tasks/" + main
+    with TestClient(web.create_app("test", 8765), base_url="http://127.0.0.1:8765",
+                    headers={"Authorization": "Bearer test"}) as client:
+        detail = client.get(url).json()
+        assert detail["report"]["completed"] and detail["report"]["metrics"]
+        assert {pt["task_id"] for pt in detail["checkpoints"]} == {lead, lead + "-final"}
+        for point in (lead, lead + "-final"):
+            base = f"{url}/checkpoints/{point}"
+            preview = client.post(base + "/preview", json={})
+            assert preview.status_code == 200, preview.text
+            data = {"token": preview.json()["token"], "confirm": True}
+            mine.write_text("后续修改 " + point)
+            subprocess.run(["git", "-C", str(work), "add", "--", mine.name], check=True)
+            index = (work / ".git/index").read_bytes()
+            assert client.post(base + "/restore", json=data).status_code in (400, 409)
+            fresh = client.post(base + "/preview", json={}).json()
+            assert mine.name in fresh["files"]
+            data["token"] = fresh["token"]
+            response = client.post(base + "/restore", json=data)
+            assert response.status_code == 200, response.text
+            copy = Path(response.json()["path"])
+            assert copy.is_relative_to(s.home / "recovered")
+            assert (copy / mine.name).read_text() == "派发前"
+            assert (copy / "new_file.py").exists() == (point != lead)
+            assert mine.read_text() == "后续修改 " + point
+            assert (work / "new_file.py").exists()
+            assert (work / ".git/index").read_bytes() == index
