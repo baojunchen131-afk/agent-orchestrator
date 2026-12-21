@@ -24,7 +24,7 @@ _KEEP_RE = re.compile(r"[?？]|是否|允许|授权|批准|确认|同意|决定|
 _EMPTY = {"无", "没有", "暂无", "none"}
 # 验收结果块不是待办：Markdown 围栏，或 Kiro 渲染后独占一行的 hub_acceptance 紧跟 JSON
 _ACCEPT_FENCE_RE = re.compile(r"^[ \t]*```[ \t]*hub_acceptance[^\n]*\n.*?^[ \t]*```[ \t]*$", re.S | re.I | re.M)
-_ACCEPT_BARE_RE = re.compile(r"^[ \t]*hub_acceptance[ \t]*\n\s*(?=[{\[])", re.I | re.M)
+_ACCEPT_BARE_RE = re.compile(r"^[ \t]*hub_acceptance(?:[ \t]+json)?[ \t]*\n\s*(?=[{\[])", re.I | re.M)
 _DECODER = json.JSONDecoder()
 # “无”后紧接的一行说明：L1 问题已由主控归类为 self、不需要用户处理。整行须以此收尾
 _SELF_DONE_RE = re.compile(

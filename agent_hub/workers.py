@@ -367,6 +367,16 @@ def parse_output(worker: str, stdout: str) -> dict:
             from .issues import restore_kiro_blocks
             report = restore_kiro_blocks(text[idx:])
             return {"text": report.strip(), "extra": {"report_found": True}}
+        # Kiro 将最后一条独立回复的起始标记渲染为 “> ”。只接收尾部完整 JSON。
+        markers = list(re.finditer(r"(?im)^> (hub_acceptance(?:[ \t]+json)?[ \t]*\n)\s*(?=[{\[])", text))
+        if markers:
+            last = markers[-1]
+            try:
+                json.loads(text[last.end():])
+            except (ValueError, RecursionError):
+                pass
+            else:
+                text = text[:last.start()] + text[last.start(1):]
         return {"text": text, "extra": {"report_found": False}}
     if worker == "claude":
         try:

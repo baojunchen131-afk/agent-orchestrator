@@ -147,6 +147,8 @@ def test_evaluate_requires_every_item_with_evidence():
     bare = "## 结论\nhub_acceptance\n" + json.dumps({"items": [
         {"id": "A1", "passed": True, "evidence": "e"}, {"id": "A2", "passed": True, "evidence": "e"}]})
     assert acceptance.evaluate(acc, bare)[1] == ""
+    assert acceptance.evaluate(acc, bare.replace("hub_acceptance","hub_acceptance JSON"))[1] == ""
+    assert acceptance.evaluate(acc, bare.replace("hub_acceptance","hub_acceptance example"))[1]
 
 
 def test_review_prompt_includes_checklist_and_evidence(tmp_path):
@@ -416,3 +418,12 @@ async def test_schedule_key_only_for_mcp_children_and_unique_per_parent(s, monke
     assert _meta(t3["task_id"], s)["schedule_key"] == "N1"
     for tid in (plain["task_id"], t2["task_id"], t3["task_id"]):
         await _finish(tid, s)
+
+
+def test_kiro_rendered_acceptance_preserves_other_text():
+    from agent_hub import workers, decisions
+    raw = '待确认事项\n> hub_acceptance JSON\n\033[0m{"items":[{"id":"A1","passed":true,"evidence":"检查完成"}]}\n'
+    report = workers.parse_output("kiro", raw)["text"]
+    assert not acceptance.evaluate(acceptance.freeze(["检查"]), report)[1]
+    assert decisions._strip_acceptance(report).strip() == "待确认事项"
+    assert not acceptance.parse(workers.parse_output("kiro",raw+"未完成")["text"])

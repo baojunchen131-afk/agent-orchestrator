@@ -14,7 +14,7 @@ MAX_TEXT = 2000
 MAX_EVIDENCE = 4000
 _FENCE_RE = re.compile(r"```[ \t]*hub_acceptance[^\n]*\n(.*?)```", re.S | re.I)
 # Kiro 渲染 Markdown 时会去掉围栏，只剩独占一行的标记和后面的 JSON
-_BARE_RE = re.compile(r"(?im)^[ \t]*hub_acceptance[ \t]*\n\s*(?=[{\[])")
+_BARE_RE = re.compile(r"(?im)^[ \t]*hub_acceptance(?:[ \t]+json)?[ \t]*\n\s*(?=[{\[])")
 
 
 class AcceptanceError(ValueError):
