@@ -28,4 +28,10 @@ def brief(row, records, report):
     text = f"主任务 {row['main_id']} · {row['prompt'][:130]}\n测试{report['test']}，终审{report['review']}。"
     if not report["completed"]:
         text += "\n未完成 · " + str(why or row.get("state"))[:250]
+    issues = [i for i in review.get("review_issues") or [] if isinstance(i, dict) and i.get("problem")]
+    if issues and not review.get("review_stale"):
+        for i in issues[:5]:
+            text += f"\n[{i.get('severity', '-')}] {i.get('file') or '项目'}:{i.get('line') or '-'} {str(i['problem'])[:180]}"
+        if len(issues) > 5:
+            text += f"\n另有 {len(issues)-5} 项，详见审查 {row.get('review_id')}"
     report["brief"] = text

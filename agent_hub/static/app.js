@@ -508,7 +508,7 @@ function viewTask(taskId) {
     const rerunBtn = t.review_of
       ? (t.review_of ? h("a", { class: "btn", href: `#/tasks/${encodeURIComponent(t.review_of)}` }, "打开被审查的主控任务") : null)
       : t.status !== "running"
-      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify(t.role === "planner" && t.stage ? { worker: t.stage.worker, planner: t.worker, reviewer: t.stage.reviewer, preferred_worker: t.stage.preferred_worker, economy: t.stage.economy, saver: t.stage.saver, prompt: t.prompt, cwd: t.cwd, timeout_s: t.stage.timeout_s } : { worker: t.role === "worker" && t.parent_id ? (t.worker === "kiro" ? "kiro-worker" : t.worker) : t.requested || t.worker, planner: t.planner || "none", reviewer: t.reviewer, preferred_worker:t.preferred_worker, economy: t.economy, saver: t.saver, prompt: t.prompt, cwd: t.project || t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
+      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify(t.role === "planner" && t.stage ? { worker: t.stage.worker, planner: t.worker, reviewer: t.stage.reviewer, preferred_worker: t.stage.preferred_worker, economy: t.stage.economy, saver: t.stage.saver, prompt: t.prompt, cwd: t.cwd, timeout_s: t.stage.timeout_s } : { worker: t.role === "worker" && t.parent_id ? (t.worker === "kiro" ? "kiro-worker" : t.worker) : t.requested || t.worker, planner: t.planner || "none", reviewer: t.reviewer, preferred_worker:t.preferred_worker, economy: t.economy, saver: t.role === "lead" && t.saver, prompt: t.prompt, cwd: t.project || t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
     head.replaceChildren(
       h("div", { class: "page-head" },
         h("div", {}, h("div", { class: "row" }, workerTag(t.worker), deliveryBadge(t)),
@@ -775,7 +775,7 @@ async function viewNew() {
       economy.disabled = false;
     }
   };
-  saver.addEventListener("change", () => { syncSaver(); syncSeg(); });
+  saver.addEventListener("change", () => { syncSaver(); sync(); syncSeg(); });
   // 可选的规划阶段：规划者只读输出执行计划后退出，Hub 再启动上面选的主控作为监工
   const planner = h("select", {}, h("option", {value:"none"}, "不规划（单阶段，原模式）"),
     h("option", {value:"codex"}, "Codex（只读规划）"), h("option", {value:"claude"}, "claude-bailian（只读规划）"),
@@ -893,8 +893,8 @@ async function viewNew() {
       h("details", { class: "adv" }, h("summary", {}, "更多选项"),
         h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "超时（秒）")), timeout, h("div", { class: "hint" }, `上限 ${maxTimeout}`))),
       h("div", { class: "form-foot" }, scopeNote, h("span", { class: "spacer" }), submit)));
-  sync();
   syncSaver();
+  sync();
   syncSeg();  // 草稿恢复时锁定选项
   worker.addEventListener("change", loadDirs);  // 不同 worker 能用的目录不同（Kiro 可能允许运行目录）
   loadDirs();
