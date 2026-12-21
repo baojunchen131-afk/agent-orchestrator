@@ -184,19 +184,59 @@ async def task_create(request, settings):
         if controller not in ("kiro", "codex", "claude", "claude-bailian", "auto", "random"):
             raise hub.HubError("未知主控")
         worker = controller if controller in ("kiro", "auto", "random") else controller + "-lead"
+    extra = {}
+    acceptance = _acceptance(data.get("acceptance"))
+    if acceptance:
+        extra["acceptance"] = acceptance
     return hub.delegate(
         worker, str(data.get("prompt", "")), str(data.get("cwd", "")),
         timeout, settings, source="web", reviewer=data.get("reviewer", "auto"), economy=data.get("economy", False),
-        preferred_worker=data.get("preferred_worker", "auto"), planner=data.get("planner") or "none",
+        preferred_worker=data.get("preferred_worker", "auto"), planner=data.get("planner") or "none", **extra,
     )
+
+
+MAX_ACCEPTANCE = 50
+MAX_ACCEPTANCE_TEXT = 500
+
+
+def _acceptance(value) -> list[str]:
+    """逐行验收清单：去掉空行，校验类型与长度。"""
+    if value in (None, ""):
+        return []
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise hub.HubError("acceptance 必须是字符串数组")
+    items = [x.strip() for x in value if x.strip()]
+    if len(items) > MAX_ACCEPTANCE:
+        raise hub.HubError(f"验收项最多 {MAX_ACCEPTANCE} 条")
+    if any(len(x) > MAX_ACCEPTANCE_TEXT for x in items):
+        raise hub.HubError(f"单条验收项最多 {MAX_ACCEPTANCE_TEXT} 字")
+    return items
 
 
 @handler
 async def task_continue(request, settings):
     data = await _json(request)
     timeout = data.get("timeout_s")
+    extra = {}
+    if data.get("acceptance") is not None:  # 只有修改清单时前端才传
+        reason = data.get("acceptance_reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise hub.HubError("修改验收清单必须填写原因")
+        if len(reason) > MAX_ACCEPTANCE_TEXT:
+            raise hub.HubError(f"修改原因最多 {MAX_ACCEPTANCE_TEXT} 字")
+        extra = {"acceptance": _acceptance(data["acceptance"]), "acceptance_reason": reason.strip()}
     return hub.continue_task(request.path_params["task_id"], str(data.get("prompt", "")),
-                             int(timeout) if timeout not in (None, "") else None, settings)
+                             int(timeout) if timeout not in (None, "") else None, settings, **extra)
+
+
+@handler
+async def schedule_priority(request, settings):
+    data = await _json(request)
+    priority = data.get("priority")
+    if not isinstance(priority, int) or isinstance(priority, bool) or abs(priority) > 1_000_000:
+        raise hub.HubError("priority 必须是 -1000000 到 1000000 之间的整数")
+    node_id = request.path_params["node_id"]
+    return await asyncio.to_thread(main_detail.prioritize, settings, request.path_params["main_id"], node_id, priority)
 
 
 @handler
@@ -336,6 +376,7 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/decisions", inbox, methods=["GET"]),
         Route("/api/decisions/{decision_id}/responses", respond, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/archive", main_archive, methods=["POST"]),
+        Route("/api/main-tasks/{main_id}/schedule/{node_id}/priority", schedule_priority, methods=["POST"]),
         Route("/api/tasks", task_list, methods=["GET"]),
         Route("/api/tasks", task_create, methods=["POST"]),
         Route("/api/tasks/{task_id}", task_detail),

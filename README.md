@@ -375,6 +375,11 @@ uv run pytest -q
 
 主控合并子任务后，Hub 依次检查 Git 分支、合并冲突和文件差异，运行 projects.json 中的 build 和 tests（全量测试）。Hub 复查仓库状态后再交独立裁判做交叉审查。任一步失败都不能标记完成，未合入的改动保留在原分支。没有独立裁判时标为“未终审”。主任务详情展示每一步的证据。规则与字段见 [docs/integration.md](docs/integration.md)。
 
+### C1 调度与 C5 验收
+
+- C1 调度：主控用 MCP `schedule_tasks(tasks, wait_s)` 提交依赖图。调用在 `wait_s` 内没结束就返回当前进度，主控须用空参数续调，直到返回 done。主任务详情的“任务分解”页按层展示调度图，同一主控下排队中的节点可调优先级或插队，运行中的不抢占。详见 [docs/scheduler.md](docs/scheduler.md)。
+- C5 验收：单阶段模式在派发或继续时显式填写验收清单，修改清单须写原因并生成新版本。双阶段模式由规划者产出清单，计划校验后冻结，主控不能自行降低标准。主控逐项给出初审证据，独立裁判终审；证据版本与当前清单不符不计入本轮。代码变化后裁判结论标为过期（`review_stale`），即使原结论为通过也不能完成，需重新审查。详见 [docs/acceptance.md](docs/acceptance.md)。
+
 ### 并行子任务
 
 在 Hub 启动的 Kiro 会话里，使用 `delegate_task(worker="dsh", prompt="修改 src/main.py", cwd="<主控仓库根目录>", isolate=true)`。无需开启项目级 worktree。Hub 统一处理两层工作树：

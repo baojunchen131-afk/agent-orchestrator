@@ -43,6 +43,22 @@ async function api(path, opts = {}) {
   return data;
 }
 
+// 逐行验收清单：每行一项，去掉空行
+function acceptanceLines(text) {
+  return String(text || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+}
+function acceptanceTexts(acc) {
+  return Array.isArray(acc && acc.items) ? acc.items.map((i) => String((i && i.text) || "").trim()).filter(Boolean) : [];
+}
+// 继续主控时的请求体：清单有修改才带 acceptance 与原因；无修改不传
+function continueBody(prompt, original, text, reason) {
+  const body = { prompt };
+  const next = acceptanceLines(text);
+  if (next.length === original.length && next.every((x, i) => x === original[i])) return body;
+  if (!String(reason || "").trim()) throw new Error("修改验收清单须填写原因");
+  return { ...body, acceptance: next, acceptance_reason: String(reason).trim() };
+}
+
 let toastTimer;
 function toast(msg, isError) {
   const el = document.getElementById("toast");
@@ -451,10 +467,18 @@ function viewTask(taskId) {
   const repoCard = h("div", { class: "card danger-card", hidden: true });
   // 继续任务：在原 Kiro 会话上追加要求，Kiro 保留之前读过的代码和做过的事
   const contText = h("textarea", { rows: 4, placeholder: "可选：补充要求。留空则让 Kiro 接着完成上一轮没做完的工作。" });
+  const contAcc = h("textarea", { rows: 4, class: "mono", placeholder: "每行一条验收项；不改则沿用当前清单" });
+  const contReason = h("input", { class: "full", placeholder: "修改清单的原因（修改时必填）" });
+  const contAccBox = h("div", { class: "field", hidden: true },
+    h("div", { class: "field-head" }, h("label", {}, "验收清单（可选，逐行）")), contAcc,
+    h("div", { class: "field-head" }, h("label", {}, "修改原因")), contReason,
+    h("div", { class: "hint" }, "未修改清单时不会提交清单和原因。"));
+  let contOriginal = [];
   const contSubmit = h("button", { class: "primary", onclick: async () => {
     contSubmit.disabled = true;
     try {
-      const r = await api(`/api/tasks/${encodeURIComponent(taskId)}/continue`, { method: "POST", body: { prompt: contText.value } });
+      const body = contAccBox.hidden ? { prompt: contText.value } : continueBody(contText.value, contOriginal, contAcc.value, contReason.value);
+      const r = await api(`/api/tasks/${encodeURIComponent(taskId)}/continue`, { method: "POST", body });
       toast("已继续：" + r.task_id);
       location.hash = `#/tasks/${encodeURIComponent(r.task_id)}`;
     } catch (e) { toast(e.message, true); contSubmit.disabled = false; }
@@ -462,11 +486,16 @@ function viewTask(taskId) {
   const contBox = h("div", { class: "card", hidden: true },
     h("h3", {}, "继续这个任务"),
     h("p", { class: "muted section-desc" }, "将使用原工作目录和会话继续执行。"),
-    contText, h("div", { class: "form-foot" }, h("span", { class: "spacer" }), contSubmit));
+    contText, contAccBox, h("div", { class: "form-foot" }, h("span", { class: "spacer" }), contSubmit));
   let offsets = { stdout: 0, stderr: 0 }, lastStatus = null;
   app.append(h("p", { class: "back" }, h("a", { href: "#/tasks" }, "← 任务列表")), head, body);
 
   const renderHead = (t) => {
+    if (t.role === "lead" && contAccBox.hidden) {  // 只在首次渲染时填入，避免覆盖用户输入
+      contOriginal = acceptanceTexts(t.acceptance);
+      contAcc.value = contOriginal.join("\n");
+      contAccBox.hidden = false;
+    }
     const cancelBtn = t.status === "running"
       ? h("button", { class: "danger", onclick: async (ev) => {
           if (!confirm("确定取消这个任务？worker 进程会被终止。")) return;
@@ -785,9 +814,14 @@ async function viewNew() {
   };
   const prompt = h("textarea", { rows: 14, class: "mono" }, draft.prompt || "");
   const promptHint = h("span", {});
+  const acceptance = h("textarea", { rows: 4, class: "mono", placeholder: "可选：每行一条验收项，例如\n列表页支持按目录筛选\n新增测试通过" },
+    Array.isArray(draft.acceptance) ? draft.acceptance.join("\n") : "");
+  const acceptanceField = h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "验收清单（可选，逐行）")),
+    acceptance, h("div", { class: "hint" }, "主控按清单逐项给出证据，独立审查另行终审。空行会被忽略。"));
   const cwdLabel = h("span", {});
   const sync = () => {
     policies.hidden = !isLead();
+    acceptanceField.hidden = !isLead();
     const k = isLead() ? "kiro" : "other";
     prompt.placeholder = PH[k];
     promptHint.textContent = HINT[k];
@@ -810,7 +844,10 @@ async function viewNew() {
   const submit = h("button", { class: "primary", onclick: async () => {
     submit.disabled = true;
     try {
-      const r = await api("/api/tasks", { method: "POST", body: { worker: target(), preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", planner:isLead() ? planner.value : "none", economy:isLead() && economy.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_s: timeout.value === "" ? null : Number(timeout.value) } });
+      const body = { worker: target(), preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", planner:isLead() ? planner.value : "none", economy:isLead() && economy.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_s: timeout.value === "" ? null : Number(timeout.value) };
+      const items = isLead() ? acceptanceLines(acceptance.value) : [];
+      if (items.length) body.acceptance = items;
+      const r = await api("/api/tasks", { method: "POST", body });
       toast("已派发：" + r.task_id);
       location.hash = `#/tasks/${encodeURIComponent(r.task_id)}`;
     } catch (e) { toast(e.message, true); submit.disabled = false; }
@@ -825,6 +862,7 @@ async function viewNew() {
           h("button", { class: "link", type: "button", onclick: (ev) => { ev.preventDefault(); loadDirs(); } }, "刷新")),
         cwdSel, cwd, cwdInfo),
       h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "任务内容")), prompt, h("div", { class: "hint" }, promptHint)),
+      acceptanceField,
       h("details", { class: "adv" }, h("summary", {}, "更多选项"),
         h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "超时（秒）")), timeout, h("div", { class: "hint" }, `上限 ${maxTimeout}`))),
       h("div", { class: "form-foot" }, scopeNote, h("span", { class: "spacer" }), submit)));

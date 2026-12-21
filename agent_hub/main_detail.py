@@ -61,6 +61,19 @@ def integration(result):
             "error": _text(data.get("error"), 500)}
 
 
+def stale(result):
+    """独立审查 result.review_stale 非空表示代码已变、结论过期，返回原因；否则返回空串。"""
+    raw = (result or {}).get("review_stale")
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        return raw.strip()[:500] or "代码已变更"
+    if isinstance(raw, dict):
+        why = next((raw[k] for k in ("reason", "message", "detail") if isinstance(raw.get(k), str) and raw[k].strip()), "")
+        return why.strip()[:500] or json.dumps(raw, ensure_ascii=False)[:500]
+    return "代码已变更" if raw is True else str(raw)[:500]
+
+
 def _evidence(root, attempt, meta, result):
     tid = attempt["task_id"]
     verdict = {}
@@ -79,11 +92,13 @@ def _evidence(root, attempt, meta, result):
         "cwd": meta.get("cwd"), "git_base": meta.get("git_base"),
         "branch": f"agent/{tid}" if meta.get("isolated_child") else (meta.get("snapshot") or {}).get("branch"),
         "files": result.get("review_files") or result.get("changed_files", []), "verdict": result.get("verdict_value"),
-        "issues": issues, "summary": verdict.get("summary", ""), "integration": integration(result),
+        "stale": stale(result) if attempt["role"] == "review" else "", "issues": issues, "summary": verdict.get("summary", ""), "integration": integration(result),
     }
 
 
 def _review_text(row, review):
+    if row.get("review_stale"):
+        return "结论已过期（" + row["review_stale"] + "），需重新审查"
     verdict = review.get("verdict_value")
     if verdict == "pass":
         return "通过"
@@ -98,7 +113,7 @@ def _report(row, records, intg=None):
     current = records.get(row["current_id"], ({}, {}))[1]
     review = records.get(row.get("review_id"), ({}, {}))[1]
     progress = row["progress"]
-    done = row["state"] == "completed"
+    done = row["state"] == "completed" and not row.get("review_stale")
     test = {"passed": "通过", "failed": "未通过"}.get(current.get("validation"), "未确认")
     verdict = _review_text(row, review)
     lines = [row["prompt"], f"执行记录 {len(records)} 条，涉及 {len(row['units'])} 个逻辑子任务。"]
@@ -114,9 +129,103 @@ def _report(row, records, intg=None):
     if row["needs_attention"]:
         lines.append("有待答复的事项，请在人工决策中处理。")
     if row.get("error") or row.get("review_skipped"):
-        lines.append(row["error"] or row["review_skipped"])
+        lines.append(row.get("error") or row["review_skipped"])
     return {"title": "交付完成" if done else "当前交付进展", "completed": done, "summary": "\n".join(lines),
             "test": test, "review": verdict, "integration": intg}
+
+
+def _int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _acceptance_version(tid, meta, result):
+    """规范化一轮主控的验收清单与逐项证据；没有清单返回 None。"""
+    data = meta.get("acceptance")
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return None
+    got = result.get("acceptance") if isinstance(result.get("acceptance"), dict) else {}
+    checked = {}
+    for item in got.get("items") if isinstance(got.get("items"), list) else []:
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
+            checked[item["id"]] = item
+    version = _int(data.get("version"))
+    got_version = _int(got.get("version"))
+    # 证据声明的版本与清单版本不同，不能算作本轮逐项结论
+    mismatch = got_version is not None and version is not None and got_version != version
+    items = []
+    for item in data["items"][:100]:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        res = checked.get(item["id"], {})
+        passed = res.get("passed") if isinstance(res.get("passed"), bool) else None
+        if mismatch:
+            passed = None
+        items.append({"id": item["id"][:80], "text": _text(item.get("text"), 2000), "passed": passed,
+                      "evidence": "" if mismatch else _text(res.get("evidence"), 2000)})
+    return {"task_id": tid, "version": version, "reason": _text(data.get("reason"), 2000),
+            "reported": bool(checked) and not mismatch, "items": items,
+            "evidence_version": got_version if mismatch else None}
+
+
+def _acceptance(row, records):
+    versions = [v for a in row["attempts"] if a["role"] == "lead"
+                for v in [_acceptance_version(a["task_id"], *records.get(a["task_id"], ({}, {})))] if v]
+    if not versions:
+        return None
+    current = next((v for v in versions if v["task_id"] == row["current_id"]), versions[-1])
+    return {"current": current, "history": [v for v in versions if v is not current][::-1]}
+
+
+SCHEDULE_STATES = ("queued", "running", "succeeded", "failed", "blocked")
+
+
+def _owner(row):
+    current = next((a for a in row["attempts"] if a["task_id"] == row.get("current_id")), None)
+    return current["task_id"] if current and current["role"] == "lead" else row.get("lead_id")
+
+
+def _schedule_view(raw, owner):
+    nodes = []
+    for n in (raw or {}).get("nodes") if isinstance((raw or {}).get("nodes"), list) else []:
+        if not isinstance(n, dict) or not isinstance(n.get("id"), str):
+            continue
+        prio = n.get("priority")
+        deps = n.get("depends_on") if isinstance(n.get("depends_on"), list) else []
+        nodes.append({"id": n["id"][:120], "prompt": _text(n.get("prompt"), 1000),
+                      "priority": prio if isinstance(prio, int) and not isinstance(prio, bool) else 0,
+                      "depends_on": [d[:120] for d in deps if isinstance(d, str)],
+                      "status": n.get("status") if n.get("status") in SCHEDULE_STATES else "blocked",
+                      "task_id": n.get("task_id") if isinstance(n.get("task_id"), str) else None,
+                      "error": _text(n.get("error"), 500)})
+    return {"owner": owner, "nodes": nodes}
+
+
+def _schedule(root, row):
+    """当前主控目录有 schedule.json 时才导入调度器；旧记录返回 None。"""
+    owner = _owner(row)
+    if not owner or not (root / owner / "schedule.json").is_file():
+        return None
+    try:
+        from . import scheduler
+        return _schedule_view(scheduler.view(root / owner), owner)
+    except Exception as exc:  # noqa: BLE001 调度视图失败不影响详情其余部分
+        return {"owner": owner, "nodes": [], "error": "调度视图不可用：" + str(exc)[:200]}
+
+
+def prioritize(settings, main_id, node_id, priority):
+    """调整当前主控排队节点的优先级，返回新视图。"""
+    row = find(settings, main_id)
+    owner = _owner(row)
+    if not owner or not (settings.home / "tasks" / owner / "schedule.json").is_file():
+        raise hub.HubError("当前主控没有调度图")
+    from . import scheduler
+    view = _schedule_view(scheduler.view(settings.home / "tasks" / owner), owner)
+    node = next((n for n in view["nodes"] if n["id"] == node_id), None)
+    if node is None:
+        raise hub.HubError("调度节点不存在")
+    if node["status"] != "queued":
+        raise hub.HubError("只能调整排队中的节点")
+    return _schedule_view(scheduler.prioritize(settings, owner, node_id, priority), owner)
 
 
 def build(settings, main_id):
@@ -135,13 +244,20 @@ def build(settings, main_id):
     events.sort(key=lambda e: e["at"])
     intg = integration(records.get(row["current_id"], ({}, {}))[1])
     row = {**row, "integration": intg}
+    why = stale(records.get(row.get("review_id"), ({}, {}))[1])
+    if why:
+        row["review_stale"] = why
+        row["error"] = row.get("error") or "独立审查结论已过期：" + why
+        if row["state"] == "completed":
+            row.update(state="abnormal", delivery="unverified")
     if intg and intg["status"] == "failed":
         reason = intg["error"] or next((c["name"] + "未通过" for c in intg["checks"] if c["status"] == "failed"), "")
         row["error"] = row.get("error") or "当前轮集成检查未通过" + ("：" + reason if reason else "")
         if row["state"] == "completed":
             row.update(state="abnormal", delivery="failed")
     return {**row, "plan": _plan(root, row, records), "events": events, "evidence": evidence,
-            "decisions": decisions, "report": _report(row, records, intg)}
+            "decisions": decisions, "report": _report(row, records, intg),
+            "acceptance": _acceptance(row, records), "schedule": _schedule(root, row)}
 
 
 def page(settings, main_id, cursor="", limit=50):

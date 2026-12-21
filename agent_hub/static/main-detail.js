@@ -36,7 +36,115 @@
         h("ul", {class: "md-files"}, files.map((f) => h("li", {class: "mono"}, String(f))))) : h("div", {class: "muted small"}, "没有差异文件"));
   }
 
+  const NODE = {queued: ["排队", ""], running: ["运行中", "pill-warn"], succeeded: ["成功", "pill-ok"],
+    failed: ["失败", "pill-bad"], blocked: ["阻塞", "pill-bad"]};
+
+  function itemPill(item, reported) {
+    if (item.passed === true) return h("span", {class: "pill pill-ok"}, "初审通过");
+    if (item.passed === false) return h("span", {class: "pill pill-bad"}, "初审未通过");
+    return h("span", {class: "pill pill-warn"}, reported ? "缺少证据" : "初审缺失");
+  }
+
+  function acceptanceVersion(v, current) {
+    const items = Array.isArray(v.items) ? v.items : [];
+    const passed = items.filter((i) => i.passed === true).length;
+    return h("section", {class: "md-acc" + (current ? " current" : "")},
+      h("div", {class: "row"}, h("b", {}, (current ? "当前" : "历史") + "清单" + (v.version !== null && v.version !== undefined ? " v" + v.version : "")),
+        h("span", {class: "muted small"}, "初审 " + passed + "/" + items.length + " 项通过"),
+        v.task_id ? taskLink(v.task_id, v.task_id) : null),
+      v.reason ? h("p", {class: "muted small"}, "修改原因：" + v.reason) : null,
+      v.evidence_version !== null && v.evidence_version !== undefined
+        ? h("p", {class: "warn small"}, "证据属于清单 v" + v.evidence_version + "，与本版本不符，不计入本轮结论。") : null,
+      items.length ? h("ol", {class: "md-acc-items"}, items.map((i) => h("li", {},
+        h("div", {class: "md-acc-head"}, itemPill(i, v.reported), h("span", {}, String(i.text || i.id || ""))),
+        i.evidence ? h("pre", {class: "evidence"}, String(i.evidence)) : null))) : h("p", {class: "muted"}, "清单为空。"));
+  }
+
+  function acceptanceNode(row) {
+    const acc = row.acceptance;
+    if (!acc || !acc.current) return null;
+    const history = Array.isArray(acc.history) ? acc.history : [];
+    return h("div", {class: "card"},
+      h("h3", {}, "验收清单"),
+      staleNode(row),
+      h("p", {class: "muted small"}, "初审是主控按清单自查的逐项证据；独立终审由另一模型审查，当前：" + reviewText(row) + "。初审通过不等于终审通过。"),
+      acceptanceVersion(acc.current, true),
+      history.length ? h("details", {}, h("summary", {}, "历史版本 " + history.length + " 个"), history.map((v) => acceptanceVersion(v, false))) : null);
+  }
+
+  // 按依赖分层：没有依赖的在第 1 层，其余排在所有依赖之后；环或缺失依赖放到最后一层
+  function layers(nodes) {
+    const ids = new Map(nodes.map((n) => [n.id, n]));
+    const depth = new Map();
+    const visit = (n, seen) => {
+      if (depth.has(n.id)) return depth.get(n.id);
+      if (seen.has(n.id)) return Infinity;
+      seen.add(n.id);
+      let d = 0;
+      for (const dep of n.depends_on || []) d = Math.max(d, ids.has(dep) ? visit(ids.get(dep), seen) + 1 : Infinity);
+      seen.delete(n.id);
+      depth.set(n.id, d);
+      return d;
+    };
+    nodes.forEach((n) => visit(n, new Set()));
+    const finite = [...depth.values()].filter(Number.isFinite);
+    const last = finite.length ? Math.max(...finite) + 1 : 0;
+    const out = [];
+    for (const n of nodes) {
+      const d = Number.isFinite(depth.get(n.id)) ? depth.get(n.id) : last;
+      (out[d] = out[d] || []).push(n);
+    }
+    return out.filter(Boolean).map((l) => l.sort((a, b) => (b.priority || 0) - (a.priority || 0) || String(a.id).localeCompare(String(b.id))));
+  }
+
+  async function setPriority(mainId, nodeId, priority, reload) {
+    try {
+      await api("/api/main-tasks/" + encodeURIComponent(mainId) + "/schedule/" + encodeURIComponent(nodeId) + "/priority",
+        {method: "POST", body: {priority}});
+      if (typeof toast === "function") toast("已调整优先级");
+    } catch (e) {
+      if (typeof toast === "function") toast(e.message, true);
+    }
+    reload();
+  }
+
+  function scheduleNode(row, reload) {
+    const sch = row.schedule;
+    if (!sch) return null;
+    const nodes = Array.isArray(sch.nodes) ? sch.nodes : [];
+    const top = Math.max(0, ...nodes.filter((n) => n.status === "queued").map((n) => n.priority || 0));
+    const nodeCard = (n) => {
+      const [label, cls] = NODE[n.status] || ["未知", ""];
+      const input = h("input", {type: "number", step: "1", value: String(n.priority || 0), "aria-label": "优先级 " + n.id});
+      return h("li", {class: "md-node"},
+        h("div", {class: "row"}, h("span", {class: "pill" + (cls ? " " + cls : "")}, label), h("b", {class: "mono"}, String(n.id)),
+          h("span", {class: "muted small"}, "优先级 " + (n.priority || 0)), n.task_id ? taskLink(n.task_id, "执行") : null),
+        n.prompt ? h("div", {class: "small md-node-prompt"}, String(n.prompt)) : null,
+        (n.depends_on || []).length ? h("div", {class: "muted small"}, "依赖 " + n.depends_on.map(String).join("、")) : null,
+        n.error ? h("div", {class: "warn small"}, String(n.error)) : null,
+        n.status === "queued" ? h("div", {class: "row md-node-ops"}, input,
+          h("button", {type: "button", onclick: () => {
+            const v = Number(input.value);
+            if (!Number.isInteger(v)) { if (typeof toast === "function") toast("优先级须为整数", true); return; }
+            setPriority(row.main_id, n.id, v, reload);
+          }}, "设定优先级"),
+          h("button", {type: "button", class: "primary", onclick: () => setPriority(row.main_id, n.id, top + 1, reload)}, "插队")) : null);
+    };
+    return h("div", {class: "card"},
+      h("h3", {}, "调度依赖图"),
+      h("p", {class: "muted small"}, "按依赖分层，同层按优先级从高到低；只有排队中的节点能调整，数值越大越先执行。"),
+      sch.error ? h("p", {class: "warn"}, String(sch.error)) : null,
+      nodes.length ? h("ol", {class: "md-layers"}, layers(nodes).map((layer, i) => h("li", {},
+        h("div", {class: "muted small"}, "第 " + (i + 1) + " 层"), h("ul", {class: "md-nodes"}, layer.map(nodeCard)))))
+        : h("p", {class: "muted"}, "调度图没有节点。"));
+  }
+
+  function staleNode(row) {
+    return row.review_stale ? h("p", {class: "warn md-stale"}, "独立审查结论已过期：" + row.review_stale + "。代码已变更，需重新审查，不能算完成。") : null;
+  }
+
   function reviewText(row) {
+    if (row.review_stale) return "结论已过期（" + row.review_stale + "），需重新审查";
     if (row.report && row.report.review) return row.report.review;
     const ev = (row.evidence || []).find((e) => e.role === "review" && e.task_id === row.review_id);
     if (ev && ev.verdict === "pass") return "通过";
@@ -89,6 +197,7 @@
       return ["", "答复已保存，等待主控接收。"];
     if (row.needs_attention || row.delivery === "needs_human" || row.state === "attention")
       return ["attention", "有事项等你决定。" + (running ? "另有 " + running + " 项仍在执行。" : "")];
+    if (row.review_stale) return ["bad", "独立审查结论已过期：" + row.review_stale + "。需重新审查，不能算完成。"];
     if (row.integration && row.integration.status === "failed")
       return ["bad", "当前轮集成检查未通过，不能算完成。" + (row.integration.error || "")];
     if (row.delivery === "validating" || row.state === "validating") return ["", "等待约定测试结束。"];
@@ -166,6 +275,7 @@
 
   function verdictPill(e) {
     const raw = e.verdict && typeof e.verdict === "object" ? e.verdict.verdict : e.verdict;
+    if (e.stale) return h("span", {class: "pill pill-warn"}, "结论已过期");
     if (!raw) return null;
     const ok = raw === "pass", bad = raw === "fail";
     return h("span", {class: "pill" + (ok ? " pill-ok" : bad ? " pill-bad" : "")}, ok ? "通过" : bad ? "驳回" : String(raw));
@@ -198,7 +308,7 @@
       h("div", {class: "card"}, h("h3", {}, "时间线"), timeline(row.events)));
   }
 
-  function unitsPanel(row) {
+  function unitsPanel(row, reload) {
     const by = new Map();
     for (const a of row.attempts || []) {
       if (!a.unit_id) continue;
@@ -228,6 +338,7 @@
         older.length ? h("details", {}, h("summary", {}, "更早 " + older.length + " 次"), older.map(attemptLine)) : null);
     });
     return h("div", {},
+      scheduleNode(row, reload),
       units.length ? h("div", {class: "unit-grid"}, cards) : h("p", {class: "muted"}, row.direct ? "直接执行，没有拆分子任务。" : "尚未拆分子任务。"),
       controls.length ? h("details", {class: "card"}, h("summary", {}, "规划、主控与审查 · " + controls.length), controls.map(attemptLine)) : null);
   }
@@ -260,10 +371,11 @@
   function testsPanel(row) {
     const rows = (row.evidence || []).filter((e) => e.validation || e.validation_tail || e.integration);
     const note = row.delivery === "validating" || row.state === "validating" ? h("p", {}, "约定测试正在运行。") : null;
-    const head = h("div", {class: "card"}, statusLine(row), integrationNode(row.integration, "当前轮集成检查"));
-    if (!rows.length) return h("div", {}, note, head, h("p", {class: "muted"}, "还没有测试记录。"));
+    const head = h("div", {class: "card"}, statusLine(row), staleNode(row), integrationNode(row.integration, "当前轮集成检查"));
+    const acc = acceptanceNode(row);
+    if (!rows.length) return h("div", {}, note, head, acc, h("p", {class: "muted"}, "还没有测试记录。"));
     const text = {passed: "通过", failed: "未通过"};
-    return h("div", {}, note, head, rows.map((e) => h("section", {class: "card"}, evHead(e),
+    return h("div", {}, note, head, acc, rows.map((e) => h("section", {class: "card"}, evHead(e),
       h("p", {}, "测试结果：", e.validation ? (text[e.validation] || String(e.validation)) : "无结论"),
       e.task_id !== row.current_id ? integrationNode(e.integration, "集成检查（历史轮次）") : null,
       e.error ? h("p", {class: "warn"}, e.error) : null,
@@ -275,12 +387,13 @@
     const attempts = (row.attempts || []).filter((a) => a.role === "review" && !evidence.some((e) => e.task_id === a.task_id));
     if (!evidence.length && !attempts.length && !row.review_id && !row.review_skipped)
       return h("div", {}, h("div", {class: "card"}, statusLine(row)), h("p", {class: "muted"}, "还没有审查记录，独立审查未终审。"));
-    return h("div", {}, h("div", {class: "card"}, statusLine(row)),
+    return h("div", {}, h("div", {class: "card"}, statusLine(row), staleNode(row)),
       row.review_skipped ? h("p", {class: "card"}, "未终审：", row.review_skipped) : null,
       row.review_id ? h("p", {}, taskLink(row.review_id, "当前审查任务")) : null,
       evidence.map((e) => {
         const issues = issuesOf(e);
         return h("section", {class: "card"}, evHead(e), verdictPill(e),
+          e.stale ? h("p", {class: "warn"}, "代码已变更，此结论已过期：" + e.stale) : null,
           e.summary ? h("p", {}, e.summary) : null,
           e.review_skipped ? h("p", {class: "muted"}, "未审查：" + e.review_skipped) : null,
           e.error ? h("p", {class: "warn"}, e.error) : null,
@@ -307,17 +420,17 @@
     const report = row.report;
     if (!report || typeof report !== "object") return h("p", {class: "muted"}, "还没有交付报告。");
     const intg = row.integration || report.integration;
-    const done = report.completed === true && !(intg && intg.status === "failed");
+    const done = report.completed === true && !(intg && intg.status === "failed") && !row.review_stale;
     return h("article", {class: "card"},
       h("div", {class: "card-head"}, h("h3", {}, report.title || "交付报告"),
         h("span", {class: done ? "pill pill-ok" : "pill"}, done ? "已完成" : "未完成")),
-      statusLine(row), integrationNode(intg, "当前轮集成检查"),
+      statusLine(row), staleNode(row), integrationNode(intg, "当前轮集成检查"),
       h("p", {class: "md-summary"}, report.summary || "没有摘要"));
   }
 
   function panel(id, row, select, reload) {
     if (id === "overview") return overview(row, select);
-    if (id === "units") return unitsPanel(row);
+    if (id === "units") return unitsPanel(row, reload);
     if (id === "plan") return planPanel(row.plan);
     if (id === "decisions") return decisionsPanel(row, reload);
     if (id === "changes") return changesPanel(row.evidence);
@@ -396,5 +509,6 @@
   }
 
   window.viewMainDetail = viewMainDetail;
-  window.__mainDetailTest = {integrationNode, statusLine, nextInfo, reportPanel, testsPanel, changesPanel, reviewPanel};
+  window.__mainDetailTest = {integrationNode, statusLine, nextInfo, reportPanel, testsPanel, changesPanel, reviewPanel,
+    acceptanceNode, staleNode, scheduleNode, layers, unitsPanel};
 })();
