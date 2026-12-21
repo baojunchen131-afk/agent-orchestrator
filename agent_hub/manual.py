@@ -130,7 +130,7 @@ def action(s, main, body):
     work = (original + "\n人工归还。先检查用户改动，保留修改，执行回归测试。历史决定不替代新审批。"
             + "\n已投递答复：" + json.dumps(answers,ensure_ascii=False)
             + "\n子任务及状态（失败的按 retry_of 恢复）：" + json.dumps(history)
-            + "\n计划：" + main_detail.build(s,main)["plan"].get("markdown","")[:5000])
+            + "\n计划：" + (main_detail.build(s,main)["plan"] or {}).get("markdown","")[:5000])
     prior = {k:meta.get(k) for k in ("agent_root","project","git_base","planner","planner_id","acceptance_history","fix_round")}
     prior.update(task_id=owner, return_ticket=rec["ticket"], original_prompt=original)
     reviewer = meta.get("reviewer","auto")

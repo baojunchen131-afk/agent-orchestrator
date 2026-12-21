@@ -701,7 +701,9 @@ def delegate(
                     if (bool(existing.get("isolated_child")) != isolate
                             and _status(tasks_dir(settings) / sibling)["status"] == "running"):
                         raise HubError("同一主控不能混用并行隔离和共享写入，请等当前批次结束")
+            from . import manual
             if isolate or (cfg.get("worktree") and not continue_info):
+                manual.check(settings, workdir, workspace.root_of(workdir), None)
                 if any(workdir.is_relative_to(r) for r in settings.read_only_roots):
                     raise HubError("不能从只读目录创建工作树")
                 target = workspace.destination(workdir, task_id, isolate)
@@ -719,7 +721,6 @@ def delegate(
             git_root = workspace.root_of(workdir)
             from . import takeover
             takeover.check_workspace(task_dir.parent, workdir, git_root)
-            from . import manual
             held = manual.check(settings, workdir, git_root, continue_info)
             if held:
                 cfg = {**cfg, "tests": cfg.get("tests") or _safe_meta(prior_dir).get("tests", [])}

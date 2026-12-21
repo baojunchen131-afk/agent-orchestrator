@@ -197,3 +197,16 @@ def test_preserved_items_remain(settings, monkeypatch):
 
     result = changes.append_requirement(main_id, "追加需求", "测试原因", settings)
     assert len(result["preserved_acceptance_items"]) > 0
+
+
+def test_plan_diff_retains_original_and_avoids_duplicate_checks(settings, monkeypatch):
+    mid = "20261221-120200-kiro-1a2b3c"
+    _create_main_task(settings, mid, has_acceptance=True)
+    row = dict(current_id=mid,state="running",prompt="缩略",
+               units=[dict(unit_id="U1",title="结算"),dict(unit_id="U2",done=True)])
+    monkeypatch.setattr(main_detail, "find", lambda *_: row)
+    with pytest.raises(changes.ChangeError, match="重复"):
+        changes.append_requirement(mid, "验收项1", "原因", settings)
+    preview = changes.append_requirement(mid, "新增 U20", "原因", settings)
+    assert "测试主任务" in preview["diff"] and "复核 U1 结算" in preview["diff"]
+    assert preview["affected_units"] == ["U1"]

@@ -52,7 +52,9 @@ def _impact(row, directory, text):
     meta = hub._safe_meta(directory)
     items = (meta.get("acceptance") or {}).get("items", [])
     try:
-        normalize([i["text"] for i in items] + [text])
+        proposed = normalize([i["text"] for i in items] + [text])
+        if len(proposed) <= len(items):
+            raise ChangeError("追加需求与已有验收项重复")
     except AcceptanceError as exc:
         raise ChangeError(str(exc)) from exc
     done = set()
@@ -89,12 +91,18 @@ def append_requirement(main_id, requirement_text, reason, settings):
         if any(c.get("delivery") == "queued" for c in data["changes"]):
             raise ChangeError("已有确认的需求等待续接")
         impact = _impact(row, directory, text)
+        meta = hub._safe_meta(directory)
+        original = meta.get("original_prompt") or meta.get("prompt") or row.get("prompt", "")
+        affected = set(impact["affected_units"])
+        plan_diff = ["~ 复核 " + u["unit_id"] + " " + str(u.get("title") or "")
+                     for u in row.get("units", []) if u.get("unit_id") in affected]
+        plan_diff.append("+ 追加验收 " + text)
         cid = secrets.token_hex(12)
         item = dict(id=cid, change_id=cid, target=directory.name, status=CHANGE_PENDING,
                     requirement_text=text, reason=reason, previous_version=data["version"],
                     created_at=time.time(), **impact,
                     cost_estimate={"lead": 1, "review": 1, "possible_rework": len(impact["affected_units"])},
-                    diff=f"保留原需求：{row.get('prompt','')}\n+ {text}\n原因：{reason}")
+                    diff=f"保留原需求：{original}\n原因：{reason}\n预计计划变更\n" + "\n".join(plan_diff))
         data["pending_change"] = item
         _atomic_write(path, data)
         return item
