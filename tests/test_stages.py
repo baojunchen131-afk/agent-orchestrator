@@ -286,3 +286,91 @@ async def test_delivery_from_planner_to_recovered_copy(s):
             assert mine.read_text() == "后续修改 " + point
             assert (work / "new_file.py").exists()
             assert (work / ".git/index").read_bytes() == index
+
+
+async def test_confirmed_change_reaches_next_round(s):
+    import asyncio
+    from agent_hub import changes, main_detail
+    work = s.allowed_roots[0]
+    _git(work)
+    task = hub.delegate("kiro", "WAITDECISION", str(work), 60, s, source="web")
+    tid = task["task_id"]
+    c = changes.append_requirement(tid, "新增字段", "审计需要", s)
+    changes.confirm_change(tid, c["id"], s)
+    (work/"finish-decision").touch()
+    await finish(tid,s)
+    for _ in range(80):
+        item = changes.list_changes(tid,s)[0]
+        if item.get("delivery") != "queued":
+            break
+        await asyncio.sleep(.1)
+    assert item["delivery"] == "dispatched", item
+    new = item["successor"]
+    assert "新增字段" in _meta(new,s)["requirement"]
+    done = await finish(new,s)
+    if done.get("review_id"):
+        await finish(done["review_id"],s)
+    assert main_detail.build(s,tid)["current_id"] == new
+    changes.deliver(s,tid,tid)
+    assert changes.list_changes(tid,s)[0]["successor"] == new
+
+
+async def test_manual_switch_blocks_concurrent_and_stale(s):
+    from agent_hub import manual, main_detail
+    work = s.allowed_roots[0]
+    _git(work)
+    tid = hub.delegate("kiro", "只读", str(work), 60, s, source="web")["task_id"]
+    done = await finish(tid,s)
+    if done.get("review_id"):
+        await finish(done["review_id"],s)
+    manual.acquire(s,tid,tid)
+    assert main_detail.build(s,tid)["manual"]
+    with pytest.raises(hub.HubError,match="人工接管"):
+        hub.delegate("kiro", "test",str(work),60,s,source="web")
+    def act(op, **kwargs):
+        return manual.action(s,tid,dict(action=op,owner=tid,confirm=True,worker="codex",**kwargs))
+    preview = act("preview")
+    (work/"mine").write_text("保留")
+    with pytest.raises(hub.HubError,match="变动"):
+        act("return",ticket=preview["ticket"])
+    preview = act("preview")
+    assert "mine" in preview["files"]
+    new = act("return",ticket=preview["ticket"])["task_id"]
+    assert _meta(new,s)["worker"]=="codex" and _meta(new,s)["main_id"]==tid
+    assert _meta(new,s)["budget"]==_meta(tid,s)["budget"]
+    assert not main_detail.build(s,tid)["manual"]
+    with pytest.raises(hub.HubError):
+        act("return",ticket=preview["ticket"])
+    done = await finish(new,s)
+    assert done["status"]=="succeeded",done
+    if done.get("review_id"):
+        await finish(done["review_id"],s)
+    assert (work/"mine").read_text()=="保留"
+
+
+async def test_manual_take_stops_running_lead_and_resumes_for_tests(s):
+    import asyncio
+    from agent_hub import manual
+    work = s.allowed_roots[0]
+    _git(work)
+    s.home.mkdir(exist_ok=True)
+    (s.home / "projects.json").write_text(json.dumps({str(work): {"tests": [
+        [sys.executable, "-B", "-c", "from pathlib import Path; assert Path('note').read_text()=='user'"]
+    ]}}))
+    tid = hub.delegate("kiro", "WAITDECISION", str(work), 60, s, source="web", saver=True)["task_id"]
+    for _ in range(50):
+        if (s.home / "fake_kiro_sessions.json").exists():
+            break
+        await asyncio.sleep(.1)
+    manual.acquire(s,tid,tid)
+    assert hub._status(hub.task_path(tid,s))["status"] == "cancelled"
+    (work/"note").write_text("user")
+    (work/"finish-decision").touch()
+    preview = manual.action(s,tid,dict(action="preview",owner=tid))
+    body = dict(action="return",owner=tid,confirm=True,ticket=preview["ticket"])
+    with pytest.raises(hub.HubError,match="模式"):
+        manual.action(s,tid,dict(body,worker="codex"))
+    result = manual.action(s,tid,dict(body,worker="kiro"))
+    done = await finish(result["task_id"],s)
+    assert done["validation"]=="passed", done
+    await finish(done["review_id"],s)

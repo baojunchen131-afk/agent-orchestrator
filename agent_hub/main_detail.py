@@ -261,7 +261,10 @@ def build(settings, main_id):
         row["error"] = row.get("error") or "当前轮集成检查未通过" + ("：" + reason if reason else "")
         if row["state"] == "completed":
             row.update(state="abnormal", delivery="failed")
-    from . import checkpoints
+    from . import checkpoints, manual, changes
+    row["manual"] = bool(manual._read(manual._path(settings, main_id))) if hub.TASK_ID_RE.fullmatch(main_id) else False
+    row["saver"] = records.get(row["current_id"], ({}, {}))[0].get("saver", False)
+    row["requirements"] = changes.list_changes(main_id, settings) if hub.TASK_ID_RE.fullmatch(main_id) else []
     acceptance = _acceptance(row, records)
     points = checkpoints.list_points(row, records)
     from .saver import brief

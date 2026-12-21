@@ -556,7 +556,7 @@ def delegate(
         return delegate(planner, prompt, str(workdir), timeout, settings, source="web", reviewer=reviewer,
                         economy=economy, saver=saver, template=template, preferred_worker=preferred_worker,
                         stage={"worker": lead_name, "preferred_worker": preferred_worker, "reviewer": reviewer,
-                               "economy": economy, "saver": saver, "timeout_s": timeout, "route_reason": reason,
+                               "economy": economy, "timeout_s": timeout, "route_reason": reason,
                                **({"acceptance": frozen} if frozen else {})})
     with _lock(settings), ExitStack() as rollback:
         if planned and (tasks_dir(settings) / planned["task_id"] / "cancel_requested").exists():
@@ -568,6 +568,7 @@ def delegate(
         task_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{worker}-{secrets.token_hex(3)}"
         task_dir = tasks_dir(settings) / task_id
         project = Path((continue_info or {}).get("project", workdir))
+        returning = (continue_info or {}).get("return_ticket")
         adopts = None
         takeover_hint = ""
         recovery_scope = (continue_info or {}).get("repair_scope")
@@ -578,7 +579,9 @@ def delegate(
                 recovery_scope = intervention.check_target(settings, continue_info["task_id"], continue_info["decision_batch"])
             _check_session_free(worker, continue_info, settings)
             prior_dir = task_path(continue_info["task_id"], settings)
-            if _status(prior_dir)["status"] == "lost":
+            if returning:
+                adopts = prior_dir.name
+            elif _status(prior_dir)["status"] == "lost":
                 from . import takeover
                 if continue_info.get("decision_batch") and not continue_info.get("manual_retry"):
                     raise HubError("主控已丢失，请核对后手动重投")
@@ -716,6 +719,10 @@ def delegate(
             git_root = workspace.root_of(workdir)
             from . import takeover
             takeover.check_workspace(task_dir.parent, workdir, git_root)
+            from . import manual
+            held = manual.check(settings, workdir, git_root, continue_info)
+            if held:
+                cfg = {**cfg, "tests": cfg.get("tests") or _safe_meta(prior_dir).get("tests", [])}
             work_prompt = prompt + (f"\n\n{planned['brief']}" if planned and planned.get("brief") else "")
             if takeover_hint:
                 work_prompt += "\n" + takeover_hint
@@ -745,7 +752,7 @@ def delegate(
                 if worker == "codex" and review_of:
                     argv[argv.index("--sandbox") + 1] = "read-only"
                     stdin_text = prompt
-                if worker == "codex" and continue_info:
+                if worker == "codex" and continue_info and not returning:
                     argv[-1:] = ["resume", continue_info["session_id"], "-"]
             if git_root and not review_of and not stage:
                 # 续跑主控接管的子任务可以继续使用共享目录；其他运行中的写入仍互斥
@@ -791,7 +798,7 @@ def delegate(
             agent_file = write_task_agent(settings, task_id, workdir, agent_task_id=agent_root,
                                           worker_dir=None if controller else run_dir)
             rollback.callback(Path(agent_file).unlink, missing_ok=True)
-            if continue_info:
+            if continue_info and not returning:
                 argv, stdin_text = build_command(worker, "", settings, kiro_agent=task_agent_name(agent_root))
                 argv = kiro_resume_argv(argv, continue_info["session_id"],
                                         kiro_continue_prompt(instruction, str(workdir)))
@@ -799,7 +806,7 @@ def delegate(
                 task_prompt = (kiro_prompt(instruction, str(workdir), task_id) if controller else
                                f"目标项目目录：{workdir}\n请在目标目录执行，禁止派发。\n{work_prompt}")
                 argv, stdin_text = build_command(worker, task_prompt, settings,
-                                                 kiro_agent=task_agent_name(task_id))
+                                                 kiro_agent=task_agent_name(agent_root))
         snap = None
         if controller:
             try:  # 恢复点：存在目标仓库的 refs/agent-hub/snapshots/<task_id>，不碰工作区和暂存区
@@ -875,6 +882,10 @@ def delegate(
             handover.with_suffix(".tmp").write_text(task_id, encoding="utf-8")
             handover.with_suffix(".tmp").replace(handover)
             rollback.callback(handover.unlink, missing_ok=True)
+        if held:
+            previous = held.read_text()
+            held.unlink()
+            rollback.callback(held.write_text, previous)
         # 密钥只通过环境变量传给 runner/worker，不写进任何文件
         try:
             subprocess.Popen(
@@ -1636,6 +1647,7 @@ def stats(settings: Settings, days: int = 7) -> dict:
     day_keys = [time.strftime("%Y-%m-%d", time.localtime(now - i * 86400)) for i in reversed(range(days))]
     per_day = {k: {w: 0 for w in WORKERS} for k in day_keys}
     rows, records = main_tasks.statistics_snapshot(settings)
+    records = list(records)
     for row in rows:
         delivery = row["delivery"]
         if not delivery or delivery in ("running", "validating", "reviewing", "fixing"):
@@ -1680,7 +1692,7 @@ def stats(settings: Settings, days: int = 7) -> dict:
             "cost_usd": round(w["cost_usd"], 4),
         }
     # 添加模板统计
-    template_data = _template_stats(settings, days)
+    template_data = _template_stats(settings, days, snapshot=(rows, records))
     return {
         "days": days,
         "workers": result,

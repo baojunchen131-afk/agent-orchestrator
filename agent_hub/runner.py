@@ -370,6 +370,18 @@ def run(task_dir: Path) -> int:
             agent.unlink()
         except OSError:
             pass
+    next_change = False
+    if lead and result["status"] == "succeeded" and not result.get("needs_human"):
+        from agent_hub import changes as amendments
+        main = meta.get("main_id") or task_dir.name
+        pending_file = task_dir.parent.parent / "changes" / main / "changes.json"
+        if pending_file.is_file():
+            try:
+                next_change = amendments.queued(pending_file)
+                if next_change:
+                    result["review_skipped"] = "已确认追加需求，由下一轮集成后统一送审"
+            except amendments.ChangeError as exc:
+                result.update(status="failed", error=str(exc))
     if lead and not meta.get("review_of") and result["status"] == "succeeded" and not result.get("review_skipped"):
         # 集成检查通过、准备送审：给最终交付状态再存一个快照；失败只提示，不改任务状态
         _final_snapshot(meta, result)
@@ -396,6 +408,10 @@ def run(task_dir: Path) -> int:
     if patrol_tick:
         patrol_tick.stop(result["status"])
     write_json(task_dir / "result.json", result)
+    if next_change:
+        from agent_hub.config import load_settings
+        from dataclasses import replace
+        amendments.deliver(replace(load_settings(), home=task_dir.parent.parent), main, task_dir.name)
     main = meta.get("main_id")
     if main and (task_dir.parent.parent / "decisions" / (main + ".json")).exists():
         from agent_hub import intervention

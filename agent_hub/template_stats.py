@@ -42,7 +42,7 @@ TEMPLATES = {
     "code-review": {
         "name": "代码审查",
         "controller": "kiro",
-        "preferred_worker": "claude",
+        "preferred_worker": "kiro",
         "reviewer": "claude",
         "economy": False,
         "description": "代码审查和质量检查",
@@ -95,11 +95,16 @@ def save_templates(home: Path, templates: dict) -> None:
     """保存模板配置到文件。"""
     path = home / "templates.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(templates, ensure_ascii=False, indent=2), encoding="utf-8")
+    from .config import _atomic_write
+    _atomic_write(path, json.dumps(templates, ensure_ascii=False, indent=2))
 
 
 def validate_template_updates(updates: dict) -> None:
     """验证模板更新字段。"""
+    if not isinstance(updates, dict) or any(
+        not isinstance(v, str) or not v.strip() for k, v in updates.items() if k != "economy"
+    ):
+        raise ValueError("模板字段需为非空文本")
     unknown = set(updates.keys()) - EDITABLE_FIELDS
     if unknown:
         raise ValueError(f"不允许修改的字段: {', '.join(unknown)}")
@@ -113,31 +118,28 @@ def validate_template_updates(updates: dict) -> None:
         raise ValueError(f"preferred_worker 必须是: {', '.join(VALID_WORKERS)}")
 
     reviewer = updates.get("reviewer")
-    if reviewer is not None and reviewer not in VALID_WORKERS:
-        raise ValueError(f"reviewer 必须是: {', '.join(VALID_WORKERS)}")
+    if reviewer is not None and reviewer not in ("auto", "claude", "codex"):
+        raise ValueError("裁判必须为 auto、claude 或 codex")
 
     economy = updates.get("economy")
-    if economy is not None and not isinstance(economy, bool):
+    if "economy" in updates and not isinstance(economy, bool):
         raise ValueError("economy 必须是布尔值")
 
 
 def update_template(home: Path, template_id: str, updates: dict) -> dict:
     """更新指定模板的字段。"""
-    templates = load_templates(home)
-
-    if template_id not in templates:
-        raise ValueError(f"模板不存在: {template_id}")
-
-    validate_template_updates(updates)
-
-    # 应用更新
-    templates[template_id].update(updates)
-    save_templates(home, templates)
-
-    return templates
+    from .intervention import locked
+    with locked(home / "templates.json"):
+        templates = load_templates(home)
+        if template_id not in templates:
+            raise ValueError(f"模板不存在: {template_id}")
+        validate_template_updates(updates)
+        templates[template_id].update(updates)
+        save_templates(home, templates)
+        return templates
 
 
-def template_stats(settings, days: int = 7) -> dict:
+def template_stats(settings, days: int = 7, *, snapshot=None) -> dict:
     """按模板统计任务执行情况。
 
     返回:
@@ -155,7 +157,7 @@ def template_stats(settings, days: int = 7) -> dict:
 
     groups = {key: empty(t["name"]) for key, t in load_templates(settings.home).items()}
     saver = empty("极致省额")
-    rows, records = main_tasks.statistics_snapshot(settings)
+    rows, records = snapshot or main_tasks.statistics_snapshot(settings)
     data = {d.name: (meta, result) for d, meta, result in records}
     for row in rows:
         origin = data.get(row["main_id"], ({}, {}))[0]

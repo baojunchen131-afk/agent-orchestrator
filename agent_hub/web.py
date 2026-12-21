@@ -301,6 +301,84 @@ async def workdir_check(request, settings):
     return {"exists": p.is_absolute() and p.is_dir()}
 
 
+# ===== 追加需求相关 API =====
+
+@handler
+async def manual_control(request, settings):
+    from . import manual
+    return await asyncio.to_thread(manual.action, settings, request.path_params["main_id"], await _json(request))
+
+
+@handler
+async def change_create(request, settings):
+    """创建追加需求变更。"""
+    from . import changes
+    data = await _json(request)
+    requirement_text = str(data.get("requirement_text", "")).strip()
+    reason = str(data.get("reason", "")).strip()
+
+    if not requirement_text:
+        raise hub.HubError("追加需求内容不能为空")
+    if not reason:
+        raise hub.HubError("变更原因不能为空")
+
+    return await asyncio.to_thread(
+        changes.append_requirement,
+        request.path_params["main_id"],
+        requirement_text,
+        reason,
+        settings
+    )
+
+
+@handler
+async def change_confirm(request, settings):
+    """确认追加需求变更。"""
+    from . import changes
+    return await asyncio.to_thread(
+        changes.confirm_change,
+        request.path_params["main_id"],
+        request.path_params["change_id"],
+        settings
+    )
+
+
+@handler
+async def change_reject(request, settings):
+    """拒绝追加需求变更。"""
+    from . import changes
+    return await asyncio.to_thread(
+        changes.reject_change,
+        request.path_params["main_id"],
+        request.path_params["change_id"],
+        settings
+    )
+
+
+@handler
+async def change_pending(request, settings):
+    """获取当前待确认的变更。"""
+    from . import changes
+    pending = await asyncio.to_thread(
+        changes.get_pending_change,
+        request.path_params["main_id"],
+        settings
+    )
+    return {"pending": pending}
+
+
+@handler
+async def change_list(request, settings):
+    """列出主任务的所有变更历史。"""
+    from . import changes
+    changes_list = await asyncio.to_thread(
+        changes.list_changes,
+        request.path_params["main_id"],
+        settings
+    )
+    return {"changes": changes_list}
+
+
 @handler
 async def task_detail(request, settings):
     return hub.detail(request.path_params["task_id"], settings)
@@ -462,6 +540,12 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/main-tasks/{main_id}/checkpoints/{task_id}/preview", checkpoint_preview, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/checkpoints/{task_id}/restore", checkpoint_restore, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/schedule/{node_id}/priority", schedule_priority, methods=["POST"]),
+        Route("/api/main-tasks/{main_id}/manual", manual_control, methods=["POST"]),
+        Route("/api/main-tasks/{main_id}/changes", change_create, methods=["POST"]),
+        Route("/api/main-tasks/{main_id}/changes", change_list, methods=["GET"]),
+        Route("/api/main-tasks/{main_id}/changes/pending", change_pending, methods=["GET"]),
+        Route("/api/main-tasks/{main_id}/changes/{change_id}/confirm", change_confirm, methods=["POST"]),
+        Route("/api/main-tasks/{main_id}/changes/{change_id}/reject", change_reject, methods=["POST"]),
         Route("/api/tasks", task_list, methods=["GET"]),
         Route("/api/tasks", task_create, methods=["POST"]),
         Route("/api/tasks/{task_id}", task_detail),

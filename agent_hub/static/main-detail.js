@@ -294,6 +294,29 @@
 
   function overview(row, select) {
     const blocked = (row.units || []).filter((u) => !u.optional && !u.done && u.status !== "running");
+    const lead = row.attempts?.find(a => a.task_id === row.current_id && a.role === "lead");
+    const command = (action, args={}) => api("/api/main-tasks/"+encodeURIComponent(row.main_id)+"/manual",
+      {method:"POST", body:{owner:row.current_id,action,...args}});
+    const control = (label, callback) => h("button", {type:"button", onclick:async e=>{
+      e.currentTarget.disabled=true;
+      try {if (await callback()) location.reload();} catch(err){toast(err.message,true);}
+      finally {if(e.target) e.target.disabled=false;}
+    }},label);
+    const picker = h("select", {"aria-label":"归还给主控"}, (row.saver ? ["kiro"] : ["kiro","codex","claude"])
+      .map(k => h("option",{value:k,selected:k===lead?.worker},actorName(k))));
+    const takeoverBtn = !lead ? null : row.manual ? [
+      h("b", {}, "人工接管中，归还给"), picker,
+      control("预览并归还", async ()=>{
+        const r=await command("preview");
+        if(confirm("分支 "+r.branch+" · 变更 "+r.files.length+" 个文件\n"+r.files.slice(0,25).join("\n")+
+          "\n确认交给 "+actorName(picker.value)+" 继续处理并重新验收？"))
+          return command("return",{ticket:r.ticket,worker:picker.value,confirm:true});
+      }),
+      control("解除占用",()=>confirm("只解除人工占用，不启动主控？") && command("release",{confirm:true}))
+    ] : !row.needs_attention && control("人工接管 / 切换主控", ()=>
+      confirm("将停止当前执行并确认工作区释放。接管后可选择归还给原主控或切换主控。") && command("take",{confirm:true}));
+    const appendBtn = lead && row.state==="running" && !row.manual ?
+      control("追加需求",()=>window.ChangeManager.showDialog(row.main_id)) : null;
     return h("div", {},
       h("div", {class: "card"},
         h("h3", {}, "阻塞与操作"),
@@ -304,7 +327,11 @@
           : h("p", {class: "muted"}, "当前没有停住的必需子任务。"),
         h("div", {class: "row"},
           row.current_id ? h("a", {class: "btn", href: "#/tasks/" + encodeURIComponent(row.current_id)}, "当前执行") : null,
-          row.needs_attention ? h("button", {type: "button", class: "primary", onclick: () => select("decisions")}, "去处理决策") : null)),
+          row.needs_attention ? h("button", {type: "button", class: "primary", onclick: () => select("decisions")}, "去处理决策") : null,
+          takeoverBtn,
+          appendBtn),
+        (row.requirements || []).map(c => h("p", {}, "需求 v"+(c.version || "-")+" · "+
+          ({queued:"待续接",dispatched:"已投递",failed:"投递失败"}[c.delivery] || "已拒绝")+" · "+c.requirement_text+" · "+c.reason+" "+(c.error||"")))),
       h("div", {class: "card"}, h("h3", {}, "时间线"), timeline(row.events)));
   }
 

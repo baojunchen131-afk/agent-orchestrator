@@ -222,7 +222,7 @@ def statistics_snapshot(settings):
     """从一次读取生成交付记录与原始执行，避免统计两个时点的数据。"""
     root = settings.home / "tasks"
     metas, results, errors = _read(root)
-    index = _project(root, metas, results, errors, set(), "")
+    index = _project(root, metas, results, errors, set(), "", center=True)
     return index["tasks"], ((root / tid, metas[tid], result) for tid, result in results.items())
 
 
@@ -271,6 +271,8 @@ def _project(root, metas, results, errors, archived, search, *, center=False):
         })
         if center:
             _center(rows[-1], metas, results)
+            if (root.parent / "manual" / (main + ".json")).is_file():
+                rows[-1].update(manual=True, state="unverified", error="人工接管中")
     rows.sort(key=lambda row: (row["updated_at"], row["main_id"]), reverse=True)
     return {"tasks": rows, "projects": sorted(projects),
             "exceptions": [{"task_id": k, "reason": errors[k]} for k in sorted(errors)],

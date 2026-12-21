@@ -190,3 +190,18 @@ def test_unintegrated_result_never_becomes_completed(tmp_path):
     record(tmp_path, 2, "review", {"verdict_value": "pass"}, review_of=key(1))
     row, = main_tasks.rebuild(SimpleNamespace(home=tmp_path))["tasks"]
     assert row["state"] == "abnormal" and row["delivery"] == "failed"
+
+
+def test_template_delivery_counts_main_once_and_all_attempts(tmp_path, monkeypatch):
+    from agent_hub import template_stats
+    monkeypatch.setattr(template_stats.time, "time", lambda: 100)
+    s = SimpleNamespace(home=tmp_path)
+    record(tmp_path, 1, "lead", {"status":"failed"}, template="daily-coding", saver=True)
+    record(tmp_path, 2, "lead", {"review_id":key(3), "validation":"passed", "total_cost_usd":0.2},
+           continue_of=key(1), retry_of=key(1))
+    record(tmp_path, 3, "review", {"verdict_value":"pass"}, review_of=key(2))
+    stats = template_stats.template_stats(s)
+    for group in (stats["templates"]["daily-coding"], stats["saver"]):
+        assert group["total"] == group["passed"] == group["rework_count"] == 1
+        assert group["executions"] == 3 and group["failure_rate"] == 0.333
+        assert group["cost_usd_known"] == 0.2 and group["cost_unknown_count"] == 2
