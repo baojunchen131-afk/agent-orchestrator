@@ -16,6 +16,8 @@
 | [KB-008](entries/KB-008-dependency-cycle.md) | 循环依赖漏检 | 已确认 | 已修复 | 循环, 成环, depends_on, 依赖 |
 | [KB-009](entries/KB-009-test-env-parent-task.md) | 在 Hub 任务内跑测试，用例报“任务不存在” | 已确认 | 有绕过方法 | AGENT_HUB_PARENT_TASK, 任务不存在, pytest |
 | [KB-010](entries/KB-010-autofix-budget-reset.md) | 手动续跑后自动返工预算被重置 | 已确认 | 已改为整链统计，回归通过 | max_autofix, 自动返工, fix_round, 续跑 |
+| [KB-011](entries/KB-011-config-revision-overflow.md) | 窄屏保存策略后 revision 长串撑宽配置卡片 | 已确认 | 缩短展示，提交保留完整值 | revision, 390px, 溢出, 配置页 |
+| [KB-012](entries/KB-012-c4-rework-injection.md) | C4 复查与返工脚本在测试阶段注入缺陷冲突 | 已确认 | 改为临时 CLI 退出前注入 | live_rework, 注入, 复查, C4 |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 

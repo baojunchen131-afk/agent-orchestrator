@@ -1,6 +1,6 @@
 # agent-orchestrator
 
-排障知识库见 [knowledge/](knowledge/README.md)。配置文档：[自动路由](docs/routing.md)、[任务预算](docs/budgets.md)、[临时避让](docs/failover.md)。
+排障知识库见 [knowledge/](knowledge/README.md)。配置文档：[自动路由](docs/routing.md)、[任务预算](docs/budgets.md)、[临时避让](docs/failover.md)、[集成验收](docs/integration.md)。
 
 网页派发时可选 Kiro、Codex、claude-bailian 或自动、随机选主控。主控负责规划、派发、整合和验收。直接派发给执行者时不会额外启动主控。
 
@@ -229,6 +229,10 @@ uv run agent-hub-web            # 默认端口 8765，--port 可改
 
 列表的 `counts` 和 `exceptions` 是全局对账结果，`total` 是筛选后的主任务数。缺失关联、环和冲突单列，保留原始 ID。任务总记录数应等于已归并执行数加异常数。新任务在元数据里记录身份，旧记录在查询时计算，不做批量回写。回退时直接返回「原始执行列表」，原有 `/api/tasks`、详情链接和 MCP 工具继续可用。
 
+### 配置页：路由与预算
+
+在配置页可调整主控和编码、文档、常规任务的候选顺序，设置随机权重、默认预算和项目预算。独立裁判沿用原有选择规则。保存时提交读取时的 revision，配置已被他人修改则拒绝保存并提示刷新，避免并发覆盖。页面上 revision 缩短显示，提交仍用完整值，见 [KB-011](knowledge/entries/KB-011-config-revision-overflow.md)。规则见 [自动路由](docs/routing.md) 和 [任务预算](docs/budgets.md)。
+
 ### 交付与审查口径
 
 - 主任务的 `lead_id` 指向最新一次非自动修复主控，手动续跑会更新这个入口。任务中心和总览沿该入口的自动修复链计算 `delivery`。直接执行和没有主控的规划任务不计入主控交付率。
@@ -355,16 +359,21 @@ uv run pytest -q
 {
   "/absolute/path/to/project": {
     "worktree": true,
+    "build": [["uv", "build"]],
     "tests": [["uv", "run", "pytest", "-q"]]
   }
 }
 ```
 
 - 启用 worktree 后从干净仓库根目录启动，同级目录需在允许范围内。每次新任务从 HEAD 创建分支 `agent/<任务ID>` 和目录 `agent-<任务ID>`。继续和自动修复复用该目录。不会复制被忽略的环境文件，也不会自动提交、合并或删除。验收后自行处理分支及目录。
+- build 与 tests 格式相同，供 C4 集成阶段使用，见 [集成验收](docs/integration.md)。tests 应配置全量测试。
 - tests 为参数数组列表，按顺序在目标目录执行，不经过 shell。只配置可信项目。沿用任务超时和 Kiro 的沙箱配置。首次失败停止，详情显示末尾日志，完整输出在任务目录 validation.log。测试失败后可继续任务，自动修复仅由独立审查触发。
 - status 保留单次执行结果，Kiro 的 delivery 汇总审查和后续自动修复。validating、reviewing、fixing 分别代表测试、审查、修复中。passed 表示配置的测试通过且审查通过、关闭或没有变更。reviewed 表示审查通过但未配置测试。unverified 表示缺少验收证据。rejected 表示审查未通过。needs_human 表示需要人工决策。独立审查不占普通 Worker 并发名额。
 - 任务开始时用临时 Git 索引记录已跟踪文件内容，未跟踪文件记录摘要。审查只读变动后的未跟踪文件，无法还原其原文。项目配置变更在下次派发时生效。
 
+### C4 集成阶段
+
+主控合并子任务后，Hub 依次检查 Git 分支、合并冲突和文件差异，运行 projects.json 中的 build 和 tests（全量测试）。Hub 复查仓库状态后再交独立裁判做交叉审查。任一步失败都不能标记完成，未合入的改动保留在原分支。没有独立裁判时标为“未终审”。主任务详情展示每一步的证据。规则与字段见 [docs/integration.md](docs/integration.md)。
 
 ### 并行子任务
 
@@ -395,7 +404,7 @@ uv run pytest -q
 
 **真实终审返工验收**
 
-运行 `.venv/bin/python scripts/live_rework.py` 会消耗 Kiro 和百炼额度。脚本新建临时项目和独立 Hub，由 Kiro 顺序派发加法、减法两个子任务。首次冒烟测试通过后，脚本只在临时项目的减法函数中注入一次符号错误。百炼独立审查，脚本核对驳回文件、责任子任务、返工范围、重试关联和复审结论，并验证加法文件未变化、负数用例通过、没有剩余待办。运行 `.venv/bin/python scripts/live_rework.py --verify <临时目录>` 可只读复核已有记录。
+运行 `.venv/bin/python scripts/live_rework.py` 会消耗 Kiro 和百炼额度。脚本新建临时项目和独立 Hub，由 Kiro 顺序派发加法、减法两个子任务。首次主控成功退出后，脚本只在临时项目的减法函数中注入一次符号错误。百炼独立审查，脚本核对驳回文件、责任子任务、返工范围、重试关联和复审结论，并验证加法文件未变化、负数用例通过、没有剩余待办。运行 `.venv/bin/python scripts/live_rework.py --verify <临时目录>` 可只读复核已有记录。缺陷由仅供该脚本使用的临时 CLI 在退出前注入，项目测试命令只读，见 [KB-012](knowledge/entries/KB-012-c4-rework-injection.md)。
 
 ### 真实三 Worker 集成测试
 

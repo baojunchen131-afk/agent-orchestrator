@@ -25,7 +25,9 @@
 - **同轮多批决策真实验收（2026-12-18）**。[多批验收脚本](scripts/live_multibatch.py) 独立运行真实任务 `20261218-132317-kiro-fc6464`。单次 Kiro 主控在拆解前依次确认两批 L2 测试问题，之后一次派发 Kiro worker，测试输出 `PASS 绿色/大号`，百炼终审通过，无遗留待办，`--verify` 只读复核通过。
 - **Runner 异常退出接管**。主控丢失后可在执行详情点击「继续这个任务」。有未确认的人工问题时，答完后在待办点击「重新投递」。Hub 复核原会话、主控归属、运行中的任务和进程组，拒绝重复接管。旧版缺少进程组记录的任务不能直接接管。各主控所需的会话记录见 [接管说明](README.md#runner-异常退出后手动接管)。
 - **接管验收**。[集成测试](tests/test_runner_crash.py) 使用真实 Runner 和模拟 Kiro CLI。旧进程仍存活时，接管和同目录新派发均被拒绝。进程退出后成功续接原会话，再次接管被拒绝。
-- **D1、D2 后端与故障避让**。自动路由（[routing](docs/routing.md)）和任务预算（[budgets](docs/budgets.md)）的后端已接入，预算在派发锁内检查。故障避让（[failover](docs/failover.md)）按项目读取最近执行的额度、登录、限流和网络故障证据，在冷却期内暂避对应 Worker。固定和随机选择不避让，只有自动选择执行者时才避让。配置界面尚未开发。
+- **D1、D2 后端与故障避让**。自动路由（[routing](docs/routing.md)）和任务预算（[budgets](docs/budgets.md)）的后端已接入，预算在派发锁内检查。故障避让（[failover](docs/failover.md)）按项目读取最近执行的额度、登录、限流和网络故障证据，在冷却期内暂避对应 Worker。固定和随机选择不避让，只有自动选择执行者时才避让。
+- **D1、D2 配置页**。可设置主控及各类任务的候选顺序、随机权重、默认预算和项目预算。保存携带 revision，并发修改时拒绝覆盖。窄屏下长 revision 撑宽卡片的问题见 [KB-011](knowledge/entries/KB-011-config-revision-overflow.md)。
+- **C4 集成阶段**。主控合并后由 Hub 检查 Git 分支、冲突和文件差异，按 projects.json 的 build、tests 参数数组列表构建并跑全量测试，复查仓库后再交叉审查。主任务详情展示各步证据。说明见 [docs/integration.md](docs/integration.md)。返工验收脚本的缺陷注入改到测试专用临时 CLI 退出前，项目测试只读，见 [KB-012](knowledge/entries/KB-012-c4-rework-injection.md)。
 - **后续验证**。真实模型的 Runner 异常退出接管仍待实测，更细的依赖调度仍需完善。
 
 ## 1. 需求边界
