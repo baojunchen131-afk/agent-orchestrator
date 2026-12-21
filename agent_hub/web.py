@@ -226,6 +226,8 @@ async def task_create(request, settings):
             raise hub.HubError("未知主控")
         worker = controller if controller in ("kiro", "auto", "random") else controller + "-lead"
     extra = {}
+    if data.get("template"):
+        extra["template"] = data["template"]
     acceptance = _acceptance(data.get("acceptance"))
     if acceptance:
         extra["acceptance"] = acceptance
@@ -402,6 +404,46 @@ async def models_get(request, settings):
     return await run_in_threadpool(models.available_models, settings, refresh)
 
 
+@handler
+async def templates_get(request, settings):
+    """获取模板列表。"""
+    from .template_stats import load_templates
+    return {"templates": await asyncio.to_thread(load_templates, settings.home)}
+
+
+@handler
+async def template_update(request, settings):
+    """更新指定模板。"""
+    from .template_stats import update_template
+    data = await _json(request)
+    template_id = request.path_params["template_id"]
+    templates = await asyncio.to_thread(update_template, settings.home, template_id, data)
+    return {"templates": templates}
+
+
+@handler
+async def preferences_get(request, settings):
+    """获取偏好设置和决策记忆。"""
+    from .preferences import preferences_get as _get
+    return await asyncio.to_thread(_get, settings)
+
+
+@handler
+async def preferences_record(request, settings):
+    """记录业务决策。"""
+    from .preferences import preferences_record as _record
+    data = await _json(request)
+    return await asyncio.to_thread(_record, settings, data)
+
+
+@handler
+async def preferences_revoke(request, settings):
+    """撤销决策记录。"""
+    from .preferences import preferences_revoke as _revoke
+    decision_id = request.path_params["decision_id"]
+    return await asyncio.to_thread(_revoke, settings, decision_id)
+
+
 async def index(request):
     return FileResponse(STATIC / "index.html")
 
@@ -429,6 +471,11 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/config", config_get, methods=["GET"]),
         Route("/api/config", config_put, methods=["PUT"]),
         Route("/api/models", models_get),
+        Route("/api/templates", templates_get, methods=["GET"]),
+        Route("/api/templates/{template_id}", template_update, methods=["PUT"]),
+        Route("/api/preferences", preferences_get, methods=["GET"]),
+        Route("/api/preferences", preferences_record, methods=["POST"]),
+        Route("/api/preferences/{decision_id}", preferences_revoke, methods=["DELETE"]),
         Route("/api/workdirs", workdirs_get),
         Route("/api/workdirs/check", workdir_check),
         Route("/api/secrets/{key}", secret_put, methods=["PUT"]),

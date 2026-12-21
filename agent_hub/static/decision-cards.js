@@ -98,7 +98,7 @@ async function dcSubmit(item, action, answer, extra, reload, setBusy) {
     toast("无法生成请求编号，已取消提交", true);
     return;
   }
-  const key = revision + ":" + item.decision_id + "\0" + action + "\0" + answer;
+  const key = revision + ":" + item.decision_id + "\0" + action + "\0" + answer + "\0" + (extra?.scope || "session");
   if (!dcRequestIds.has(key)) dcRequestIds.set(key, crypto.randomUUID());
   const body = {
     main_id: item.main_id,
@@ -107,6 +107,10 @@ async function dcSubmit(item, action, answer, extra, reload, setBusy) {
     action,
     answer,
   };
+  // 添加决策范围（L3 不传 scope，由后端强制设为 session）
+  if (extra && extra.scope && item.level !== "L3") {
+    body.scope = extra.scope;
+  }
   if (extra && extra.confirmed === true) body.confirmed = true;
   dcInflight.add(item.decision_id);
   setBusy(true);
@@ -165,9 +169,30 @@ function dcCard(item, reload, index) {
       placeholder: l3 ? "请手写明确授权，写明允许执行的操作" : "补充说明、追问或拒绝理由",
     });
     const text = () => draft.value.trim();
+    // 决策范围选择（L3 不显示）
+    const scopeSelect = l3 ? null : h("select", { class: "dc-scope" },
+      h("option", { value: "task" }, "本任务有效"),
+      h("option", { value: "project" }, "本项目有效"),
+      h("option", { value: "session", selected: true }, "仅本次"),
+    );
+    const getScope = () => scopeSelect ? scopeSelect.value : "session";
     const actions = [];
+    // 历史匹配决策显示
+    if (!l3 && item.matched_decision) {
+      const md = item.matched_decision;
+      const scopeText = md.scope === "project" ? "本项目" : md.scope === "task" ? "本任务" : "仅本次";
+      actions.push(h("div", { class: "dc-matched" },
+        h("div", { class: "dc-k" }, "历史建议"),
+        h("div", { class: "dc-text" }, md.answer),
+        h("div", { class: "muted small" }, `来源：${md.source === "user" ? "用户决策" : "主控建议"} · 范围：${scopeText} · 来自 ${md.main_id || "历史记录"} · 有效至 ${new Date(md.expires_at * 1000).toLocaleString()}`),
+        button("填入建议", "", () => { draft.value = md.answer; }),
+        button("撤销记忆", "", async () => {
+          try { await api("/api/preferences/" + encodeURIComponent(md.id), {method:"DELETE"}); await reload(); }
+          catch (e) { toast(e.message, true); }
+        })));
+    }
     if (!l3 && dcShowText(item.recommendation).trim()) {
-      actions.push(button("采纳建议", "primary", () => go("accept", dcShowText(item.recommendation).trim())));
+      actions.push(button("采纳建议", "primary", () => go("accept", dcShowText(item.recommendation).trim(), { scope: getScope() })));
     }
     if (!l3 && options.length) {
       actions.push(h("fieldset", { class: "dc-options" },
@@ -182,7 +207,7 @@ function dcCard(item, reload, index) {
         h("p", { class: "muted small" }, "选中一项后再提交。"),
         button("提交所选方案", "", () => {
           if (!selected) { toast("请先选择一个方案", true); return; }
-          return go("choose", selected);
+          return go("choose", selected, { scope: getScope() });
         })));
     } else if (options.length) {
       actions.push(h("div", { class: "dc-block" },
@@ -195,6 +220,11 @@ function dcCard(item, reload, index) {
       actions.push(h("label", { class: "dc-check" }, confirmBox, "我确认授权执行上面写明的操作"));
     }
     actions.push(draft);
+    // 范围选择放在文本框下面
+    if (scopeSelect) {
+      actions.push(h("div", { class: "dc-scope-row" },
+        h("span", { class: "muted small" }, "决策有效期："), scopeSelect));
+    }
     actions.push(h("div", { class: "dc-actions" },
       l3
         ? button("提交授权", "primary", () => {
@@ -204,7 +234,7 @@ function dcCard(item, reload, index) {
         })
         : button("提交说明", "", () => {
           if (!text()) { toast("请填写内容", true); return; }
-          return go("answer", text());
+          return go("answer", text(), { scope: getScope() });
         }),
       button("追问", "", () => {
         if (!text()) { toast("请填写追问", true); return; }

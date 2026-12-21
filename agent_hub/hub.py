@@ -365,7 +365,7 @@ def _autofix_dispatched(settings: Settings, root: str | None) -> int:
 def delegate(
     worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp",
     model: str | None = None, review_of: str | None = None, continue_info: dict | None = None,
-    isolate: bool = False, reviewer: str = "auto", economy: bool = False, saver: bool = False,
+    isolate: bool = False, reviewer: str = "auto", economy: bool = False, saver: bool = False, template: str | None = None,
     preferred_worker: str = "auto", optional: bool = False, retry_of: str | None = None, planner: str = "none",
     planned: dict | None = None, stage: dict | None = None, depends_on: list[str] | None = None,
     acceptance: list[str] | None = None, review_digest: str | None = None, schedule_key: str | None = None,
@@ -389,6 +389,10 @@ def delegate(
     if (planned and source != "plan") or (source == "plan" and not planned) or (stage and (
             source != "web" or worker not in stages.PLANNERS or planner != "none")):
         raise HubError("规划阶段参数只供 Hub 内部使用")
+    if template is not None:
+        from .template_stats import TEMPLATES
+        if source != "web" or not isinstance(template, str) or template not in TEMPLATES:
+            raise HubError("无效的任务模板")
     requested = worker
     if source == "mcp" and worker == "kiro":
         raise HubError("未知 worker: kiro，执行模式请用 kiro-worker")
@@ -550,7 +554,7 @@ def delegate(
         # 双阶段：先派只读规划者，监工参数记在规划任务里，规划成功后由 Hub 启动监工
         lead_name = worker if worker == "kiro" else worker + "-lead"
         return delegate(planner, prompt, str(workdir), timeout, settings, source="web", reviewer=reviewer,
-                        economy=economy, saver=saver, preferred_worker=preferred_worker,
+                        economy=economy, saver=saver, template=template, preferred_worker=preferred_worker,
                         stage={"worker": lead_name, "preferred_worker": preferred_worker, "reviewer": reviewer,
                                "economy": economy, "saver": saver, "timeout_s": timeout, "route_reason": reason,
                                **({"acceptance": frozen} if frozen else {})})
@@ -827,7 +831,7 @@ def delegate(
             "stage": stage, "planner": plan_worker if controller else None,
             "planner_id": ((planned or {}).get("task_id") or (continue_info or {}).get("planner_id")) if controller else None,
             "preferred_worker": preferred_worker,
-            "requested": requested, "route_reason": reason, "reviewer": reviewer, "economy": economy, "saver": saver,
+            "template": template, "requested": requested, "route_reason": reason, "reviewer": reviewer, "economy": economy, "saver": saver,
             "review_root": (_safe_meta(task_path(review_of, settings)).get("agent_root") or review_of) if review_of else None,
             "budget_root": (parent.get("agent_root") or parent_id) if parent_id else None,
             "budget": chain_budget,
@@ -1624,6 +1628,8 @@ def list_tasks(
 
 def stats(settings: Settings, days: int = 7) -> dict:
     """按主任务统计交付，按实际执行统计次数、耗时及已知费用。"""
+    from .template_stats import template_stats as _template_stats
+
     now = time.time()
     since = now - days * 86400
     per_worker = {w: {"total": 0, "deliveries": 0, "passed": 0, **{s: 0 for s in STATUSES}, "durations": [], "cost_usd": 0.0} for w in WORKERS}
@@ -1673,7 +1679,15 @@ def stats(settings: Settings, days: int = 7) -> dict:
             "avg_duration_s": round(sum(durations) / len(durations), 1) if durations else None,
             "cost_usd": round(w["cost_usd"], 4),
         }
-    return {"days": days, "workers": result, "per_day": [{"date": k, **v} for k, v in per_day.items()]}
+    # 添加模板统计
+    template_data = _template_stats(settings, days)
+    return {
+        "days": days,
+        "workers": result,
+        "per_day": [{"date": k, **v} for k, v in per_day.items()],
+        "templates": template_data["templates"],
+        "saver": template_data["saver"],
+    }
 
 
 def check_workers(settings: Settings) -> dict:

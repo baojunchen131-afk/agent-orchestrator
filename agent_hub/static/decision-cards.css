@@ -48,3 +48,31 @@
   .dc-form > button, .dc-options button, .dc-actions button { width: 100%; }
   .dc-links, .dc-meta { align-items: flex-start; }
 }
+
+/* 决策范围选择 */
+.dc-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.dc-scope {
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 14px;
+}
+
+/* 历史匹配决策 */
+.dc-matched {
+  margin: 10px 0;
+  padding: 10px;
+  background: var(--bg);
+  border-radius: 8px;
+  border-left: 3px solid var(--accent);
+}
+.dc-matched .dc-k {
+  color: var(--accent);
+  font-weight: 500;
+}

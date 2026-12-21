@@ -1,4 +1,12 @@
-"""主任务人工决策。读时投影，写时按主任务互斥，派发前持久化批次。"""
+"""主任务人工决策。读时投影，写时按主任务互斥，派发前持久化批次。
+
+D3 业务决策记忆：
+- 决策卡正常回答可选仅本次/本任务/本项目
+- 历史匹配按问题和项目、范围、有效期显示建议、来源
+- 可撤销
+- L3 不套用历史决策
+- 兼容旧数据
+"""
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -10,6 +18,12 @@ from . import config, hub, main_detail, main_tasks
 OPEN = {"pending", "deferred", "failed"}
 ACTIONS = {"accept": "采纳", "choose": "选择", "answer": "答复", "ask": "追问",
            "reject": "拒绝", "defer": "搁置", "retry": "重新投递"}
+
+# 决策范围
+SCOPE_SESSION = "session"
+SCOPE_TASK = "task"
+SCOPE_PROJECT = "project"
+VALID_SCOPES = (SCOPE_SESSION, SCOPE_TASK, SCOPE_PROJECT)
 
 
 def _hash(value):
@@ -88,7 +102,6 @@ def _questions(row, settings):
             return
         found[key] = dict({"level": "L2", "options": []}, **issue, task_id=tid)
         found[key]["unit_ids"] = [u for u in issue.get("unit_ids", []) if u in units]
-
     tid = row["lead_id"] or target
     seen = set()
     while tid in members and tid not in seen:
@@ -149,6 +162,13 @@ def _project(row, settings, store):
             item.update(state="failed", error="主控已退出，尚未确认答复，可重投原答复")
         if key not in active and item["state"] in OPEN | {"answered", "queued"}:
             items[key] = dict(item, state="closed")
+    from .preferences import find_matching_decision
+    for item in items.values():
+        item.pop("matched_decision", None)
+        if item.get("level") != "L3" and item["state"] in OPEN:
+            match = find_matching_decision(settings, item["question"], row["project"], row["main_id"])
+            if match:
+                item["matched_decision"] = match
     return items, active
 
 
@@ -187,8 +207,11 @@ def check_target(settings, target, batch):
 def _answer(item, body):
     action = body.get("action")
     answer = body.get("answer", "")
+    scope = body.get("scope", SCOPE_SESSION)
     if not isinstance(action, str) or action not in ACTIONS or not isinstance(answer, str):
         raise hub.HubError("答复格式错误")
+    if scope not in VALID_SCOPES:
+        raise hub.HubError(f"scope 必须是 {VALID_SCOPES} 之一")
     if (action == "retry") != (item["state"] == "failed"):
         raise hub.HubError("只有投递失败时可重投原答复")
     if action == "retry":
@@ -197,6 +220,8 @@ def _answer(item, body):
     if item["level"] == "L3" and action not in ("ask", "reject", "defer"):
         if action != "answer" or body.get("confirmed") is not True:
             raise hub.HubError("操作审批需要手写授权并确认")
+        # L3 决策不记录到偏好设置
+        scope = SCOPE_SESSION
     if action == "accept":
         answer = item.get("recommendation", "")
     if action == "choose" and answer not in item["options"]:
@@ -204,6 +229,9 @@ def _answer(item, body):
     if not answer and action not in ("defer", "reject"):
         raise hub.HubError("答复不能为空")
     item.update(response=action, answer=answer, state="deferred" if action == "defer" else "answered")
+    # 记录决策范围
+    if action in ("accept", "choose", "answer") and scope != SCOPE_SESSION:
+        item["scope"] = scope
 
 
 def respond(settings, decision_id, body):
@@ -228,6 +256,7 @@ def respond(settings, decision_id, body):
             raise hub.HubError("事项版本已变化，请刷新")
         if (settings.home / "tasks" / item["target"] / "cancel_requested").exists():
             raise hub.HubError("任务已取消，答复失效")
+        item.pop("matched_decision", None)
         _answer(item, body)
         item["revision"] += 1
         store["items"][decision_id] = item
@@ -236,6 +265,23 @@ def respond(settings, decision_id, body):
 
         title = "人工" + ACTIONS[body["action"]]
         detail = item["question"] + " " + item["answer"]
+
+        # 记录决策到偏好设置（L2 业务决策且非 session 范围）
+        if item.get("scope") and item.get("level") != "L3" and body.get("action") in ("accept", "choose", "answer"):
+            try:
+                from . import preferences
+                preferences.record_decision(
+                    settings,
+                    question=item["question"],
+                    answer=item["answer"],
+                    scope=item["scope"],
+                    project=row.get("project"),
+                    main_id=main,
+                    source="user",
+                )
+            except Exception:
+                pass  # 偏好设置记录失败不影响主流程
+
         if any(i["state"] in ("pending", "deferred") for i in group):
             save(path, store, item["target"], title, detail)
             return item
