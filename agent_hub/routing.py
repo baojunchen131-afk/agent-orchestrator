@@ -28,6 +28,11 @@ def load_config(settings):
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"routing.json 无法解析: {exc}") from exc
+    return validate(data)
+
+
+def validate(data):
+    """严格校验 routing.json 内容（文件加载与配置接口共用）。"""
     if not isinstance(data, dict):
         raise ValueError("routing.json 顶层必须是对象")
     unknown = sorted(set(data) - {*ORDER_KEYS, "weights"})

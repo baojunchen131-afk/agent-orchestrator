@@ -1,0 +1,27 @@
+/* 成本策略表单。依赖 style.css 的变量。 */
+.pc-wrap { margin-top: 24px; }
+.pc-panel { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.pc-panel .card-head { flex-wrap: wrap; gap: 6px; }
+/* fieldset 默认 min-inline-size: min-content 会撑宽面板 */
+.pc-body { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.pc-body > div, .pc-order, .pc-project { min-width: 0; }
+.pc-order { display: grid; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.pc-chips, .pc-inline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pc-inline > input.mono { flex: 1 1 180px; min-width: 0; max-width: 100%; }
+.pc-inline > select { max-width: 100%; }
+.pc-chip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.pc-mini { padding: 0 6px; line-height: 18px; font-size: 12px; border-radius: 6px; }
+.pc-mini[disabled] { opacity: .35; cursor: default; }
+.pc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 16px; }
+.pc-limit { display: grid; gap: 4px; min-width: 0; }
+.pc-label { font-size: 12px; color: var(--muted); }
+.pc-num { width: 110px; }
+.pc-num[disabled] { background: var(--bg); }
+.pc-sub { font-size: 13px; font-weight: 600; margin-top: 6px; }
+.pc-project { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: #fcfcfd; }
+.pc-actions { position: static; box-shadow: none; margin: 14px 0 0; min-width: 0; }
+.pc-rev { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) {
+  .pc-grid { grid-template-columns: minmax(0, 1fr); }
+  .pc-actions { flex-wrap: wrap; padding: 10px 12px; }
+}

@@ -38,6 +38,19 @@ def _section(cfg, where):
     return out
 
 
+def validate(data) -> dict:
+    """严格校验整个 budgets.json：default 与全部项目覆盖（键必须是规范的绝对路径）。"""
+    if not isinstance(data, dict) or set(data) - {"default", "projects"} or not isinstance(data.get("projects", {}), dict):
+        raise ValueError("budgets.json 只能包含 default 和 projects")
+    _section(data.get("default", {}), "default")
+    for project, cfg in data.get("projects", {}).items():
+        path = Path(project)
+        if not path.is_absolute() or str(path) != project or ".." in path.parts:
+            raise ValueError(f"budgets.json projects 的键必须是规范的绝对路径: {project}")
+        _section(cfg, f"projects[{project}]")
+    return data
+
+
 def snapshot(home: Path, project: Path, started_at: float | None = None) -> dict:
     """读取默认 + 项目覆盖（项目里的 null 表示取消该项限制）。文件缺失时不限，格式错误时拒绝派发。"""
     path = home / "budgets.json"

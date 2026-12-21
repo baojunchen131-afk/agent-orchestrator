@@ -840,6 +840,7 @@ const SRC_CN = { default: "默认值", env: "环境变量", config_file: "网页
 async function viewConfig() {
   const box = h("div");
   app.append(pageHead("配置", "保存后立即生效，已经在运行的任务不受影响。"), box);
+  if (typeof pcView === "function") app.append(pcView());  // 成本策略独立加载与保存，不随上方配置重绘
   const load = async () => {
     try {
       const [cfg, models] = await Promise.all([

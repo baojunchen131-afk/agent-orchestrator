@@ -25,7 +25,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import config, hub, main_tasks, models, main_detail, intervention
+from . import config, hub, main_tasks, models, main_detail, intervention, policy_api
 from .workers import WORKERS
 
 STATIC = Path(__file__).with_name("static")
@@ -99,6 +99,8 @@ def handler(fn):
     async def wrapped(request: Request):
         try:
             return JSONResponse(await fn(request, config.load_settings()))
+        except policy_api.ConflictError as exc:
+            return _err(str(exc), 409)
         except (hub.HubError, ValueError) as exc:  # ConfigError 是 ValueError 的子类
             return _err(str(exc))
     return wrapped
@@ -302,6 +304,17 @@ config_get.__wrapped_impl__ = _config_view  # config_put 保存后复用同一�
 
 
 @handler
+async def policy_get(request, settings):
+    return await asyncio.to_thread(policy_api.get, settings, request.path_params["kind"])
+
+
+@handler
+async def policy_put(request, settings):
+    data = await _json(request)
+    return await asyncio.to_thread(policy_api.put, settings, request.path_params["kind"], data)
+
+
+@handler
 async def models_get(request, settings):
     from starlette.concurrency import run_in_threadpool
     refresh = request.query_params.get("refresh") == "1"
@@ -338,6 +351,8 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/secrets/{key}", secret_delete, methods=["DELETE"]),
         Route("/api/steering", steering_get, methods=["GET"]),
         Route("/api/steering", steering_put, methods=["PUT"]),
+        Route("/api/policies/{kind}", policy_get, methods=["GET"]),
+        Route("/api/policies/{kind}", policy_put, methods=["PUT"]),
         Mount("/static", StaticFiles(directory=STATIC)),
     ]
     return Starlette(routes=routes, middleware=[Middleware(Guard, token=token, allowed_hosts=hosts)])
