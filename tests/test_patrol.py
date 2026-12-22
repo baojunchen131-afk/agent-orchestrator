@@ -388,3 +388,12 @@ def test_patrol_rebuilds_invalid_timestamp(root):
     (root / LEAD / "patrol" / "patrol.json").write_text(json.dumps(data))
     assert patrol.view(root, LEAD)["recovered"]
     assert patrol.tick(root, LEAD, CFG, now=T0 + 20)
+
+
+def test_overdue_uses_active_timeout_retry_deadline(root):
+    child = _child(root, 1)
+    (root / child / "resumes.json").write_text(json.dumps([{"kind": "timeout", "deadline": T0 + 3600}]))
+    cfg = {**CFG, "stall_s": 10**6}
+    patrol.tick(root, LEAD, cfg, now=T0)
+    assert not patrol.tick(root, LEAD, cfg, now=T0 + 1861)["findings"]
+    assert patrol.tick(root, LEAD, cfg, now=T0 + 3661)["findings"] == [f"overdue:{child}"]

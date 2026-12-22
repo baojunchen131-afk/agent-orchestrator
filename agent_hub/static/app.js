@@ -509,7 +509,7 @@ function viewTask(taskId) {
     const rerunBtn = t.review_of
       ? (t.review_of ? h("a", { class: "btn", href: `#/tasks/${encodeURIComponent(t.review_of)}` }, "打开被审查的主控任务") : null)
       : t.status !== "running"
-      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify(t.role === "planner" && t.stage ? { worker: t.stage.worker, planner: t.worker, reviewer: t.stage.reviewer, preferred_worker: t.stage.preferred_worker, economy: t.stage.economy, saver: t.stage.saver, prompt: t.prompt, cwd: t.cwd, timeout_s: t.stage.timeout_s } : { worker: t.role === "worker" && t.parent_id ? (t.worker === "kiro" ? "kiro-worker" : t.worker) : t.requested || t.worker, planner: t.planner || "none", reviewer: t.reviewer, preferred_worker:t.preferred_worker, economy: t.economy, saver: t.role === "lead" && t.saver, prompt: t.prompt, cwd: t.project || t.cwd, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
+      ? h("button", { onclick: () => { sessionStorage.setItem("agentHubDraft", JSON.stringify(t.role === "planner" && t.stage ? { worker: t.stage.worker, planner: t.worker, reviewer: t.stage.reviewer, preferred_worker: t.stage.preferred_worker, economy: t.stage.economy, saver: t.stage.saver, prompt: t.prompt, cwd: t.cwd, timeout_retries: t.stage.timeout_retries, timeout_s: t.stage.timeout_s } : { worker: t.role === "worker" && t.parent_id ? (t.worker === "kiro" ? "kiro-worker" : t.worker) : t.requested || t.worker, planner: t.planner || "none", reviewer: t.reviewer, preferred_worker:t.preferred_worker, economy: t.economy, saver: t.role === "lead" && t.saver, prompt: t.prompt, cwd: t.project || t.cwd, timeout_retries: t.timeout_retries, timeout_s: t.timeout_s })); location.hash = "#/new"; } }, "以此为模板重新派发") : null;
     head.replaceChildren(
       h("div", { class: "page-head" },
         h("div", {}, h("div", { class: "row" }, workerTag(t.worker), deliveryBadge(t)),
@@ -539,7 +539,7 @@ function viewTask(taskId) {
         ...(t.worker === "kiro" ? ["Kiro 运行目录", h("span", { class: "mono" }, t.run_dir)] : []),
         "创建时间", fmtTime(t.created_at),
         "耗时", t.status === "running" ? `${fmtDur(t.elapsed_s)}（进行中）` : fmtDur(t.duration_s),
-        "超时", `${t.timeout_s}s`,
+        "单轮超时", `${t.timeout_s}s`, "超时恢复", t.timeout_retries ? `最多 ${t.timeout_retries} 次` : "关闭",
         ...(t.validation ? ["测试", t.validation, "测试日志", h("pre", {}, t.validation_tail || "无输出")] : []),
         ...(t.worker === "codex" && t.usage ? ["Token", "输入 " + (t.usage.input_tokens ?? "-") + " / 输出 " + (t.usage.output_tokens ?? "-") + " / 缓存 " + (t.usage.cached_input_tokens ?? "-")] : []),
         "退出码", t.exit_code ?? "-",
@@ -550,7 +550,7 @@ function viewTask(taskId) {
         ...(t.error ? ["错误", h("span", { class: "bad" }, t.error)] : []),
         ...(t.continue_of ? ["继续自", h("a", { href: `#/tasks/${encodeURIComponent(t.continue_of)}`, class: "mono" }, t.continue_of)] : []),
         ...(t.continued_by?.length ? ["已继续为", h("span", {}, t.continued_by.map((id) => h("a", { href: `#/tasks/${encodeURIComponent(id)}`, class: "mono", style: "margin-right:8px" }, id)))] : []),
-        ...(t.resumes?.length ? ["自动续跑", h("span", { class: "warn" }, `网络中断后自动续接了 ${t.resumes.length} 次（${t.resumes.map((r) => r.reason).join("；")}）`)] : []),
+        ...(t.resumes?.length ? ["自动续跑", h("span", { class: "warn" }, `已自动恢复 ${t.resumes.length} 次（${t.resumes.map((r) => r.reason).join("；")}）`)] : []),
         ...(t.resumable ? ["子任务", h("span", { class: "warn" }, "因网络中断退出，子任务没有取消；点“继续这个任务”让 Kiro 接着处理")] : []),
         ...(t.adopts ? ["接管子任务自", h("a", { href: `#/tasks/${encodeURIComponent(t.adopts)}`, class: "mono" }, t.adopts)] : []),
         ...(t.handed_over_to ? ["子任务已移交", h("a", { href: `#/tasks/${encodeURIComponent(t.handed_over_to)}`, class: "mono" }, t.handed_over_to)] : []),
@@ -699,7 +699,7 @@ function renderReview(card, t) {
   const sev = { high: "pill-bad", medium: "pill-warn", low: "" };
   const fixBtn = t.role === "lead" && t.delivery === "rejected" && v.verdict === "fail" ? h("button", { class: "primary", onclick: () => {
     const issues = v.issues.map((i, n) => `${n + 1}. [${i.severity}] ${i.file || ""}${i.line ? ":" + i.line : ""} ${i.problem}\n   证据：${i.evidence || ""}`).join("\n");
-    sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: t.worker === "kiro" ? "kiro" : t.worker + "-lead", reviewer:t.reviewer, preferred_worker:t.preferred_worker, economy:t.economy, saver:t.saver, cwd: t.cwd, timeout_s: t.timeout_s,
+    sessionStorage.setItem("agentHubDraft", JSON.stringify({ worker: t.worker === "kiro" ? "kiro" : t.worker + "-lead", reviewer:t.reviewer, preferred_worker:t.preferred_worker, economy:t.economy, saver:t.saver, cwd: t.cwd, timeout_retries: t.timeout_retries, timeout_s: t.timeout_s,
       prompt: `${t.prompt}\n\n---\n上一轮（任务 ${current}）完成后，独立审查发现以下问题。先逐条复现确认是否真实存在，再修复真实的问题，不属实的说明理由：\n${issues}` }));
     location.hash = "#/new";
   } }, "按审查意见继续修改") : null;
@@ -832,6 +832,9 @@ async function viewNew() {
   cwd.addEventListener("input", () => { cwdMissing = false; syncCwd(); });
   cwdSel.addEventListener("change", () => { cwdMissing = false; if (cwdSel.value === CUSTOM) { cwd.value = ""; } syncCwd(); if (cwdSel.value === CUSTOM) cwd.focus(); });
   const timeout = h("input", { type: "number", min: 1, max: maxTimeout, value: draft.timeout_s ?? defTimeout });
+  const retries = h("select", { "aria-label": "超时自动恢复" },
+    ...[2, 1, 0].map(n => h("option", { value: String(n) }, n ? `最多 ${n} 次` : "关闭")));
+  retries.value = String(draft.timeout_retries ?? 2);
   const PH = {
     kiro: "描述你要做成什么，主控会自己读项目、拆解、派发和验收。例如：\n给 agent-orchestrator 的任务列表页加一个按工作目录筛选的下拉框，并补测试。\n\n不清楚或需要你决定的地方，主控会停下来写在汇报里，不会自己猜。",
     other: "目标：\n相关文件：\n约束：\n验收标准：",
@@ -886,7 +889,7 @@ async function viewNew() {
   const submit = h("button", { class: "primary", onclick: async () => {
     submit.disabled = true;
     try {
-      const body = { template:template.value || undefined, worker: target(), preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", planner:isLead() ? planner.value : "none", economy:isLead() && economy.checked, saver:isLead() && saver.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_s: timeout.value === "" ? null : Number(timeout.value) };
+      const body = { template:template.value || undefined, worker: target(), preferred_worker:isLead() ? preferred.value : "auto", reviewer:isLead() ? reviewer.value : "auto", planner:isLead() ? planner.value : "none", economy:isLead() && economy.checked, saver:isLead() && saver.checked, cwd: cwd.value.trim(), prompt: prompt.value, timeout_retries: Number(retries.value), timeout_s: timeout.value === "" ? null : Number(timeout.value) };
       const items = isLead() ? acceptanceLines(acceptance.value) : [];
       if (items.length) body.acceptance = items;
       const r = await api("/api/tasks", { method: "POST", body });
@@ -907,7 +910,9 @@ async function viewNew() {
       h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "任务内容")), prompt, h("div", { class: "hint" }, promptHint)),
       acceptanceField,
       h("details", { class: "adv" }, h("summary", {}, "更多选项"),
-        h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "超时（秒）")), timeout, h("div", { class: "hint" }, `上限 ${maxTimeout}`))),
+        h("div", { class: "field" }, h("div", { class: "field-head" }, h("label", {}, "单轮超时（秒）")), timeout),
+        h("div", { class: "field" }, h("label", {}, "超时自动恢复"), retries,
+          h("div", { class: "hint" }, `主控与执行者分别计次，单任务累计上限 ${maxTimeout} 秒，受预算限制。涉及付款、部署等不可重复操作时请关闭。`))),
       h("div", { class: "form-foot" }, scopeNote, h("span", { class: "spacer" }), submit)));
   syncSaver();
   sync();

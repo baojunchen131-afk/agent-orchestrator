@@ -69,7 +69,9 @@ def _attempt(tid, meta, result, root):
     for index, resume in enumerate(resumes, start=1):
         at = _time(resume.get("at")) if isinstance(resume, dict) else None
         if at is not None:
-            _put(out, "resume", at, tid, f"网络中断后第 {index} 次自动续接",
+            title = (f"超时后第 {resume.get('attempt', index)} 次恢复" if resume.get("kind") == "timeout"
+                     else f"网络中断后第 {index} 次自动续接")
+            _put(out, "resume", at, tid, title,
                  _clip(resume.get("reason")), 45, f"resume:{tid}:{index}")
     done = _time(result.get("finished_at"))
     if done is None:

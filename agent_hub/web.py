@@ -227,6 +227,8 @@ async def task_create(request, settings):
             raise hub.HubError("未知主控")
         worker = controller if controller in ("kiro", "auto", "random") else controller + "-lead"
     extra = {}
+    if "timeout_retries" in data:
+        extra["timeout_retries"] = data["timeout_retries"]
     if data.get("template"):
         extra["template"] = data["template"]
     acceptance = _acceptance(data.get("acceptance"))

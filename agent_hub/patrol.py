@@ -208,7 +208,8 @@ def tick(root: Path, lead_id: str, cfg: dict | None = None, now: float | None = 
         baseline = state["ticks"] == 0
         for tid, meta in [(lead_id, None), *sorted(children.items())]:
             task_dir = root / tid
-            status = ("running" if lead_alive else "exited") if meta is None else _status(task_dir)["status"]
+            state_info = _status(task_dir) if meta is not None else {"status": "running" if lead_alive else "exited"}
+            status = state_info["status"]
             size = _log_bytes(task_dir)
             prev = state["tasks"].get(tid)
             if prev is None:
@@ -234,7 +235,13 @@ def tick(root: Path, lead_id: str, cfg: dict | None = None, now: float | None = 
             if meta is None and not lead_alive:
                 findings[f"lead_exited:{tid}"] = ("lead_exited", tid, f"主控 {tid} 的进程已退出", {"task_id": tid}, "once")
             if meta is not None and status == "running":
-                limit = (meta.get("created_at") or now) + (meta.get("timeout_s") or 0) + OVERDUE_GRACE_S
+                deadline = (meta.get("created_at") or now) + (meta.get("timeout_s") or 0)
+                resumes = state_info.get("resumes")
+                if isinstance(resumes, list) and resumes and isinstance(resumes[-1], dict):
+                    latest = resumes[-1]
+                    if latest.get("kind") == "timeout" and isinstance(latest.get("deadline"), (int, float)):
+                        deadline = latest["deadline"]
+                limit = deadline + OVERDUE_GRACE_S
                 if now > limit:
                     findings[f"overdue:{tid}"] = ("overdue", tid, f"子任务 {tid} 已超过超时 {meta.get('timeout_s')} 秒仍在运行",
                                                   {"task_id": tid, "timeout_s": meta.get("timeout_s"),

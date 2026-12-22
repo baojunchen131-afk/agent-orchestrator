@@ -14,6 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import timeout_recovery
 from .infrastructure.locking import exclusive_lock
 from .infrastructure.storage import atomic_write
 from .tasks.repository import read_meta, read_result, write_result
@@ -100,6 +101,7 @@ def run(task_dir: Path) -> int:
                 Path(meta["agent_file"]).unlink(missing_ok=True)
             write_result(task_dir, {
                 "status": "failed", "exit_code": None, "error": f"无法启动 worker: {exc}",
+                "launch_permission_denied": isinstance(exc, PermissionError) and exc.filename == meta["argv"][0],
                 "duration_s": 0, "finished_at": time.time(),
             })
             return 1
@@ -193,6 +195,35 @@ def run(task_dir: Path) -> int:
                 stop_group(proc)
             exit_code, timed_out = _wait(proc, deadline, patrol_tick)
 
+        pause_reason = ""
+        if timed_out and not cancelled and meta.get("timeout_retries") and not meta.get("review_of") and not meta.get("stage"):
+            def stopping():
+                return cancelled or (task_dir / "cancel_requested").exists()
+
+            def retry(argv, data, until):
+                nonlocal proc
+                with tempfile.TemporaryFile() as followup:
+                    followup.write(data)
+                    followup.seek(0)
+                    if stopping() or time.time() >= until:
+                        return None, True
+                    proc = groups.start(argv, cwd=meta.get("run_dir") or meta["cwd"],
+                                        stdin=followup, stdout=out, stderr=err)
+                if stopping():
+                    stop_group(proc)
+                return _wait(proc, until, patrol_tick)
+
+            if lead and meta["worker"] == "kiro":
+                session_id = session_id or _find_kiro_session(meta, strict=True)
+            elif lead and meta["worker"] == "codex":
+                session_id = stream.session if not stream.invalid else None
+            elif lead:
+                session_id = meta.get("session_id")
+            exit_code, timed_out, deadline, pause_reason = timeout_recovery.recover(
+                task_dir, meta, lead=lead, started=started, streams=(out, err), resumes=resumes,
+                session=session_id, launch=retry, cancelled=stopping)
+            cancelled = stopping()
+
     if cancelled:
         status = "cancelled"
     elif timed_out:
@@ -207,6 +238,8 @@ def run(task_dir: Path) -> int:
         result["resumes"] = resumes
     if status == "timeout":
         result["error"] = f"执行超过 {meta['timeout_s']} 秒上限，已停止本次执行"
+        if pause_reason:
+            timeout_recovery.pause(result, task_dir, pause_reason)
     # 未登录时 worker 可能以退出码 0 结束但没有产出，此时按失败处理
     if status == "succeeded" and _auth_failed(task_dir):
         result["status"] = "failed"
@@ -274,7 +307,7 @@ def run(task_dir: Path) -> int:
         except Exception as exc:  # noqa: BLE001
             result["autofix_skipped"] = f"启动自动修复出错: {exc}"
     if lead and meta.get("worker") == "kiro":
-        session_id = session_id or _find_kiro_session(meta)
+        session_id = session_id or _find_kiro_session(meta, strict=bool(pause_reason))
         if session_id:
             result["kiro_session_id"] = session_id
         if status == "failed" and _startup_offline(task_dir):
@@ -325,6 +358,12 @@ def run(task_dir: Path) -> int:
     if lead and not result.get("resumable"):
         children = _finish_children(task_dir)
         result.update(children)
+        if children.get("failed_children"):
+            paused = [tid for tid in children["failed_children"]
+                      if read_result(task_dir.parent / tid, strict=False).get("retry_pause")]
+            if paused and not cancelled:
+                result.update(needs_human=True)
+                result.setdefault("retry_pause", {"reason": "必需子任务已暂停，请人工核对", "attempts": paused})
         if children.get("pending_children") or children.get("failed_children"):
             if result["status"] == "succeeded":
                 result["status"] = "failed"

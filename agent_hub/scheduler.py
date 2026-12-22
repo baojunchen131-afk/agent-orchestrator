@@ -182,7 +182,12 @@ def _key(owner: str, data: dict, node: dict) -> str:
 
 def _refresh(node: dict, settings) -> None:
     try:
+        from .worker_fallback import replacement
         result = hub._status(hub.task_path(node["task_id"], settings))
+        new_id = replacement(node["task_id"], result, settings)
+        if new_id:
+            node.update(task_id=new_id, status="running", error=None)
+            return
     except hub.HubError as exc:
         node.update(status="failed", error=str(exc))
         return

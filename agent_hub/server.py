@@ -139,7 +139,7 @@ def list_models() -> str:
 async def wait_task(task_id: str, wait_s: int = 45) -> str:
     """等待任务结束，最多等 wait_s 秒（上限 50）。结束则返回结果，否则返回当前进度。
 
-    任务仍是 running 时可以再次调用继续等待。
+    任务仍是 running 时可以再次调用继续等待。自动换人时请使用返回的新 task_id。
 
     Args:
         task_id: delegate_task 返回的 task_id
@@ -148,7 +148,17 @@ async def wait_task(task_id: str, wait_s: int = 45) -> str:
     try:
         settings = load_settings()
         _check_task(task_id, settings)
-        return _dump(_with_alerts(await hub.wait(task_id, wait_s, settings), settings))
+        from .worker_fallback import replacement
+        result = await hub.wait(task_id, wait_s, settings)
+        try:
+            new_id = replacement(task_id, result, settings)
+        except hub.HubError as exc:
+            result["fallback_error"] = str(exc)
+        else:
+            if new_id:
+                result = dict(hub.get(new_id, settings), retry_of=task_id,
+                              fallback_reason="原执行程序无启动权限，已切换 Worker，请使用新 task_id")
+        return _dump(_with_alerts(result, settings))
     except (hub.HubError, ConfigError) as exc:
         return _dump({"error": str(exc)})
 

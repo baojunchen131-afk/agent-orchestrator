@@ -325,7 +325,7 @@ def delegate(
     isolate: bool = False, reviewer: str = "auto", economy: bool = False, saver: bool = False, template: str | None = None,
     preferred_worker: str = "auto", optional: bool = False, retry_of: str | None = None, planner: str = "none",
     planned: dict | None = None, stage: dict | None = None, depends_on: list[str] | None = None,
-    acceptance: list[str] | None = None, review_digest: str | None = None, schedule_key: str | None = None,
+    timeout_retries: int = 2, acceptance: list[str] | None = None, review_digest: str | None = None, schedule_key: str | None = None,
 ) -> dict:
     """派发任务。planner 不为 none 时先派只读规划者，规划完成后由 Hub 启动监工（双阶段模式）。
 
@@ -350,6 +350,8 @@ def delegate(
         from .template_stats import TEMPLATES
         if source != "web" or not isinstance(template, str) or template not in TEMPLATES:
             raise HubError("无效的任务模板")
+    if type(timeout_retries) is not int or not 0 <= timeout_retries <= 2:
+        raise HubError("超时恢复次数必须是 0、1 或 2")
     requested = worker
     if source == "mcp" and worker == "kiro":
         raise HubError("未知 worker: kiro，执行模式请用 kiro-worker")
@@ -399,7 +401,15 @@ def delegate(
                 model = None
             worker, reason = selected, "主控任务指定执行者"
     if worker in ("auto", "random"):
+        denied_worker = None
+        if retry_of and owner_meta:
+            prior_worker = check_owner(retry_of, owner, settings)
+            if _status(task_path(retry_of, settings)).get("launch_permission_denied"):
+                denied_worker = prior_worker["worker"]
+
         def eligible(candidate):
+            if candidate == denied_worker:
+                return False
             if settings.review_mode == "off":
                 return True
             if controller:
@@ -513,6 +523,7 @@ def delegate(
         return delegate(planner, prompt, str(workdir), timeout, settings, source="web", reviewer=reviewer,
                         economy=economy, saver=saver, template=template, preferred_worker=preferred_worker,
                         stage={"worker": lead_name, "preferred_worker": preferred_worker, "reviewer": reviewer,
+                               **({"timeout_retries": timeout_retries} if timeout_retries != 2 else {}),
                                "economy": economy, "timeout_s": timeout, "route_reason": reason,
                                **({"acceptance": frozen} if frozen else {})})
     with _lock(settings), ExitStack() as rollback:
@@ -536,6 +547,7 @@ def delegate(
                 recovery_scope = intervention.check_target(settings, continue_info["task_id"], continue_info["decision_batch"])
             _check_session_free(worker, continue_info, settings)
             prior_dir = task_path(continue_info["task_id"], settings)
+            timeout_retries = _safe_meta(prior_dir).get("timeout_retries", timeout_retries)
             if returning:
                 adopts = prior_dir.name
             elif _status(prior_dir)["status"] == "lost":
@@ -583,6 +595,7 @@ def delegate(
             parent = {}
             if parent_id:
                 parent = _safe_meta(task_path(parent_id, settings))
+                timeout_retries = parent.get("timeout_retries", timeout_retries)
                 if not routing.lead(parent):
                     raise HubError("缺少有效主控")
                 if (task_dir.parent / parent_id / "closing").exists():
@@ -789,6 +802,8 @@ def delegate(
             (task_dir / "stdin.txt").write_text(stdin_text, encoding="utf-8")
         meta = {
             "id": task_id, "worker": worker, "prompt": prompt, "cwd": str(workdir), "argv": argv,
+            "timeout_retries": timeout_retries if controller or parent_id or (source == "web" and not stage) else 0,
+            "max_timeout_s": settings.max_timeout_s,
             "timeout_s": timeout, "created_at": time.time(), "source": source, "model": used_model,
             "run_dir": str(run_dir), "parent_id": parent_id or None,
             "agent_file": str(agent_file) if agent_file else None,
@@ -889,7 +904,7 @@ def start_supervisor(planner_id: str, execution_plan: dict, settings: Settings) 
                 os.environ.pop(key)
     try:
         t = delegate(stage["worker"], meta["prompt"], meta["cwd"], stage.get("timeout_s"), settings, source="plan",
-                     reviewer=stage.get("reviewer", "auto"), economy=stage.get("economy", False),
+                     timeout_retries=stage.get("timeout_retries", 2), reviewer=stage.get("reviewer", "auto"), economy=stage.get("economy", False),
                      preferred_worker=stage.get("preferred_worker", "auto"),
                      planned={"task_id": planner_id, "worker": meta["worker"], "route_reason": stage.get("route_reason"),
                               "brief": stages.brief(execution_plan, planner_id, meta["worker"]),
@@ -1261,7 +1276,7 @@ def detail(task_id: str, settings: Settings) -> dict:
     info["acceptance"] = meta.get("acceptance")
     if meta.get("acceptance_history"):
         info["acceptance_history"] = meta["acceptance_history"]
-    return {**info, "prompt": meta["prompt"], "argv": meta.get("argv", []), "timeout_s": meta["timeout_s"],
+    return {**info, "timeout_retries": meta.get("timeout_retries", 0), "prompt": meta["prompt"], "argv": meta.get("argv", []), "timeout_s": meta["timeout_s"],
             "created_at": meta["created_at"], "source": meta.get("source", "mcp"),
             "run_dir": meta.get("run_dir", meta["cwd"]), "children": children,
             "review_of": meta.get("review_of"), "review": review, "review_history": review_history,
