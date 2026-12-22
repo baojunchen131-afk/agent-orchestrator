@@ -19,6 +19,13 @@ def summarize(attempts, metas, results):
         meta = metas.get(tid) if isinstance(tid, str) else None
         if not isinstance(meta, dict):
             continue
+        result = results.get(tid) or {}
+        if (meta.get("role") == "lead" and meta.get("continue_of") and isinstance(result, dict)
+                and result.get("status") == "succeeded" and not result.get("unintegrated_children")
+                and isinstance(result.get("reverified_children"), list)):
+            for child in result["reverified_children"]:
+                if isinstance(child, str):
+                    successor[(child, "verified")] = tid
         adopted = meta.get("adopts")
         if isinstance(adopted, str) and adopted:
             successor[adopted] = tid
@@ -162,6 +169,8 @@ def _merged(tid, meta, results, successor):
         if isinstance(record, dict) and not record.get("resumable") and record.get("status") in _CHECKED:
             lead = record
         owner = successor.get(owner)
+    if (tid, "verified") in successor:
+        return True, None
     if lead is None:
         return False, None
     pending = lead.get("unintegrated_children", {})

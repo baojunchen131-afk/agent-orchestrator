@@ -2329,3 +2329,25 @@ def test_live_reject_blocks_previous_recovery_grant(settings, monkeypatch):
         live_decisions.exchange(settings, ack_batch=live_decisions.exchange(settings)["batch"])
     with pytest.raises(hub.HubError, match="拒绝"):
         recovery.check_retry(settings, owner.name, hub._safe_meta(owner), child.name, False, workdir(settings))
+
+
+def test_continuation_checks_previous_unmerged_worktree(settings):
+    import json
+    from agent_hub import runner, workspace, main_tasks
+    root = settings.allowed_roots[0]
+    _git_repo(root)
+    first = _record(settings, 1, "kiro", role="lead")
+    child = _record(settings, 2, result={"status":"succeeded"}, parent_id=first.name, isolated_child=True)
+    tree = workspace.create(root,child.name,True)
+    (child/"meta.json").write_text(json.dumps(dict(hub._read_meta(child),cwd=str(tree))))
+    (tree/"new.py").write_text("complete")
+    (first/"result.json").write_text(json.dumps(dict(status="failed",**runner._finish_children(first))))
+    second = _record(settings, 3, "kiro", role="lead", continue_of=first.name, result={"status":"succeeded"})
+    assert child.name in runner._finish_children(second)["unintegrated_children"]
+    assert main_tasks.rebuild(settings)["tasks"][0]["progress"]["blocked"] == 1
+    (root/"new.py").write_text("complete")
+    third = _record(settings, 4, "kiro", role="lead",continue_of=second.name)
+    verified = runner._finish_children(third)
+    assert verified == {"reverified_children":[child.name]}
+    (third/"result.json").write_text(json.dumps(dict(status="succeeded",**verified)))
+    assert main_tasks.rebuild(settings)["tasks"][0]["progress"]["done"] == 1

@@ -24,6 +24,7 @@
 | [KB-016](entries/KB-016-kiro-acceptance.md) | Kiro 有验收证据却无法解析 | 已确认 | 已修复 | Kiro, hub_acceptance, JSON, 代理, 模型 |
 | [KB-017](entries/KB-017-change-delivery.md) | 追加需求已确认却未投递 | 已确认 | 已修复 | 追加需求, 投递失败, 重试, 待续接 |
 | [KB-018](entries/KB-018-confirmed-notification.md) | 已确认的业务口径和通知重复生成待办 | 已确认 | 已修复 | Kiro, notify, 归档, 假待办 |
+| [KB-019](entries/KB-019-isolated-recheck.md) | 修正隔离文件后续跑仍显示未合入 | 已确认 | 已修复 | 隔离, 续跑, 进度, 未合入 |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 

@@ -594,6 +594,37 @@ def _find_kiro_session(meta: dict, *, strict: bool = False) -> str | None:
     return cands[0].get("sessionId") if cands else None
 
 
+def _pending_integrations(task_dir):
+    """普通续跑只复核同一工作区、同一祖先链中明确未合入的隔离成果。"""
+    from .hub import TASK_ID_RE, _safe_meta, _status
+
+    current = _safe_meta(task_dir)
+    prior = current.get("continue_of")
+    ancestors, pending, checked = set(), set(), set()
+    while isinstance(prior, str) and TASK_ID_RE.fullmatch(prior) and prior not in ancestors:
+        directory = task_dir.parent / prior
+        meta = _safe_meta(directory)
+        if meta.get("cwd") != current.get("cwd") or meta.get("main_id") != current.get("main_id"):
+            break
+        ancestors.add(prior)
+        result = _status(directory)
+        verified = result.get("reverified_children")
+        if result.get("status") == "succeeded" and isinstance(verified, list):
+            checked.update(key for key in verified if isinstance(key, str))
+        missing = result.get("unintegrated_children")
+        if isinstance(missing, dict):
+            pending.update(missing.keys() - checked)
+        prior = meta.get("continue_of")
+    for name in pending:
+        if not TASK_ID_RE.fullmatch(name):
+            continue
+        child = task_dir.parent / name
+        meta = _safe_meta(child)
+        if (meta.get("parent_id") in ancestors and meta.get("isolated_child")
+                and not meta.get("optional") and _status(child)["status"] == "succeeded"):
+            yield name, meta
+
+
 def _finish_children(task_dir: Path) -> dict:
     from .hub import _safe_meta, _status, owned_children
     from . import workspace
@@ -644,8 +675,9 @@ def _finish_children(task_dir: Path) -> dict:
                      and name not in superseded for name, meta in children.items()):
             failed.extend(name for name in retries if name not in failed)
     unintegrated = {}
-    for name in sorted(succeeded):
-        meta = children[name]
+    recheck = dict(_pending_integrations(task_dir))
+    for name in sorted(succeeded | recheck.keys()):
+        meta = children.get(name) or recheck[name]
         if not meta.get("isolated_child") or meta.get("optional"):
             continue
         try:
@@ -653,7 +685,8 @@ def _finish_children(task_dir: Path) -> dict:
             workspace.verify_integration(root, task_dir.parent / name, Path(meta["cwd"]))
         except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
             unintegrated[name] = str(exc)
-    outcomes = {"unintegrated_children": unintegrated, "cancelled_children": stopped,
+    outcomes = {"reverified_children": sorted(recheck.keys() - unintegrated.keys()),
+                "unintegrated_children": unintegrated, "cancelled_children": stopped,
                 "pending_children": sorted(pending), "failed_children": failed}
     return {key: value for key, value in outcomes.items() if value}
 
