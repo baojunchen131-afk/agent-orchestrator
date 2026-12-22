@@ -1,0 +1,294 @@
+{
+  "files": 46,
+  "lines": 11173,
+  "hub_importers": [
+    "agent_hub.changes",
+    "agent_hub.checkpoints",
+    "agent_hub.codex_recovery",
+    "agent_hub.dependencies",
+    "agent_hub.feedback",
+    "agent_hub.intervention",
+    "agent_hub.live_decisions",
+    "agent_hub.main_detail",
+    "agent_hub.main_tasks",
+    "agent_hub.manual",
+    "agent_hub.patrol",
+    "agent_hub.plan",
+    "agent_hub.recovery",
+    "agent_hub.runner",
+    "agent_hub.runner_guard",
+    "agent_hub.scheduler",
+    "agent_hub.server",
+    "agent_hub.takeover",
+    "agent_hub.timeline",
+    "agent_hub.web"
+  ],
+  "hub_functions": 54,
+  "large_functions": {
+    "agent_hub.config.validate": 83,
+    "agent_hub.hub.delegate": 544,
+    "agent_hub.integration.stage": 132,
+    "agent_hub.live_decisions.exchange": 89,
+    "agent_hub.patrol.tick": 92,
+    "agent_hub.plan.build": 138,
+    "agent_hub.runner.run": 369
+  },
+  "imports": {
+    "agent_hub": [],
+    "agent_hub.acceptance": [],
+    "agent_hub.bailian": [],
+    "agent_hub.budgets": [
+      "agent_hub.workers"
+    ],
+    "agent_hub.changes": [
+      "agent_hub.acceptance",
+      "agent_hub.config",
+      "agent_hub.hub",
+      "agent_hub.intervention",
+      "agent_hub.main_detail"
+    ],
+    "agent_hub.checkpoints": [
+      "agent_hub.hub",
+      "agent_hub.main_detail",
+      "agent_hub.snapshot"
+    ],
+    "agent_hub.codex": [
+      "agent_hub.config"
+    ],
+    "agent_hub.codex_recovery": [
+      "agent_hub.hub",
+      "agent_hub.intervention"
+    ],
+    "agent_hub.config": [
+      "agent_hub.codex"
+    ],
+    "agent_hub.decisions": [
+      "agent_hub.issues"
+    ],
+    "agent_hub.delivery_report": [],
+    "agent_hub.dependencies": [
+      "agent_hub.hub",
+      "agent_hub.intervention",
+      "agent_hub.live_decisions",
+      "agent_hub.main_detail",
+      "agent_hub.recovery"
+    ],
+    "agent_hub.failover": [],
+    "agent_hub.feedback": [
+      "agent_hub.hub",
+      "agent_hub.recovery"
+    ],
+    "agent_hub.hub": [
+      "agent_hub.acceptance",
+      "agent_hub.bailian",
+      "agent_hub.budgets",
+      "agent_hub.codex",
+      "agent_hub.config",
+      "agent_hub.decisions",
+      "agent_hub.dependencies",
+      "agent_hub.feedback",
+      "agent_hub.integration",
+      "agent_hub.intervention",
+      "agent_hub.issues",
+      "agent_hub.lifecycle",
+      "agent_hub.live_decisions",
+      "agent_hub.main_detail",
+      "agent_hub.main_tasks",
+      "agent_hub.manual",
+      "agent_hub.models",
+      "agent_hub.patrol",
+      "agent_hub.plan",
+      "agent_hub.recovery",
+      "agent_hub.review",
+      "agent_hub.routing",
+      "agent_hub.runner",
+      "agent_hub.sandbox",
+      "agent_hub.saver",
+      "agent_hub.snapshot",
+      "agent_hub.stages",
+      "agent_hub.takeover",
+      "agent_hub.template_stats",
+      "agent_hub.workers",
+      "agent_hub.workspace"
+    ],
+    "agent_hub.integration": [
+      "agent_hub.review",
+      "agent_hub.sandbox"
+    ],
+    "agent_hub.intervention": [
+      "agent_hub.config",
+      "agent_hub.hub",
+      "agent_hub.main_detail",
+      "agent_hub.main_tasks",
+      "agent_hub.preferences",
+      "agent_hub.recovery"
+    ],
+    "agent_hub.issues": [],
+    "agent_hub.lifecycle": [],
+    "agent_hub.live_decisions": [
+      "agent_hub.config",
+      "agent_hub.hub",
+      "agent_hub.intervention",
+      "agent_hub.issues",
+      "agent_hub.main_detail",
+      "agent_hub.recovery",
+      "agent_hub.routing"
+    ],
+    "agent_hub.main_detail": [
+      "agent_hub.changes",
+      "agent_hub.checkpoints",
+      "agent_hub.delivery_report",
+      "agent_hub.hub",
+      "agent_hub.intervention",
+      "agent_hub.main_tasks",
+      "agent_hub.plan",
+      "agent_hub.saver",
+      "agent_hub.scheduler",
+      "agent_hub.timeline"
+    ],
+    "agent_hub.main_tasks": [
+      "agent_hub.changes",
+      "agent_hub.config",
+      "agent_hub.hub",
+      "agent_hub.lifecycle",
+      "agent_hub.plan",
+      "agent_hub.progress",
+      "agent_hub.routing"
+    ],
+    "agent_hub.manual": [
+      "agent_hub.config",
+      "agent_hub.hub",
+      "agent_hub.integration",
+      "agent_hub.intervention",
+      "agent_hub.live_decisions",
+      "agent_hub.main_detail",
+      "agent_hub.review",
+      "agent_hub.routing",
+      "agent_hub.runner_guard"
+    ],
+    "agent_hub.models": [
+      "agent_hub.config"
+    ],
+    "agent_hub.patrol": [
+      "agent_hub.hub",
+      "agent_hub.plan",
+      "agent_hub.routing"
+    ],
+    "agent_hub.plan": [
+      "agent_hub.hub",
+      "agent_hub.lifecycle",
+      "agent_hub.progress",
+      "agent_hub.routing",
+      "agent_hub.workers"
+    ],
+    "agent_hub.policy_api": [
+      "agent_hub.budgets",
+      "agent_hub.routing"
+    ],
+    "agent_hub.preferences": [
+      "agent_hub.config",
+      "agent_hub.intervention"
+    ],
+    "agent_hub.progress": [],
+    "agent_hub.recovery": [
+      "agent_hub.dependencies",
+      "agent_hub.hub",
+      "agent_hub.intervention",
+      "agent_hub.main_detail"
+    ],
+    "agent_hub.review": [
+      "agent_hub.acceptance",
+      "agent_hub.workspace"
+    ],
+    "agent_hub.routing": [
+      "agent_hub.failover"
+    ],
+    "agent_hub.runner": [
+      "agent_hub.acceptance",
+      "agent_hub.changes",
+      "agent_hub.codex_recovery",
+      "agent_hub.config",
+      "agent_hub.decisions",
+      "agent_hub.feedback",
+      "agent_hub.hub",
+      "agent_hub.integration",
+      "agent_hub.intervention",
+      "agent_hub.issues",
+      "agent_hub.live_decisions",
+      "agent_hub.patrol",
+      "agent_hub.plan",
+      "agent_hub.recovery",
+      "agent_hub.review",
+      "agent_hub.routing",
+      "agent_hub.runner_guard",
+      "agent_hub.scheduler",
+      "agent_hub.snapshot",
+      "agent_hub.stages",
+      "agent_hub.workers",
+      "agent_hub.workspace"
+    ],
+    "agent_hub.runner_guard": [
+      "agent_hub.config",
+      "agent_hub.hub"
+    ],
+    "agent_hub.sandbox": [],
+    "agent_hub.saver": [],
+    "agent_hub.scheduler": [
+      "agent_hub.config",
+      "agent_hub.hub",
+      "agent_hub.routing"
+    ],
+    "agent_hub.server": [
+      "agent_hub.config",
+      "agent_hub.hub",
+      "agent_hub.live_decisions",
+      "agent_hub.models",
+      "agent_hub.scheduler"
+    ],
+    "agent_hub.snapshot": [],
+    "agent_hub.stages": [
+      "agent_hub.codex"
+    ],
+    "agent_hub.takeover": [
+      "agent_hub.codex_recovery",
+      "agent_hub.hub",
+      "agent_hub.intervention",
+      "agent_hub.live_decisions",
+      "agent_hub.main_detail",
+      "agent_hub.recovery",
+      "agent_hub.routing",
+      "agent_hub.runner_guard"
+    ],
+    "agent_hub.template_stats": [
+      "agent_hub.config",
+      "agent_hub.intervention",
+      "agent_hub.main_tasks"
+    ],
+    "agent_hub.timeline": [
+      "agent_hub.hub",
+      "agent_hub.patrol",
+      "agent_hub.plan"
+    ],
+    "agent_hub.web": [
+      "agent_hub.changes",
+      "agent_hub.checkpoints",
+      "agent_hub.config",
+      "agent_hub.hub",
+      "agent_hub.intervention",
+      "agent_hub.main_detail",
+      "agent_hub.main_tasks",
+      "agent_hub.manual",
+      "agent_hub.models",
+      "agent_hub.policy_api",
+      "agent_hub.preferences",
+      "agent_hub.template_stats",
+      "agent_hub.workers"
+    ],
+    "agent_hub.workers": [
+      "agent_hub.codex",
+      "agent_hub.config",
+      "agent_hub.issues"
+    ],
+    "agent_hub.workspace": []
+  }
+}
