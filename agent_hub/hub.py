@@ -1301,7 +1301,7 @@ def detail(task_id: str, settings: Settings) -> dict:
     info["acceptance"] = meta.get("acceptance")
     if meta.get("acceptance_history"):
         info["acceptance_history"] = meta["acceptance_history"]
-    return {**info, "prompt": meta["prompt"], "argv": meta["argv"], "timeout_s": meta["timeout_s"],
+    return {**info, "prompt": meta["prompt"], "argv": meta.get("argv", []), "timeout_s": meta["timeout_s"],
             "created_at": meta["created_at"], "source": meta.get("source", "mcp"),
             "run_dir": meta.get("run_dir", meta["cwd"]), "children": children,
             "review_of": meta.get("review_of"), "review": review, "review_history": review_history,

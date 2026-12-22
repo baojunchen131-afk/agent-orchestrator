@@ -143,3 +143,16 @@ def test_http_cancellation(env, client):
 async def test_invalid_id_error_shapes(client):
     assert client.get("/api/tasks/not-an-id").status_code == 400
     assert "非法的 task_id" in (await call("get_task", task_id="not-an-id"))["error"]
+
+
+def test_legacy_detail_without_argv_is_read_only(env, client):
+    path = record(env, FIRST) / "meta.json"
+    meta = json.loads(path.read_text())
+    del meta["argv"]
+    path.write_text(json.dumps(meta))
+    before = snapshot(env.home)
+    response = client.get("/api/tasks/" + FIRST)
+    assert response.status_code == 200
+    assert response.json()["argv"] == []
+    assert response.json()["status"] == "succeeded"
+    assert snapshot(env.home) == before
