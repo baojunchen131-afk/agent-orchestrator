@@ -365,3 +365,26 @@ def test_saver_inheritance_on_continue(client, env, monkeypatch):
     assert r.status_code == 200
     assert calls[0]["saver"] is True
     assert calls[0]["reviewer"] == "claude"
+
+
+def test_templates_and_preference_endpoints(client, env):
+    templates = "/api/templates"
+    assert len(client.get(templates).json()["templates"]) == 6
+    url = templates + "/daily-coding"
+    assert client.put(url,json={"preferred_worker":"dsh"}).status_code == 200
+    assert client.get(templates).json()["templates"]["daily-coding"]["preferred_worker"] == "dsh"
+    prefs = "/api/preferences"
+    body = dict(question="保留历史记录吗",answer="保留",scope="project",project=str(env))
+    item = client.post(prefs,json=body).json()["entry"]
+    assert client.get(prefs).json()["decisions"][0]["id"] == item["id"]
+    assert client.delete(prefs+"/"+item["id"]).json()["success"]
+    assert client.get(prefs).json()["decisions"] == []
+
+
+def test_decision_save_excludes_suggestions(tmp_path):
+    from agent_hub import intervention
+    path = tmp_path/"decision.json"
+    store = {"events":[],"items":{"other":{"state":"pending","matched_decision":{"answer":"历史建议"}}}}
+    intervention.save(path,store,"target","答复","记录")
+    assert json.loads(path.read_text())["items"]["other"] == {"state":"pending"}
+    assert "matched_decision" in store["items"]["other"]

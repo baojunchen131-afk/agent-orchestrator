@@ -47,7 +47,10 @@ def locked(path):
 def save(path, store, target, title, detail):
     store["events"].append(dict(id=f"decision:{target}:{len(store['events'])}", at=time.time(),
                                 task_id=target, kind="decision", title=title, detail=detail))
-    config._atomic_write(path, json.dumps(store, ensure_ascii=False))
+    # 历史建议仅供当前页面参考，不能复制进其他决策的持久化记录。
+    stored = {key: {k: v for k, v in item.items() if k != "matched_decision"}
+              for key, item in store["items"].items()}
+    config._atomic_write(path, json.dumps({**store, "items": stored}, ensure_ascii=False))
 
 
 def choices(group):

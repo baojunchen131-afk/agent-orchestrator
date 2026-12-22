@@ -138,8 +138,8 @@ def find_matching_decision(settings, question: str, project: str | None = None, 
     """查找匹配的历史决策。
 
     优先级：
-    1. 同项目、未过期、未撤销的决策
-    2. 全局决策（无项目限定）
+    1. 当前项目内同一主任务的有效决策
+    2. 当前项目的有效项目级决策
 
     Args:
         settings: 配置对象
