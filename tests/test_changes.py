@@ -210,3 +210,16 @@ def test_plan_diff_retains_original_and_avoids_duplicate_checks(settings, monkey
     preview = changes.append_requirement(mid, "新增 U20", "原因", settings)
     assert "测试主任务" in preview["diff"] and "复核 U1 结算" in preview["diff"]
     assert preview["affected_units"] == ["U1"]
+
+
+def test_old_lead_cannot_dispatch_queued_requirement(settings, monkeypatch):
+    mid = "20261221-120200-kiro-1a2b3c"
+    _create_main_task(settings, mid)
+    row = dict(current_id=mid,state="running",units=[])
+    monkeypatch.setattr(main_detail, "find", lambda *_: row)
+    proposal = changes.append_requirement(mid, "新增日志", "记录业务操作", settings)
+    changes.confirm_change(mid, proposal["id"], settings)
+    row["current_id"] = "20261221-120202-kiro-2a2b3c"
+    monkeypatch.setattr(hub, "continue_task", lambda *a, **kw: pytest.fail("旧主控尝试投递"))
+    changes.deliver(settings, mid, mid)
+    assert changes.list_changes(mid, settings)[0]["delivery"] == "queued"

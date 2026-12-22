@@ -372,7 +372,7 @@ def run(task_dir: Path) -> int:
             pass
     next_change = False
     if lead and result["status"] == "succeeded" and not result.get("needs_human"):
-        from agent_hub import changes as amendments
+        from agent_hub import changes as amendments, hub
         main = meta.get("main_id") or task_dir.name
         pending_file = task_dir.parent.parent / "changes" / main / "changes.json"
         if pending_file.is_file():
@@ -411,7 +411,12 @@ def run(task_dir: Path) -> int:
     if next_change:
         from agent_hub.config import load_settings
         from dataclasses import replace
-        amendments.deliver(replace(load_settings(), home=task_dir.parent.parent), main, task_dir.name)
+        try:
+            amendments.deliver(replace(load_settings(), home=task_dir.parent.parent), main, task_dir.name)
+        except (ValueError, OSError, KeyError, hub.HubError) as exc:
+            # 结果发布后变更文件仍可能损坏，继续处理待投递的人工决定。
+            result["review_skipped"] = f"追加需求续接失败，请核对变更记录：{exc}"
+            write_json(task_dir / "result.json", result)
     main = meta.get("main_id")
     if main and (task_dir.parent.parent / "decisions" / (main + ".json")).exists():
         from agent_hub import intervention

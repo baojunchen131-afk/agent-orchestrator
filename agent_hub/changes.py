@@ -172,6 +172,8 @@ def deliver(settings, main, tid, *, retry_id=None):
                     raise ChangeError("主控状态已变化，请刷新后重试")
             elif item.get("delivery") != "queued":
                 continue
+            elif main_detail.find(settings, main)["current_id"] != tid:
+                return
             meta = hub._safe_meta(hub.task_path(tid, settings))
             checks = [i["text"] for i in (meta.get("acceptance") or {}).get("items", [])]
             extra = f"已确认的追加需求 v{item['version']}：{item['requirement_text']}\n变更原因：{item['reason']}"
