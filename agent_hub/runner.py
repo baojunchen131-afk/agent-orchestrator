@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .infrastructure.locking import exclusive_lock
 from .infrastructure.storage import atomic_write
+from .tasks.repository import read_meta, read_result, write_result
 
 KILL_GRACE_S = 10
 MAX_RESUMES = 2          # 主控网络中断后自动续跑的次数
@@ -56,7 +57,7 @@ def revert_handover(task_dir: Path, meta: dict) -> None:
 
 
 def run(task_dir: Path) -> int:
-    meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+    meta = read_meta(task_dir)
     from agent_hub.routing import lead as is_lead
     from agent_hub.runner_guard import RunnerGroups
     groups = RunnerGroups(task_dir)
@@ -80,7 +81,7 @@ def run(task_dir: Path) -> int:
         revert_handover(task_dir, meta)
         if meta.get("agent_file"):
             Path(meta["agent_file"]).unlink(missing_ok=True)
-        write_json(task_dir / "result.json", {"status": "cancelled", "exit_code": None,
+        write_result(task_dir, {"status": "cancelled", "exit_code": None,
                    "duration_s": 0, "finished_at": time.time()})
         return 0
 
@@ -97,7 +98,7 @@ def run(task_dir: Path) -> int:
             revert_handover(task_dir, meta)
             if meta.get("agent_file"):
                 Path(meta["agent_file"]).unlink(missing_ok=True)
-            write_json(task_dir / "result.json", {
+            write_result(task_dir, {
                 "status": "failed", "exit_code": None, "error": f"无法启动 worker: {exc}",
                 "duration_s": 0, "finished_at": time.time(),
             })
@@ -406,7 +407,7 @@ def run(task_dir: Path) -> int:
     result.update(finished_at=time.time(), duration_s=round(time.time() - started, 1))
     if patrol_tick:
         patrol_tick.stop(result["status"])
-    write_json(task_dir / "result.json", result)
+    write_result(task_dir, result)
     if next_change:
         from agent_hub.config import load_settings
         from dataclasses import replace
@@ -415,7 +416,7 @@ def run(task_dir: Path) -> int:
         except (ValueError, OSError, KeyError, hub.HubError) as exc:
             # 结果发布后变更文件仍可能损坏，继续处理待投递的人工决定。
             result["review_skipped"] = f"追加需求续接失败，请核对变更记录：{exc}"
-            write_json(task_dir / "result.json", result)
+            write_result(task_dir, result)
     main = meta.get("main_id")
     if main and (task_dir.parent.parent / "decisions" / (main + ".json")).exists():
         from agent_hub import intervention
@@ -719,7 +720,7 @@ def main(task_dir: Path) -> int:
         # 异常退出且没写结果：撤销移交，避免子任务归属停在已退出的主控上
         if not (task_dir / "result.json").exists():
             try:
-                revert_handover(task_dir, json.loads((task_dir / "meta.json").read_text(encoding="utf-8")))
+                revert_handover(task_dir, read_meta(task_dir))
             except (OSError, ValueError):
                 pass
         raise
@@ -733,7 +734,7 @@ def _refresh_plan(task_dir: Path) -> None:
         from agent_hub import plan
         plan.refresh_task(task_dir.parent, task_dir.name)
         # 规划者不属于主控链；它的结果（执行计划）写进所启动监工的链计划
-        supervisor = json.loads((task_dir / "result.json").read_text(encoding="utf-8")).get("supervisor_id")
+        supervisor = read_result(task_dir).get("supervisor_id")
         if supervisor:
             plan.refresh_task(task_dir.parent, supervisor)
     except Exception:  # noqa: BLE001

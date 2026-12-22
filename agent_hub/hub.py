@@ -27,14 +27,14 @@ from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status
 from .decisions import is_decision, report_human_items
 from .infrastructure.locking import exclusive_lock
 from .infrastructure.storage import atomic_write
+from .tasks import repository
+from .tasks.repository import STATUSES, TASK_ID_RE
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
                       kiro_prompt,
                       kiro_resume_argv, parse_output, strip_ansi, task_agent_name, write_task_agent)
 
-TASK_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z]+-[0-9a-f]{6}$")
 MAX_WAIT_S = 50  # 单次 wait 的上限，避免超过 MCP 客户端的调用超时
 LOG_CHUNK = 64 * 1024
-STATUSES = ("running", "succeeded", "failed", "timeout", "cancelled", "lost")
 # Kiro 主控任务启动时把自己的 task_id 放进这个环境变量；它通过 MCP 派发的子任务据此记录 parent_id
 PARENT_ENV = "AGENT_HUB_PARENT_TASK"
 
@@ -100,8 +100,8 @@ def list_workdirs(settings: Settings, worker: str = "kiro") -> list[dict]:
     按最近使用排在前面（看任务记录里的 cwd），其余按名称排序。隐藏目录（. 开头）不列出。
     """
     recent: dict[str, float] = {}
-    for d in tasks_dir(settings).iterdir():
-        m = _safe_meta(d) if d.is_dir() else {}
+    for d in repository.iter_task_dirs(settings.home / "tasks"):
+        m = _safe_meta(d)
         if m.get("cwd") and m.get("source") != "review":
             recent[m["cwd"]] = max(recent.get(m["cwd"], 0), m.get("created_at", 0))
     seen, items = set(), []
@@ -146,61 +146,22 @@ def list_workdirs(settings: Settings, worker: str = "kiro") -> list[dict]:
 
 
 def task_path(task_id: str, settings: Settings) -> Path:
-    if not TASK_ID_RE.match(task_id):
-        raise HubError(f"非法的 task_id: {task_id}")
-    path = tasks_dir(settings) / task_id
-    if not path.is_dir():
-        raise HubError(f"任务不存在: {task_id}")
-    return path
+    try:
+        return repository.task_path(task_id, settings.home / "tasks")
+    except repository.RepositoryError as exc:
+        raise HubError(str(exc)) from exc
 
 
 def _pid_alive(pid_file: Path) -> bool:
-    try:
-        pid = int(pid_file.read_text())
-        os.kill(pid, 0)
-        return True
-    except (FileNotFoundError, ValueError, ProcessLookupError):
-        return False
-    except PermissionError:
-        return True
+    return repository.pid_alive(pid_file)
 
 
 def _status(task_dir: Path) -> dict:
-    result_file = task_dir / "result.json"
-    if result_file.exists():
-        try:
-            result = json.loads(result_file.read_text(encoding="utf-8"))
-            if isinstance(result, dict) and result.get("status") in STATUSES:
-                return result
-        except (ValueError, RecursionError):
-            pass
-    extra = {}
-    if (task_dir / "live-decisions.json").exists() and not (task_dir / "cancel_requested").exists():
-        from .live_decisions import pending
-        questions = pending(task_dir)
-        if questions:
-            extra = {"needs_human": True, "hub_issues": questions}
-    if (task_dir / "resumes.json").exists():
-        try:
-            extra["resumes"] = json.loads((task_dir / "resumes.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pass
-    pid_file = task_dir / "runner.pid"
-    if not pid_file.exists():
-        # runner 刚启动、还没写 pid；超过 30 秒仍没有则视为丢失
-        try:
-            age = time.time() - task_dir.stat().st_mtime
-        except FileNotFoundError:
-            return {"status": "lost", "missing": task_dir.name}
-        if age < 30:
-            return {"status": "running", **extra}
-    elif _pid_alive(pid_file):
-        return {"status": "running", **extra}
-    return {"status": "lost", **extra, "error": "runner 进程已退出但没有写结果，可能被强制终止"}
+    return repository.compute_status(task_dir, probe=_pid_alive)
 
 
 def _read_meta(task_dir: Path) -> dict:
-    return json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+    return repository.read_meta(task_dir)
 
 
 HANDOVER = "handover"  # 可续跑的中断主控目录里记录接管它子任务的续跑主控 ID
@@ -233,8 +194,8 @@ def child_owner(meta: dict, root: Path) -> str | None:
 def owned_children(lead_id: str, root: Path) -> dict[str, dict]:
     """lead_id 当前负责的子任务（自己派发的和接管的）：{task_id: meta}。"""
     found = {}
-    for child in root.iterdir():
-        if child.is_dir() and child.name != lead_id:
+    for child in repository.iter_task_dirs(root):
+        if child.name != lead_id:
             meta = _safe_meta(child)
             if meta.get("parent_id") and child_owner(meta, root) == lead_id:
                 found[child.name] = meta
@@ -258,9 +219,7 @@ def _check_session_free(worker: str, continue_info: dict, settings: Settings) ->
     sid = continue_info.get("session_id")
     root = continue_info.get("agent_root")
     prior = continue_info.get("task_id")
-    for d in tasks_dir(settings).iterdir():
-        if not d.is_dir():
-            continue
+    for d in repository.iter_task_dirs(settings.home / "tasks"):
         m = _safe_meta(d)
         if not m or m.get("worker") != worker or _status(d)["status"] != "running":
             continue
@@ -288,8 +247,8 @@ def running_count(settings: Settings, kiro: bool | None = None, exclude: str | N
     exclude：规划者交接给监工时不计自己，名额在派发锁内直接转给监工。
     """
     count = 0
-    for d in tasks_dir(settings).iterdir():
-        if not d.is_dir() or d.name == exclude:
+    for d in repository.iter_task_dirs(settings.home / "tasks"):
+        if d.name == exclude:
             continue
         meta = _safe_meta(d)
         if kiro is not None and (routing.lead(meta) or meta.get("role") == "planner") != kiro:
@@ -341,9 +300,10 @@ def _discard_unpublished(directory):
 
 
 def _dispatch_failed(directory, exc):
-    from .runner import write_json
-    write_json(directory / "result.json", {"status": "failed", "finished_at": time.time(),
-               "error": f"Runner 启动失败：{exc}", "exit_code": None})
+    repository.write_result(directory, {
+        "status": "failed", "finished_at": time.time(),
+        "error": f"Runner 启动失败：{exc}", "exit_code": None,
+    })
 
 
 def _autofix_dispatched(settings: Settings, root: str | None) -> int:
@@ -351,8 +311,8 @@ def _autofix_dispatched(settings: Settings, root: str | None) -> int:
     if not root:
         return 0
     count = 0
-    for d in tasks_dir(settings).iterdir():
-        m = _safe_meta(d) if d.is_dir() else {}
+    for d in repository.iter_task_dirs(settings.home / "tasks"):
+        m = _safe_meta(d)
         if (m.get("source") == "autofix" and routing.lead(m) and (m.get("agent_root") or d.name) == root
                 and not str(_status(d).get("error") or "").startswith("Runner 启动失败")):
             count += 1
@@ -666,14 +626,14 @@ def delegate(
                     deps.check(settings, parent_id, parent, depends_on, previous.get("unit_id") or retry_of)
                 if economy:
                     key = parent.get("agent_root") or parent_id
-                    count = sum(1 for d in tasks_dir(settings).iterdir() if d.is_dir()
-                                and _safe_meta(d).get("budget_root") == key)
+                    count = sum(1 for d in repository.iter_task_dirs(settings.home / "tasks")
+                                if _safe_meta(d).get("budget_root") == key)
                     if count >= 2:
                         raise HubError("节省模式已派发两次，请主控自行完成剩余任务")
                 if not review_of:
                     key = parent.get("agent_root") or parent_id
-                    chain = [{"worker": m.get("worker"), "status": _status(d)["status"]} for d in tasks_dir(settings).iterdir()
-                             if d.is_dir() and (m := _safe_meta(d)).get("budget_root") == key]
+                    chain = [{"worker": m.get("worker"), "status": _status(d)["status"]} for d in repository.iter_task_dirs(settings.home / "tasks")
+                             if (m := _safe_meta(d)).get("budget_root") == key]
                     try:
                         budgets.check_dispatch(parent.get("budget"), economy, chain, worker)
                     except ValueError as exc:
@@ -688,8 +648,8 @@ def delegate(
                 raise HubError("隔离派发需要运行中的主控，cwd 必须是主控项目根目录")
             if schedule_key:
                 # 锁内检查：同一主控下同一调度键只能派发一次，调度器据此精确认领
-                for other in tasks_dir(settings).iterdir():
-                    m = _safe_meta(other) if other.is_dir() and other.name != task_id else {}
+                for other in repository.iter_task_dirs(settings.home / "tasks"):
+                    m = _safe_meta(other) if other.name != task_id else {}
                     if m.get("schedule_key") == schedule_key and m.get("parent_id") and (
                             m["parent_id"] == parent_id or child_owner(m, tasks_dir(settings)) == parent_id):
                         raise HubError(f"调度键 {schedule_key} 已由子任务 {other.name} 认领，不能重复派发")
@@ -755,8 +715,8 @@ def delegate(
             if git_root and not review_of and not stage:
                 # 续跑主控接管的子任务可以继续使用共享目录；其他运行中的写入仍互斥
                 inherited = owned_children(adopts, tasks_dir(settings)) if adopts else {}
-                for other in tasks_dir(settings).iterdir():
-                    if not other.is_dir() or other.name == parent_id or other.name in inherited:
+                for other in repository.iter_task_dirs(settings.home / "tasks"):
+                    if other.name == parent_id or other.name in inherited:
                         continue
                     active = _safe_meta(other)
                     if active.get("git_root") != str(git_root) or _status(other)["status"] != "running":
@@ -773,7 +733,7 @@ def delegate(
                     git_base = None  # 无法定位文件时由主控核对
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise HubError(f"无法准备工作区或验收配置: {exc}") from exc
-        task_dir.mkdir()
+        repository.create_task_dir(task_id, task_dir.parent)
         rollback.callback(_discard_unpublished, task_dir)
         agent_file = None
         if is_kiro and (not controller or project != workdir):
@@ -873,7 +833,7 @@ def delegate(
             if history:
                 meta["acceptance_history"] = history
         meta.update(main_tasks.identity(meta, task_dir.parent))
-        (task_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        repository.write_meta(task_dir, meta)
         if adopts:
             # 先登记移交再启动，续跑主控一启动就能管理子任务；启动失败时撤销，子任务仍归原主控，可再次续跑
             handover = tasks_dir(settings) / adopts / HANDOVER
@@ -964,8 +924,8 @@ def release_worktree(task_id: str, settings: Settings) -> dict:
         check_not_protected(path, settings, meta["worker"])
         if any(path.is_relative_to(r) for r in settings.read_only_roots):
             raise HubError("工作树位于只读目录")
-        for other in tasks_dir(settings).iterdir():
-            if other.is_dir() and _safe_meta(other).get("git_root") == str(path) and _status(other)["status"] == "running":
+        for other in repository.iter_task_dirs(settings.home / "tasks"):
+            if _safe_meta(other).get("git_root") == str(path) and _status(other)["status"] == "running":
                 raise HubError("工作树仍有运行中的任务")
         try:
             head = workspace.release(root, task_id, path)
@@ -1195,8 +1155,8 @@ def start_review(kiro_task_id: str, settings: Settings, result: dict | None = No
         return {"review_skipped": "没有代码改动"}
     try:
         key = meta.get("agent_root") or kiro_task_id
-        contributors = [m for d in tasks_dir(settings).iterdir() if d.is_dir()
-                        and (m := _safe_meta(d)).get("budget_root") == key and m.get("worker")]
+        contributors = [m for d in repository.iter_task_dirs(settings.home / "tasks")
+                        if (m := _safe_meta(d)).get("budget_root") == key and m.get("worker")]
         reviewer, pairing = routing.reviewer(meta, settings, contributors)
         requirement = _review_requirement(settings, meta)
         result = result if result is not None else _status(task_dir)
@@ -1311,8 +1271,8 @@ def detail(task_id: str, settings: Settings) -> dict:
             "snapshot": {k: v for k, v in (meta.get("snapshot") or {}).items() if k in ("ref", "commit", "branch", "head")} or None,
             "fix_round": meta.get("fix_round") or 0,
             "human_items": chain_human_items(task_id, info, settings),
-            "continued_by": [d.name for d in sorted(tasks_dir(settings).iterdir())
-                             if d.is_dir() and _worker_of(d) == meta["worker"]
+            "continued_by": [d.name for d in repository.list_task_dirs(settings.home / "tasks", reverse=False)
+                             if _worker_of(d) == meta["worker"]
                              and _safe_meta(d).get("continue_of") == task_id] if meta["worker"] in ("kiro", "codex", "claude") else [],
             "can_continue": bool(meta["worker"] in ("codex", "claude") and not meta.get("parent_id") and not meta.get("review_of")
                                  and meta.get("role") != "planner" and (info.get("session_id") or
@@ -1382,10 +1342,7 @@ def chain_human_items(task_id: str, info: dict, settings: Settings) -> list[dict
 
 
 def _safe_meta(task_dir: Path) -> dict:
-    try:
-        return _read_meta(task_dir)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    return repository.read_meta(task_dir, strict=False)
 
 
 def _review_info(review_id: str | None, settings: Settings) -> dict | None:
@@ -1503,7 +1460,7 @@ def cancel(task_id: str, settings: Settings) -> dict:
 def _summary(task_dir: Path) -> dict | None:
     try:
         meta = _read_meta(task_dir)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return None
     status = _status(task_dir)
     prompt = meta["prompt"].strip()
@@ -1538,14 +1495,14 @@ def backfill_sessions(settings: Settings) -> dict:
     from datetime import datetime
     filled = {"kiro": 0, "dsh": 0}
     pending = []
-    for d in tasks_dir(settings).iterdir():
+    for d in repository.iter_task_dirs(settings.home / "tasks"):
         rf = d / "result.json"
-        if not d.is_dir() or not rf.exists():
+        if not rf.exists():
             continue
         try:
-            res = json.loads(rf.read_text(encoding="utf-8"))
+            res = repository.read_result(d)
             meta = _read_meta(d)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
             continue
         if meta["worker"] in ("kiro", "dsh") and not (res.get("kiro_session_id") or res.get("session_id")):
             pending.append((d, meta, res))
@@ -1596,7 +1553,7 @@ def backfill_sessions(settings: Settings) -> dict:
         if sid:
             used.add(sid)
             filled[meta["worker"]] += 1
-            atomic_write(d / "result.json", json.dumps(res, ensure_ascii=False, indent=2))
+            repository.write_result(d, res)
     return filled
 
 
@@ -1612,7 +1569,7 @@ def list_tasks(
     settings: Settings, limit: int = 20, worker: str | None = None, status: str | None = None, q: str | None = None
 ) -> list[dict]:
     items = []
-    for d in sorted((d for d in tasks_dir(settings).iterdir() if d.is_dir()), reverse=True):
+    for d in repository.list_task_dirs(settings.home / "tasks"):
         if worker and f"-{worker}-" not in d.name:
             continue
         item = _summary(d)
@@ -1622,7 +1579,7 @@ def list_tasks(
             # 按任务内容、任务 id、会话 id 搜索
             try:
                 haystack = " ".join([_read_meta(d)["prompt"], item["task_id"], item["session_id"]]).lower()
-            except (FileNotFoundError, json.JSONDecodeError):
+            except (OSError, ValueError, RecursionError):
                 continue
             if q.lower() not in haystack:
                 continue

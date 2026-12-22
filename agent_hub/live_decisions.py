@@ -3,13 +3,7 @@ import json
 import os
 
 from . import config, hub, intervention, issues, main_detail, routing
-
-
-def pending(directory):
-    try:
-        return json.loads((directory / "live-decisions.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
+from .tasks.repository import read_pending as pending
 
 
 def _request(group):

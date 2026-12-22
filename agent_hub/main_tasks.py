@@ -4,6 +4,7 @@ import json
 import math
 
 from . import config, lifecycle, plan, routing
+from .tasks import repository
 
 
 def identity(meta, root):
@@ -34,14 +35,12 @@ def identity(meta, root):
 
 
 def _read(root):
-    from .hub import TASK_ID_RE, _status
+    from .hub import _status
     metas, results, errors = {}, {}, {}
-    for path in sorted(root.glob("*")):
-        if not TASK_ID_RE.fullmatch(path.name) or not path.is_dir():
-            continue
+    for path in repository.list_task_dirs(root, reverse=False):
         tid = path.name
         try:
-            meta = json.loads((path / "meta.json").read_text(encoding="utf-8"))
+            meta = repository.read_meta(path)
             if not isinstance(meta, dict) or not meta.get("worker") or meta.get("id", tid) != tid:
                 raise ValueError
             if meta.get("role") not in (None, "worker", "lead", "planner", "review"):

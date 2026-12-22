@@ -156,3 +156,17 @@ def test_legacy_detail_without_argv_is_read_only(env, client):
     assert response.json()["argv"] == []
     assert response.json()["status"] == "succeeded"
     assert snapshot(env.home) == before
+
+
+def test_task_directory_link_is_excluded_from_both_lists(env, client, tmp_path):
+    original = record(env, FIRST, role="lead")
+    outside = tmp_path / "outside"
+    original.rename(outside)
+    original.symlink_to(outside, target_is_directory=True)
+    record(env, SECOND, role="lead")
+    before = snapshot(outside)
+    with pytest.raises(hub.HubError):
+        hub.task_path(FIRST, env)
+    assert [r["task_id"] for r in client.get("/api/tasks").json()["tasks"]] == [SECOND]
+    assert [r["main_id"] for r in client.get("/api/main-tasks").json()["tasks"]] == [SECOND]
+    assert snapshot(outside) == before
