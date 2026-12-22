@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import json
 import os
 import re
@@ -26,6 +25,8 @@ from pathlib import Path
 from . import acceptance as accept, bailian, budgets, codex, integration, lifecycle, main_tasks, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
 from .decisions import is_decision, report_human_items
+from .infrastructure.locking import exclusive_lock
+from .infrastructure.storage import atomic_write
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
                       kiro_prompt,
                       kiro_resume_argv, parse_output, strip_ansi, task_agent_name, write_task_agent)
@@ -51,12 +52,8 @@ def tasks_dir(settings: Settings) -> Path:
 @contextmanager
 def _lock(settings: Settings):
     """跨进程互斥：MCP server 和网页同时派发时，并发上限检查不会被绕过。"""
-    with open(tasks_dir(settings) / ".lock", "w") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    with exclusive_lock(tasks_dir(settings) / ".lock", mode="w"):
+        yield
 
 
 def resolve_cwd(cwd: str, settings: Settings) -> Path:
@@ -880,8 +877,7 @@ def delegate(
         if adopts:
             # 先登记移交再启动，续跑主控一启动就能管理子任务；启动失败时撤销，子任务仍归原主控，可再次续跑
             handover = tasks_dir(settings) / adopts / HANDOVER
-            handover.with_suffix(".tmp").write_text(task_id, encoding="utf-8")
-            handover.with_suffix(".tmp").replace(handover)
+            atomic_write(handover, task_id)
             rollback.callback(handover.unlink, missing_ok=True)
         if held:
             previous = held.read_text()
@@ -1600,9 +1596,7 @@ def backfill_sessions(settings: Settings) -> dict:
         if sid:
             used.add(sid)
             filled[meta["worker"]] += 1
-            tmp = d / "result.json.tmp"
-            tmp.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(d / "result.json")
+            atomic_write(d / "result.json", json.dumps(res, ensure_ascii=False, indent=2))
     return filled
 
 

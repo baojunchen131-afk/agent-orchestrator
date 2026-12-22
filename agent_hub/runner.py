@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import signal
@@ -15,15 +14,17 @@ import tempfile
 import time
 from pathlib import Path
 
+from .infrastructure.locking import exclusive_lock
+from .infrastructure.storage import atomic_write
+
 KILL_GRACE_S = 10
 MAX_RESUMES = 2          # 主控网络中断后自动续跑的次数
 MIN_RESUME_LEFT_S = 60   # 离超时不到这么多秒就不再续跑
 
 
 def write_json(path: Path, data: dict) -> None:
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    """使用公共 atomic_write（普通模式）。"""
+    atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def stop_group(proc: subprocess.Popen) -> None:
@@ -46,8 +47,7 @@ def revert_handover(task_dir: Path, meta: dict) -> None:
     if not source:
         return
     handover = task_dir.parent / source / "handover"
-    with (task_dir.parent / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with exclusive_lock(task_dir.parent / ".lock"):
         try:
             if handover.read_text(encoding="utf-8").strip() == task_dir.name:
                 handover.unlink()
@@ -75,8 +75,7 @@ def run(task_dir: Path) -> int:
     # 先装好处理器再写 pid：hub 只有读到 pid 才会发取消信号，这样信号不会落在空窗期
     signal.signal(signal.SIGTERM, on_cancel)
     pid = task_dir / "runner.pid"
-    pid.with_suffix(".tmp").write_text(str(os.getpid()))
-    pid.with_suffix(".tmp").replace(pid)
+    atomic_write(pid, str(os.getpid()))
     if cancelled or (task_dir / "cancel_requested").exists():
         revert_handover(task_dir, meta)
         if meta.get("agent_file"):
@@ -630,8 +629,7 @@ def _finish_children(task_dir: Path) -> dict:
     from . import workspace
 
     # 与派发共享锁，关闭入口后不会再有新子任务落在扫描窗口之外。
-    with (task_dir.parent / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with exclusive_lock(task_dir.parent / ".lock"):
         (task_dir / "closing").touch()
         # 包括续跑时从中断主控接管的子任务，它们保留原 parent_id
         children = owned_children(task_dir.name, task_dir.parent)

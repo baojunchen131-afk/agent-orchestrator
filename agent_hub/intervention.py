@@ -8,12 +8,12 @@ D3 业务决策记忆：
 - 兼容旧数据
 """
 from contextlib import contextmanager
-import fcntl
 import hashlib
 import json
 import time
 
 from . import config, hub, main_detail, main_tasks
+from .infrastructure.locking import exclusive_lock
 
 OPEN = {"pending", "deferred", "failed"}
 ACTIONS = {"accept": "采纳", "choose": "选择", "answer": "答复", "ask": "追问",
@@ -39,8 +39,7 @@ def _path(settings, main):
 @contextmanager
 def locked(path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with exclusive_lock(path.with_suffix(".lock")):
         yield
 
 

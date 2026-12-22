@@ -5,15 +5,14 @@ revision 是文件原始字节的 sha256（缺失时为 "absent"）。写入在�
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
-import os
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
 from . import budgets, routing
+from .infrastructure.locking import exclusive_lock
+from .infrastructure.storage import atomic_write
 
 ABSENT = "absent"
 VALIDATORS = {"routing": routing.validate, "budgets": budgets.validate}
@@ -53,26 +52,13 @@ def _parse(kind: str, raw: bytes | None) -> dict:
 @contextmanager
 def _lock(settings, kind: str):
     settings.home.mkdir(parents=True, exist_ok=True)
-    with open(settings.home / f".{kind}.json.lock", "w") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    with exclusive_lock(settings.home / f".{kind}.json.lock", mode="w"):
+        yield
 
 
 def _atomic_write(path: Path, raw: bytes) -> None:
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(raw)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    """使用公共 atomic_write（private=True, sync=True）。"""
+    atomic_write(path, raw, private=True, sync=True)
 
 
 def get(settings, kind: str) -> dict:

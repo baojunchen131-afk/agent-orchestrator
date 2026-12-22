@@ -26,6 +26,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import config, hub, main_tasks, models, main_detail, intervention, policy_api
+from .infrastructure.storage import atomic_write
 from .workers import WORKERS
 
 STATIC = Path(__file__).with_name("static")
@@ -454,9 +455,7 @@ async def steering_put(request, settings):
         raise hub.HubError("内容过大")
     path = config.steering_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    tmp.replace(path)
+    atomic_write(path, content)
     return {"path": str(path), "saved": True}
 
 

@@ -17,6 +17,7 @@ from .codex import default_command
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+from .infrastructure.storage import atomic_write
 
 DSH_APP_BIN = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
 KIRO_BIN = str(Path.home() / ".local/bin/kiro-cli")
@@ -542,9 +543,5 @@ def load_settings() -> Settings:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    """保留旧接口，使用公共 atomic_write（private=True）。"""
+    atomic_write(path, text, private=True)

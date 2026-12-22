@@ -7,7 +7,6 @@
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -21,6 +20,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import hub, snapshot
+from .infrastructure.locking import exclusive_lock
+from .infrastructure.storage import atomic_write
 
 FINAL = "-final"
 STAGES = {"before": "派发前", "final": "送审前"}
@@ -196,21 +197,14 @@ def _store(settings):
 
 @contextmanager
 def _locked(store):
-    fd = os.open(store / ".previews" / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "r+") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    """使用公共 exclusive_lock（nofollow=True）。"""
+    with exclusive_lock(store / ".previews" / ".lock", mode="r+", nofollow=True):
+        yield
 
 
 def _write_json(path, data):
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False)
-    os.replace(tmp, path)
+    """使用公共 atomic_write（private=True）。"""
+    atomic_write(path, json.dumps(data, ensure_ascii=False), private=True)
 
 
 def preview(settings, main_id, task_id):

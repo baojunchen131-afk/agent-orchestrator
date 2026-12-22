@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import hashlib
 import json
 import os
@@ -19,6 +18,7 @@ from pathlib import Path
 
 from . import hub, routing
 from .config import _atomic_write
+from .infrastructure.locking import exclusive_lock
 
 SCHEDULE = "schedule.json"
 LOCK = ".schedule.lock"
@@ -40,12 +40,8 @@ CONTINUE_HINT = "调度未结束：请继续空参调用 schedule_tasks() 直到
 
 @contextmanager
 def _locked(directory: Path):
-    with open(Path(directory) / LOCK, "w") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    with exclusive_lock(Path(directory) / LOCK, mode="w"):
+        yield
 
 
 def _load(directory: Path) -> dict | None:

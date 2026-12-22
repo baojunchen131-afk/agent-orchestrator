@@ -11,13 +11,15 @@
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import secrets
 import time
 from contextlib import contextmanager
 from pathlib import Path
+
+from .infrastructure.locking import exclusive_lock
+from .infrastructure.storage import atomic_write
 
 VERSION = 1
 PLAN_DIR = "plan"
@@ -65,24 +67,13 @@ def _locked(folder: Path):
         parent = folder.parent.stat()
         folder.mkdir(exist_ok=True)
         os.utime(folder.parent, ns=(parent.st_atime_ns, parent.st_mtime_ns))
-    with open(folder / ".lock", "a") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    with exclusive_lock(folder / ".lock"):
+        yield
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp")
-    try:
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    """使用公共 atomic_write（sync=True）。"""
+    atomic_write(path, text, sync=True)
 
 
 def _valid(data, chain: str) -> bool:
