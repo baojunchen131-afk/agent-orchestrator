@@ -88,3 +88,14 @@ def test_self_handled_l1_note_keeps_real_requests():
     assert report_human_items(head + "- " + _SELF_NOTE + "\n") != []
     assert report_human_items(head + _SELF_NOTE.replace("，不需要用户处理", "") + "\n") != []
     assert report_human_items(head + _SELF_NOTE + "\n请审批上线\n") != []
+
+
+def test_acknowledged_choice_and_rendered_notification():
+    body = '无（已确认：只统计销售额，退款单列）'
+    note = '\nhub_issue JSON\n{"category":"notify","reason":"已按用户确认的口径实现"}'
+    assert not report_human_items(_section(body))
+    assert not report_human_items(_section(body + note))
+    assert not report_human_items(_section("无" + note))
+    for other in (body + '\n是否上线？', body + note.replace('notify','approval'),
+                  body + note + '\n请审批', '无（已确认：是否上线）', body + note[:-1]):
+        assert report_human_items(_section(other))

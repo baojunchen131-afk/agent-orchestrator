@@ -182,7 +182,7 @@ def view(row, settings):
 
 
 def inbox(settings):
-    return [item for row in main_tasks.rebuild(settings)["tasks"] if row["needs_attention"]
+    return [item for row in main_tasks.rebuild(settings)["tasks"] if not row["archived"] and row["needs_attention"]
             for item in view(row, settings)[0] if item["state"] in OPEN]
 
 

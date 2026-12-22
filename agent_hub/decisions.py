@@ -76,8 +76,24 @@ def report_human_items(report: str) -> list[str]:
     found = REPORT_HUMAN_RE.search(_strip_acceptance(_FENCE_RE.sub("", report or "")))
     if not found:
         return []
+    body = found.group(1).strip()
+    # Kiro 有时将“无”附上已确认的结论，随后输出仅含通知的 JSON。
+    confirmed = re.fullmatch(
+        r"(?:[-*]\s*)?无(?:[（(]已确认[：:]([^（）()\n]+)[）)])?。?"
+        r"(?:\s*\nhub_issue(?:[ \t]+JSON)?\s*\n(\{.*\}))?", body, re.S | re.I)
+    if confirmed:
+        try:
+            note = json.loads(confirmed[2]) if confirmed[2] else {}
+        except (ValueError, RecursionError):
+            note = None
+        if isinstance(note, dict) and (not confirmed[2] or (
+                set(note) == {"category","reason"} and note["category"] == "notify"
+                and isinstance(note["reason"], str))):
+            summary = (confirmed[1] or "") + note.get("reason", "")
+            if not _KEEP_RE.search(summary.replace("已确认", "").replace("已按用户确认的", "")) and not re.search(r"审批|请|吗|待定|需用户", summary):
+                return []
     items: list[str] = []
-    for ln in found.group(1).splitlines():
+    for ln in body.splitlines():
         if not ln.strip():
             continue
         # “无”后的说明（Kiro 可能插入空行）：L1 已归类 self、不需用户处理。含请求词的不丢

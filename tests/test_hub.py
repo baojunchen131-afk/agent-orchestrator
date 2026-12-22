@@ -1860,6 +1860,11 @@ async def test_decision_resumes_original_kiro_once(kiro_settings):
     await finish(main, kiro_settings)
     item, = intervention.inbox(kiro_settings)
     assert "8080" in item["question"]
+    from agent_hub import main_tasks
+    main_tasks.set_archived(kiro_settings, main, True)
+    assert not intervention.inbox(kiro_settings)
+    main_tasks.set_archived(kiro_settings, main, False)
+    assert intervention.inbox(kiro_settings)[0]["decision_id"] == item["decision_id"]
     body = dict(main_id=main, revision=1, request_id="first", action="answer", answer="用 8080")
     receipt = intervention.respond(kiro_settings, item["decision_id"], body)
     assert receipt["state"] == "dispatched", receipt
