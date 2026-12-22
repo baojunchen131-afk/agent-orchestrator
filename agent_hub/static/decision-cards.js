@@ -125,6 +125,7 @@ async function dcSubmit(item, action, answer, extra, reload, setBusy) {
   }
   dcRequestIds.delete(key);
   dcReport(data);
+  if (data?.memory_warning) toast(data.memory_warning, true);
   try {
     if (typeof reload === "function") await reload();
   } catch (err) {

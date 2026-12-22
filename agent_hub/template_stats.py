@@ -85,7 +85,14 @@ def load_templates(home: Path) -> dict:
             return default_templates()
         # 合并默认模板，确保所有模板都存在
         result = default_templates()
-        result.update(data)
+        for key, fields in data.items():
+            if key not in result:
+                continue
+            try:
+                validate_template_updates(fields)
+            except ValueError:
+                continue
+            result[key].update(fields)
         return result
     except (json.JSONDecodeError, OSError):
         return default_templates()
@@ -102,7 +109,7 @@ def save_templates(home: Path, templates: dict) -> None:
 def validate_template_updates(updates: dict) -> None:
     """验证模板更新字段。"""
     if not isinstance(updates, dict) or any(
-        not isinstance(v, str) or not v.strip() for k, v in updates.items() if k != "economy"
+        not isinstance(v, str) or (k != "description" and not v.strip()) for k, v in updates.items() if k != "economy"
     ):
         raise ValueError("模板字段需为非空文本")
     unknown = set(updates.keys()) - EDITABLE_FIELDS

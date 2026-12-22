@@ -928,8 +928,8 @@ async function viewConfig() {
       memory.replaceChildren(h("h3", {}, "决策记忆"));
       for (const item of decisions.filter(x => !x.revoked)) {
         memory.append(h("p", {}, item.question + " · " + item.answer + " · " +
-          (item.scope==="project" ? "项目" : "任务") + " · " + (item.project || item.main_id || "") +
-          " · " + item.source + " · " + new Date(item.expires_at*1000).toLocaleString() + " 到期 ",
+          ({project:"项目", task:"任务", session:"仅本次"}[item.scope] || "未知") + " · " + (item.project || item.main_id || "") +
+          " · " + item.source + " · " + (item.expires_at ? new Date(item.expires_at*1000).toLocaleString() + " 到期 " : "仅本次 "),
           h("button", {onclick:async () => {
             try {
               await api("/api/preferences/"+encodeURIComponent(item.id),{method:"DELETE"});

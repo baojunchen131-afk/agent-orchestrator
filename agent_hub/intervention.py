@@ -280,7 +280,8 @@ def respond(settings, decision_id, body):
                     source="user",
                 )
             except Exception:
-                pass  # 偏好设置记录失败不影响主流程
+                item["memory_warning"] = "决策记忆保存失败，本次答复仍按原流程处理"
+                detail += " · " + item["memory_warning"]
 
         if any(i["state"] in ("pending", "deferred") for i in group):
             save(path, store, item["target"], title, detail)

@@ -334,3 +334,14 @@ class TestTemplateIntegration:
         # 验证可以读取
         loaded = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
         assert loaded["template"] == "daily-coding"
+
+
+def test_partial_template_keeps_defaults_and_invalid_values_are_ignored(home):
+    (home/"templates.json").write_text(json.dumps({
+        "daily-coding":{"description":"备注"}, "docs":{"name":None}, "other":42,
+    }))
+    values = load_templates(home)
+    assert values["daily-coding"]["name"] == "日常编码"
+    assert values["daily-coding"]["description"] == "备注"
+    assert values["docs"]["name"] == "文档整理"
+    assert "other" not in values

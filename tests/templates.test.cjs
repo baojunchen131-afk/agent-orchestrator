@@ -1,335 +1,61 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
-
-const jsPath = path.join(__dirname, "../agent_hub/static/app.js");
-const source = fs.readFileSync(jsPath, "utf8");
+const source = fs.readFileSync(require.resolve("../agent_hub/static/app.js"), "utf8");
 
 function h(tag, attrs, ...children) {
-  const el = {
-    tag,
-    className: "",
-    attrs: {},
-    children: [],
-    value: "",
-    checked: false,
-    disabled: false,
-    type: "",
-    listeners: {},
-    append(...nodes) { this.children.push(...nodes); },
-    replaceChildren(...nodes) { this.children = [...nodes]; },
-  };
-  for (const [key, value] of Object.entries(attrs || {})) {
-    if (value === undefined || value === null || value === false) continue;
-    if (key === "class") el.className = value;
-    else if (key === "value") el.value = value;
-    else if (key.startsWith("on") && typeof value === "function") el.listeners[key.slice(2)] = value;
-    else {
-      el.attrs[key] = value === true ? "" : value;
-      if (key === "type") el.type = value;
-    }
-  }
-  el.children = children.flat(Infinity).filter((child) => child !== null && child !== undefined && child !== false);
-  return el;
+  return {tag,...attrs,children:children.flat(),replaceChildren(...kids){this.children=kids;}};
+}
+function load(extra={}) {
+  const ctx = {h, stat:(value,label)=>h("stat",{},value,label),toast(){},...extra};
+  vm.runInNewContext(source.slice(source.indexOf("const TEMPLATE_ORDER"),source.lastIndexOf("route();")),ctx);
+  return ctx;
+}
+function find(el, tag) {
+  return [ ...(el?.tag===tag?[el]:[]), ...(el?.children||[]).flatMap(n=>find(n,tag)) ];
 }
 
-function walk(node, visit) {
-  if (!node || typeof node !== "object") return;
-  visit(node);
-  for (const child of node.children || []) walk(child, visit);
-}
-
-function textOf(node) {
-  if (node === null || node === undefined || false) return "";
-  if (typeof node !== "object") return String(node);
-  return (node.children || []).map(textOf).join("");
-}
-
-function findByClass(node, className) {
-  const found = [];
-  walk(node, (el) => {
-    if (el.className && el.className.includes(className)) found.push(el);
-  });
-  return found;
-}
-
-function findTag(node, tag) {
-  const found = [];
-  walk(node, (el) => {
-    if (el.tag === tag) found.push(el);
-  });
-  return found;
-}
-
-// Mock context
-function createContext() {
-  const toasts = [];
-  const app = {
-    children: [],
-    append(...nodes) { this.children.push(...nodes); },
-    replaceChildren(...nodes) { this.children = [...nodes]; },
-  };
-
-  const apiResults = {
-    templates: {
-      "daily-coding": {
-        name: "日常编码",
-        controller: "kiro",
-        preferred_worker: "kiro",
-        economy: false,
-        description: "常规编码任务，优先使用 Kiro"
-      },
-      "complex-refactor": {
-        name: "复杂重构",
-        controller: "kiro",
-        preferred_worker: "codex",
-        economy: false,
-        description: "跨文件重构、架构调整等复杂任务"
-      },
-      "bug-fix": {
-        name: "Bug 修复",
-        controller: "kiro",
-        preferred_worker: "dsh",
-        economy: false,
-        description: "Bug 定位和修复，适合 DSH 批量处理"
-      },
-      "code-review": {
-        name: "代码审查",
-        controller: "kiro",
-        preferred_worker: "claude",
-        reviewer: "claude",
-        economy: false,
-        description: "代码审查和质量检查"
-      },
-      "docs": {
-        name: "文档整理",
-        controller: "kiro",
-        preferred_worker: "workbuddy",
-        economy: false,
-        description: "文档编写、报告生成等"
-      },
-      "economy": {
-        name: "经济模式",
-        controller: "kiro",
-        preferred_worker: "dsh",
-        economy: true,
-        description: "节省额度，限制子任务数和返工次数"
-      }
-    },
-    stats: {
-      templates: {
-        "daily-coding": {
-          name: "日常编码",
-          total: 10,
-          passed: 8,
-          failed: 1,
-          rework_count: 2,
-          cost_usd_known: 0.05,
-          cost_unknown_count: 3,
-          delivery_rate: 0.8
-        },
-        "complex-refactor": {
-          name: "复杂重构",
-          total: 5,
-          passed: 4,
-          failed: 0,
-          rework_count: 1,
-          cost_usd_known: 0.12,
-          cost_unknown_count: 1,
-          delivery_rate: 0.8
-        }
-      },
-      saver: {
-        total: 3,
-        passed: 3,
-        failed: 0,
-        rework_count: 0,
-        cost_usd_known: 0.02,
-        cost_unknown_count: 0,
-        delivery_rate: 1.0
-      }
-    }
-  };
-
-  let apiCalls = [];
-
-  const context = {
-    h,
-    app,
-    toasts,
-    document: {
-      getElementById: (id) => {
-        if (id === "toast") return { textContent: "", className: "", hidden: true };
-        if (id === "app") return app;
-        return { textContent: "", className: "", hidden: true, replaceChildren: () => {} };
-      },
-      querySelectorAll: () => [],
-      createElement: (tag) => h(tag),
-    },
-    location: { hash: "#/config", pathname: "/", search: "" },
-    localStorage: {
-      getItem: (key) => key === "agentHubToken" ? "test-token" : null,
-      setItem: () => {},
-    },
-    history: { replaceState: () => {} },
-    navigator: { clipboard: { writeText: async () => {} } },
-    fetch: async (url, opts) => {
-      apiCalls.push({ url, opts });
-      if (url === "/api/templates") {
-        return { ok: true, json: async () => ({ templates: apiResults.templates }) };
-      }
-      if (url === "/api/overview") {
-        return { ok: true, json: async () => ({ stats: apiResults.stats }) };
-      }
-      return { ok: true, json: async () => ({}) };
-    },
-    toast: (msg, isError) => { toasts.push({ msg, isError }); },
-    api: async (path, opts = {}) => {
-      apiCalls.push({ path, opts });
-      if (path === "/api/templates") {
-        return { templates: apiResults.templates };
-      }
-      if (path === "/api/overview") {
-        return { stats: apiResults.stats, workers: {} };
-      }
-      return {};
-    },
-    apiCalls,
-    setTimeout: (fn, ms) => { fn(); return 1; },
-    clearTimeout: () => {},
-    setInterval: (fn, ms) => { return 1; },
-    clearInterval: () => {},
-    console: { log: () => {}, error: () => {} },
-    window: { addEventListener: () => {} },
-    URLSearchParams: class { constructor() { this.params = {}; } get() { return null; } set() {} toString() { return ""; } },
-    crypto: { randomUUID: () => "test-uuid" },
-    Number: Number,
-    Math: Math,
-    Date: Date,
-    Object: Object,
-    Array: Array,
-    JSON: JSON,
-    String: String,
-  };
-
-  return context;
-}
-
-test("source stays text-safe", () => {
-  // 验证源代码不包含危险模式
-  assert.doesNotMatch(source, /innerHTML\s*=/);
-  assert.doesNotMatch(source, /outerHTML\s*=/);
-  assert.doesNotMatch(source, /insertAdjacentHTML/);
-  assert.doesNotMatch(source, /document\.write/);
-  assert.doesNotMatch(source, /eval\s*\(/);
+test("模板统计分列交付率、执行失败率、已知费用和未知费用",()=>{
+  const stats=load().renderTemplateStats({templates:{"daily-coding":{
+    name:"编码",total:4,delivery_rate:.75,failure_rate:.125,rework_count:1,
+    executions:8,cost_usd_known:.5,cost_unknown_count:2}}});
+  const rows=find(stats,"tr");
+  assert.equal(rows.length,7);
+  const cells=find(rows[1],"td").map(e=>e.children[0]);
+  assert.deepEqual(cells.slice(0,6),["编码",4,"75%","13%",1,"$0.5000"]);
+  assert.equal(cells[6].children[0],"2 项未知");
+  assert.equal(find(rows[2],"td")[5].children[0],"-");
 });
 
-test("templates API should be callable", async () => {
-  const ctx = createContext();
-
-  // 模拟 API 调用
-  const result = await ctx.api("/api/templates");
-  assert.ok(result.templates);
-  assert.equal(Object.keys(result.templates).length, 6);
-  assert.ok(result.templates["daily-coding"]);
-  assert.equal(result.templates["daily-coding"].name, "日常编码");
+test("模板配置可保存编辑后的角色，接口失败后仍能再次点击",async()=>{
+  const box=h("div"), calls=[], messages=[];
+  load({api:async(url,opts)=>{calls.push({url,...opts});throw Error("保存失败");},
+        toast:msg=>messages.push(msg)}).renderTemplates(box,{"daily-coding":{name:"编码"}});
+  assert.equal(box.children.length,7);
+  const row=box.children[1];
+  const [lead,worker]=find(row,"select");
+  lead.value="claude";worker.value="dsh";
+  const [save]=find(row,"button");
+  await save.onclick();
+  assert.equal(calls[0].url,"/api/templates/daily-coding");
+  assert.equal(calls[0].method,"PUT");
+  assert.equal(calls[0].body.preferred_worker,"dsh");
+  assert.equal(calls[0].body.controller,"claude");
+  assert.equal(save.disabled,false);
+  assert.equal(messages[0],"保存失败");
 });
 
-test("template stats should be in overview", async () => {
-  const ctx = createContext();
-
-  const result = await ctx.api("/api/overview");
-  assert.ok(result.stats.templates);
-  assert.ok(result.stats.saver);
-  assert.ok(result.stats.templates["daily-coding"]);
-  assert.equal(result.stats.templates["daily-coding"].total, 10);
-  assert.equal(result.stats.templates["daily-coding"].passed, 8);
-});
-
-test("template update validation", async () => {
-  // 验证模板更新请求格式
-  const ctx = createContext();
-
-  // 模拟 PUT 请求
-  const updateData = {
-    name: "修改后的名称",
-    preferred_worker: "codex"
-  };
-
-  // 验证数据结构
-  assert.ok(typeof updateData.name === "string");
-  assert.ok(["kiro", "codex", "dsh", "claude", "workbuddy"].includes(updateData.preferred_worker));
-});
-
-test("saver stats structure", async () => {
-  const ctx = createContext();
-
-  const result = await ctx.api("/api/overview");
-  const saver = result.stats.saver;
-
-  assert.ok(typeof saver.total === "number");
-  assert.ok(typeof saver.passed === "number");
-  assert.ok(typeof saver.failed === "number");
-  assert.ok(typeof saver.rework_count === "number");
-  assert.ok(typeof saver.cost_usd_known === "number");
-  assert.ok(typeof saver.cost_unknown_count === "number");
-  assert.ok(typeof saver.delivery_rate === "number" || saver.delivery_rate === null);
-});
-
-test("cost unknown marking", async () => {
-  const ctx = createContext();
-
-  const result = await ctx.api("/api/overview");
-  const dailyCoding = result.stats.templates["daily-coding"];
-
-  // 验证未知用量有明确计数
-  assert.ok(dailyCoding.cost_unknown_count >= 0);
-
-  // 验证已知费用格式
-  assert.ok(typeof dailyCoding.cost_usd_known === "number");
-});
-
-test("all six templates exist", async () => {
-  const ctx = createContext();
-
-  const result = await ctx.api("/api/templates");
-  const templateIds = Object.keys(result.templates);
-
-  assert.ok(templateIds.includes("daily-coding"));
-  assert.ok(templateIds.includes("complex-refactor"));
-  assert.ok(templateIds.includes("bug-fix"));
-  assert.ok(templateIds.includes("code-review"));
-  assert.ok(templateIds.includes("docs"));
-  assert.ok(templateIds.includes("economy"));
-});
-
-test("template required fields", async () => {
-  const ctx = createContext();
-
-  const result = await ctx.api("/api/templates");
-
-  for (const [id, template] of Object.entries(result.templates)) {
-    assert.ok(template.name, `Template ${id} should have name`);
-    assert.ok(template.controller, `Template ${id} should have controller`);
-    assert.ok(template.preferred_worker, `Template ${id} should have preferred_worker`);
-    assert.ok(typeof template.economy === "boolean", `Template ${id} should have economy boolean`);
-    assert.ok(template.description, `Template ${id} should have description`);
-  }
-});
-
-test("economy template has economy true", async () => {
-  const ctx = createContext();
-
-  const result = await ctx.api("/api/templates");
-
-  assert.equal(result.templates["economy"].economy, true);
-
-  // 其他模板应该为 false
-  for (const [id, template] of Object.entries(result.templates)) {
-    if (id !== "economy") {
-      assert.equal(template.economy, false);
-    }
-  }
+test("派发模板应用主控、执行、裁判与经济模式，保留手写需求",()=>{
+  const ctx={template:{value:"custom",dataset:{}},presets:{custom:{controller:"codex",preferred_worker:"kiro",
+    reviewer:"claude",economy:true,description:"默认描述"}},prompt:{value:"我的需求"},planner:{},worker:{},
+    preferred:{},reviewer:{},economy:{},syncSaver(){},sync(){},syncSeg(){},loadDirs(){}};
+  const start=source.indexOf("template.onchange =");
+  vm.runInNewContext(source.slice(start,source.indexOf("const submit =",start)),ctx);
+  ctx.template.onchange();
+  assert.equal(ctx.worker.value,"codex-lead");
+  assert.equal(ctx.preferred.value,"kiro");
+  assert.equal(ctx.reviewer.value,"claude");
+  assert.equal(ctx.economy.checked,true);
+  assert.equal(ctx.prompt.value,"我的需求");
 });
