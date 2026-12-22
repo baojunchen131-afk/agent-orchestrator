@@ -41,7 +41,8 @@ def record(env, tid, **fields):
     folder = env.home / "tasks" / tid
     folder.mkdir(parents=True)
     # 老记录没有 main_id、unit_id 和显式 id。
-    meta = dict(worker=tid.split("-")[2], cwd=str(env.allowed_roots[0]), prompt="sample", created_at=1, **fields)
+    meta = dict(worker=tid.split("-")[2], cwd=str(env.allowed_roots[0]), prompt="sample", created_at=1,
+                argv=["fake-worker"], timeout_s=60, **fields)
     (folder / "meta.json").write_text(json.dumps(meta))
     (folder / "result.json").write_text(json.dumps(dict(status="succeeded", finished_at=2, duration_s=1)))
     return folder
@@ -89,6 +90,9 @@ async def test_legacy_read_paths_agree_without_writing(env, client):
     before = snapshot(env.home)
     row, = main_tasks.rebuild(env)["tasks"]
     assert row["main_id"] == FIRST and row["unit_count"] == 1
+    assert {t["task_id"] for t in client.get("/api/tasks").json()["tasks"]} == {FIRST, CHILD}
+    assert client.get("/api/tasks/" + CHILD).json()["status"] == "succeeded"
+    assert client.get("/api/main-tasks").json()["tasks"][0]["main_id"] == FIRST
     assert client.get("/api/main-tasks/" + FIRST).json()["current_id"] == FIRST
     assert client.get("/api/overview").json()["stats"]["days"] == 7
     assert (await call("get_task", task_id=CHILD))["status"] == "succeeded"
