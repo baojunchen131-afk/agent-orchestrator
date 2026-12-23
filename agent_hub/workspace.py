@@ -113,7 +113,7 @@ def verify_integration(root: Path, directory: Path, path: Path) -> None:
         if not entry:
             continue
         xy, name = entry[:2], entry[3:]
-        if xy == "??" and _generated_cache(name):
+        if xy == "??" and _generated_cache(name) and not (path / name).is_symlink():
             continue  # 运行测试产生的 Python 字节码缓存不是交付物（KB-025）
         if xy != "??" and " " not in xy:
             raise ValueError(f"{name} 有冲突或不同的暂存与工作区版本，请先核对")

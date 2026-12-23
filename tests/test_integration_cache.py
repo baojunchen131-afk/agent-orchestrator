@@ -34,6 +34,20 @@ def test_bytecode_cache_is_not_a_deliverable(repo):
     workspace.verify_integration(root, folder, tree)
 
 
+def test_tracked_bytecode_and_cache_symlinks_still_block(repo, tmp_path):
+    root, tree, folder = repo
+    (tree / "lib.pyc").write_bytes(b"tracked")
+    workspace.git(tree, "add", "lib.pyc")  # 被跟踪的 .pyc 是交付物，必须整合
+    with pytest.raises(ValueError, match="lib.pyc"):
+        workspace.verify_integration(root, folder, tree)
+    workspace.git(tree, "rm", "-q", "--cached", "lib.pyc")
+    (tree / "lib.pyc").unlink()
+    (tree / "__pycache__").mkdir()
+    (tree / "__pycache__" / "link.pyo").symlink_to(tmp_path)  # 缓存目录中的符号链接不按缓存跳过
+    with pytest.raises(ValueError, match="link.pyo"):
+        workspace.verify_integration(root, folder, tree)
+
+
 @pytest.mark.parametrize("name", ["sales.py", "pycache_notes.txt", "data/__pycache__", "report.pyc.txt"])
 def test_other_untracked_files_still_block(repo, name):
     root, tree, folder = repo
