@@ -210,14 +210,23 @@ def _discard_unpublished(directory):
         return
     for file in ("stdin.txt", "sandbox.sb"):
         (directory / file).unlink(missing_ok=True)
+    agents = directory / ".kiro" / "agents"  # Kiro 执行者的任务级 Agent 配置
+    if agents.is_dir() and not agents.is_symlink():
+        for file in agents.glob("*.json"):
+            file.unlink(missing_ok=True)
+        for folder in (agents, agents.parent):
+            try:
+                folder.rmdir()
+            except OSError:
+                break
     if not any(directory.iterdir()):
         directory.rmdir()
 
 
-def _dispatch_failed(directory, exc):
+def _dispatch_failed(directory, exc, step="Runner 启动失败"):
     repository.write_result(directory, {
         "status": "failed", "finished_at": time.time(),
-        "error": f"Runner 启动失败：{exc}", "exit_code": None,
+        "error": f"{step}：{exc}", "exit_code": None,
     })
 
 
@@ -476,120 +485,129 @@ def delegate(
                     git_base = None  # 无法定位文件时由主控核对
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise HubError(f"无法准备工作区或验收配置: {exc}") from exc
-        repository.create_task_dir(task_id, task_dir.parent)
-        rollback.callback(_discard_unpublished, task_dir)
-        agent_file = None
-        if is_kiro and (not controller or project != workdir):
-            settings = replace(settings, kiro_write_scope="target")
-        if is_kiro:
-            agent_root = (continue_info or {}).get("agent_root") or task_id
-            instruction = ("节省模式，整条任务链最多派发两次子任务。\n" if economy else "") + work_prompt
-            if saver:
-                from .saver import knowledge
-                instruction += knowledge(prompt)
-                instruction = ("极致省额模式：锁定 Kiro 主控执行、百炼终审，禁止隐式调用 Codex。\n"
-                              "遇到问题先查本地知识库，普通问题自行处理，审批要求不变。\n"
-                              "连续三次失败时暂停，提供可复制的 Codex 交接摘要（包含任务 ID、当前进度、剩余工作）。\n\n") + instruction
-            if controller and preferred_worker in ("auto", "random") and not continue_info:
-                instruction += "\n派发编码子任务时使用 worker=auto，由 Hub 按用户的执行策略分配。"
-            if preferred_worker not in ("auto", "random"):
-                instruction = f"用户指定执行者 {execution_name}，派发时只选它。\n" + instruction
-            if not controller:
-                run_dir = task_dir
-            agent_file = write_task_agent(settings, task_id, workdir, agent_task_id=agent_root,
-                                          worker_dir=None if controller else run_dir)
-            rollback.callback(Path(agent_file).unlink, missing_ok=True)
-            if continue_info and not returning:
-                argv, stdin_text = build_command(worker, "", settings, kiro_agent=task_agent_name(agent_root))
-                argv = kiro_resume_argv(argv, continue_info["session_id"],
-                                        kiro_continue_prompt(instruction, str(workdir)))
-            else:
-                task_prompt = (kiro_prompt(instruction, str(workdir), task_id) if controller else
-                               f"目标项目目录：{workdir}\n请在目标目录执行，禁止派发。\n{work_prompt}")
-                argv, stdin_text = build_command(worker, task_prompt, settings,
-                                                 kiro_agent=task_agent_name(agent_root))
-        snap = None
-        if controller:
-            try:  # 恢复点：存在目标仓库的 refs/agent-hub/snapshots/<task_id>，不碰工作区和暂存区
-                snap = snapshot.take(workdir, task_id)
-            except (OSError, subprocess.SubprocessError):
-                snap = None
-        sandboxed = False
-        protect_bailian = worker == "claude" and not review_of and not owner_meta.get("sandboxed")
-        if ((is_kiro and not owner_meta.get("sandboxed")) or protect_bailian) and settings.kiro_sandbox and sandbox.available():
-            # 系统沙箱：shell 重定向、子进程写文件都受限。可写范围和 Kiro 权限配置一致，另加 git 元数据目录
-            writable = [workdir] if protect_bailian or settings.kiro_write_scope == "target" else list(settings.allowed_roots)
-            from .workers import git_dirs_outside
-            writable += [Path(d) for d in git_dirs_outside(workdir)]
-            if stage:
-                writable = []  # 规划者只读：只放行 CLI 自身的状态和临时目录
-            denied = [*protected_dirs(settings), *settings.read_only_roots]
-            profile = task_dir / "sandbox.sb"
-            profile.write_text(sandbox.build_profile(writable, denied), encoding="utf-8")
-            argv = sandbox.wrap(argv, profile)
-            sandboxed = True
-        if stdin_text is not None:
-            (task_dir / "stdin.txt").write_text(stdin_text, encoding="utf-8")
-        meta = {
-            "id": task_id, "worker": worker, "prompt": prompt, "cwd": str(workdir), "argv": argv,
-            "timeout_retries": timeout_retries if controller or parent_id or (source == "web" and not stage) else 0,
-            "max_timeout_s": settings.max_timeout_s,
-            "timeout_s": timeout, "created_at": time.time(), "source": source, "model": used_model,
-            "run_dir": str(run_dir), "parent_id": parent_id or None,
-            "agent_file": str(agent_file) if agent_file else None,
-            "role": "lead" if controller else "review" if review_of else "planner" if stage else "worker",
-            "stage": stage, "planner": plan_worker if controller else None,
-            "planner_id": ((planned or {}).get("task_id") or (continue_info or {}).get("planner_id")) if controller else None,
-            "preferred_worker": preferred_worker,
-            "template": template, "requested": requested, "route_reason": reason, "reviewer": reviewer, "economy": economy, "saver": saver,
-            "review_root": (_safe_meta(task_path(review_of, settings)).get("agent_root") or review_of) if review_of else None,
-            "budget_root": (parent.get("agent_root") or parent_id) if parent_id else None,
-            "budget": chain_budget,
-            "isolated_child": isolate, "optional": optional, "retry_of": retry_of,
-            "project": str(project), "tests": cfg.get("tests", []), "build": cfg.get("build", []),
-            # 派发时的分支，集成阶段据此判断分支是否被切换
-            "integration_branch": integration.branch_of(workdir) if controller else None,
-            "git_root": str(git_root) if git_root and not stage else None,
-            "git_base": git_base, "review_of": review_of,
-            "recovery": recovery_scope,
-            "depends_on": retry_spec["depends_on"] if retry_spec else (depends_on or []),
-            "decision_batch": (continue_info or {}).get("decision_batch"),
-            "continue_of": (continue_info or {}).get("task_id"),
-            # 本轮的补充需求（续接时由用户填写）；计划文件损坏时据此重建
-            "requirement": (continue_info or {}).get("requirement"),
-            "original_prompt": (continue_info or {}).get("original_prompt"),
-            "agent_root": (continue_info or {}).get("agent_root") or (task_id if controller else None),
-            "kiro_session_id": (continue_info or {}).get("session_id") if is_kiro else None,
-            "session_id": (continue_info or {}).get("session_id") if not is_kiro else None,
-            "adopts": adopts, "takeover": bool(takeover_hint), "runner_guard_version": 1,
-            "fix_round": (continue_info or {}).get("fix_round", 0),
-            "sandboxed": sandboxed if is_kiro or protect_bailian else None,
-            "snapshot": snap,
-            # 自动巡检配置随任务固定下来，Runner 按它定时检查（只对主控）
-            "patrol": patrol.config_of(settings) if controller else None,
-        }
-        if schedule_key:
-            meta["schedule_key"] = schedule_key
-        if review_digest:
-            meta["review_digest"] = review_digest  # 送审时的代码摘要，裁判返回时据此复核
-        if controller and frozen:
-            meta["acceptance"] = frozen
-            history = (continue_info or {}).get("acceptance_history") or []
-            if history:
-                meta["acceptance_history"] = history
-        meta.update(main_tasks.identity(meta, task_dir.parent))
-        repository.write_meta(task_dir, meta)
-        if adopts:
-            # 先登记移交再启动，续跑主控一启动就能管理子任务；启动失败时撤销，子任务仍归原主控，可再次续跑
-            handover = tasks_dir(settings) / adopts / HANDOVER
-            atomic_write(handover, task_id)
-            rollback.callback(handover.unlink, missing_ok=True)
-        if held:
-            previous = held.read_text()
-            held.unlink()
-            rollback.callback(held.write_text, previous)
-        # 密钥只通过环境变量传给 runner/worker，不写进任何文件
         try:
+            repository.create_task_dir(task_id, task_dir.parent)
+            rollback.callback(_discard_unpublished, task_dir)
+            agent_file = None
+            if is_kiro and (not controller or project != workdir):
+                settings = replace(settings, kiro_write_scope="target")
+            if is_kiro:
+                agent_root = (continue_info or {}).get("agent_root") or task_id
+                instruction = ("节省模式，整条任务链最多派发两次子任务。\n" if economy else "") + work_prompt
+                if saver:
+                    from .saver import knowledge
+                    instruction += knowledge(prompt)
+                    instruction = ("极致省额模式：锁定 Kiro 主控执行、百炼终审，禁止隐式调用 Codex。\n"
+                                  "遇到问题先查本地知识库，普通问题自行处理，审批要求不变。\n"
+                                  "连续三次失败时暂停，提供可复制的 Codex 交接摘要（包含任务 ID、当前进度、剩余工作）。\n\n") + instruction
+                if controller and preferred_worker in ("auto", "random") and not continue_info:
+                    instruction += "\n派发编码子任务时使用 worker=auto，由 Hub 按用户的执行策略分配。"
+                if preferred_worker not in ("auto", "random"):
+                    instruction = f"用户指定执行者 {execution_name}，派发时只选它。\n" + instruction
+                if not controller:
+                    run_dir = task_dir
+                agent_file = write_task_agent(settings, task_id, workdir, agent_task_id=agent_root,
+                                              worker_dir=None if controller else run_dir)
+                rollback.callback(Path(agent_file).unlink, missing_ok=True)
+                if continue_info and not returning:
+                    argv, stdin_text = build_command(worker, "", settings, kiro_agent=task_agent_name(agent_root))
+                    argv = kiro_resume_argv(argv, continue_info["session_id"],
+                                            kiro_continue_prompt(instruction, str(workdir)))
+                else:
+                    task_prompt = (kiro_prompt(instruction, str(workdir), task_id) if controller else
+                                   f"目标项目目录：{workdir}\n请在目标目录执行，禁止派发。\n{work_prompt}")
+                    argv, stdin_text = build_command(worker, task_prompt, settings,
+                                                     kiro_agent=task_agent_name(agent_root))
+            snap = None
+            if controller:
+                try:  # 恢复点：存在目标仓库的 refs/agent-hub/snapshots/<task_id>，不碰工作区和暂存区
+                    snap = snapshot.take(workdir, task_id)
+                except (OSError, subprocess.SubprocessError):
+                    snap = None
+            sandboxed = False
+            protect_bailian = worker == "claude" and not review_of and not owner_meta.get("sandboxed")
+            if ((is_kiro and not owner_meta.get("sandboxed")) or protect_bailian) and settings.kiro_sandbox and sandbox.available():
+                # 系统沙箱：shell 重定向、子进程写文件都受限。可写范围和 Kiro 权限配置一致，另加 git 元数据目录
+                writable = [workdir] if protect_bailian or settings.kiro_write_scope == "target" else list(settings.allowed_roots)
+                from .workers import git_dirs_outside
+                writable += [Path(d) for d in git_dirs_outside(workdir)]
+                if stage:
+                    writable = []  # 规划者只读：只放行 CLI 自身的状态和临时目录
+                denied = [*protected_dirs(settings), *settings.read_only_roots]
+                profile = task_dir / "sandbox.sb"
+                profile.write_text(sandbox.build_profile(writable, denied), encoding="utf-8")
+                argv = sandbox.wrap(argv, profile)
+                sandboxed = True
+            if stdin_text is not None:
+                (task_dir / "stdin.txt").write_text(stdin_text, encoding="utf-8")
+            meta = {
+                "id": task_id, "worker": worker, "prompt": prompt, "cwd": str(workdir), "argv": argv,
+                "timeout_retries": timeout_retries if controller or parent_id or (source == "web" and not stage) else 0,
+                "max_timeout_s": settings.max_timeout_s,
+                "timeout_s": timeout, "created_at": time.time(), "source": source, "model": used_model,
+                "run_dir": str(run_dir), "parent_id": parent_id or None,
+                "agent_file": str(agent_file) if agent_file else None,
+                "role": "lead" if controller else "review" if review_of else "planner" if stage else "worker",
+                "stage": stage, "planner": plan_worker if controller else None,
+                "planner_id": ((planned or {}).get("task_id") or (continue_info or {}).get("planner_id")) if controller else None,
+                "preferred_worker": preferred_worker,
+                "template": template, "requested": requested, "route_reason": reason, "reviewer": reviewer, "economy": economy, "saver": saver,
+                "review_root": (_safe_meta(task_path(review_of, settings)).get("agent_root") or review_of) if review_of else None,
+                "budget_root": (parent.get("agent_root") or parent_id) if parent_id else None,
+                "budget": chain_budget,
+                "isolated_child": isolate, "optional": optional, "retry_of": retry_of,
+                "project": str(project), "tests": cfg.get("tests", []), "build": cfg.get("build", []),
+                # 派发时的分支，集成阶段据此判断分支是否被切换
+                "integration_branch": integration.branch_of(workdir) if controller else None,
+                "git_root": str(git_root) if git_root and not stage else None,
+                "git_base": git_base, "review_of": review_of,
+                "recovery": recovery_scope,
+                "depends_on": retry_spec["depends_on"] if retry_spec else (depends_on or []),
+                "decision_batch": (continue_info or {}).get("decision_batch"),
+                "continue_of": (continue_info or {}).get("task_id"),
+                # 本轮的补充需求（续接时由用户填写）；计划文件损坏时据此重建
+                "requirement": (continue_info or {}).get("requirement"),
+                "original_prompt": (continue_info or {}).get("original_prompt"),
+                "agent_root": (continue_info or {}).get("agent_root") or (task_id if controller else None),
+                "kiro_session_id": (continue_info or {}).get("session_id") if is_kiro else None,
+                "session_id": (continue_info or {}).get("session_id") if not is_kiro else None,
+                "adopts": adopts, "takeover": bool(takeover_hint), "runner_guard_version": 1,
+                "fix_round": (continue_info or {}).get("fix_round", 0),
+                "sandboxed": sandboxed if is_kiro or protect_bailian else None,
+                "snapshot": snap,
+                # 自动巡检配置随任务固定下来，Runner 按它定时检查（只对主控）
+                "patrol": patrol.config_of(settings) if controller else None,
+            }
+            if schedule_key:
+                meta["schedule_key"] = schedule_key
+            if review_digest:
+                meta["review_digest"] = review_digest  # 送审时的代码摘要，裁判返回时据此复核
+            if controller and frozen:
+                meta["acceptance"] = frozen
+                history = (continue_info or {}).get("acceptance_history") or []
+                if history:
+                    meta["acceptance_history"] = history
+            meta.update(main_tasks.identity(meta, task_dir.parent))
+            repository.write_meta(task_dir, meta)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise HubError(f"无法准备任务文件：{exc}") from exc
+        # 元数据已发布：之后任何一步失败都写入失败结果，避免留下没有 Runner 却显示运行中的任务（可直接重试）
+        step = "Runner 启动失败"
+        try:
+            if adopts:
+                # 先登记移交再启动，续跑主控一启动就能管理子任务；启动失败时撤销，子任务仍归原主控，可再次续跑
+                step = "Runner 启动失败：无法登记移交"
+                handover = tasks_dir(settings) / adopts / HANDOVER
+                atomic_write(handover, task_id)
+                rollback.callback(handover.unlink, missing_ok=True)
+            if held:
+                step = "Runner 启动失败：无法释放人工接管凭证"
+                previous = held.read_text(encoding="utf-8")
+                held.unlink()
+                # 接管记录含归还凭证，按原方式私有、原子地恢复
+                rollback.callback(atomic_write, held, previous, private=True)
+            step = "Runner 启动失败"
+            # 密钥只通过环境变量传给 runner/worker，不写进任何文件
             subprocess.Popen(
                 [sys.executable, "-m", "agent_hub.runner", str(task_dir)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -600,8 +618,8 @@ def delegate(
                      else worker_env({**os.environ, **settings.extra_env})),
             )
         except Exception as exc:
-            _dispatch_failed(task_dir, exc)
-            raise HubError(f"Runner 启动失败：{exc}") from exc
+            _dispatch_failed(task_dir, exc, step)
+            raise HubError(f"{step}：{exc}") from exc
         rollback.pop_all()
     refresh_plan(task_id, meta, settings)
     return {"task_id": task_id, "worker": worker, "cwd": str(workdir), "timeout_s": timeout,

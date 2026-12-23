@@ -217,6 +217,14 @@ B4、C3 和最终交付时在临时 Git 仓库复验。复用 [Plan1 订单验�
 - 新增 [scripts/plan2_metrics.py](scripts/plan2_metrics.py)，统一第 1 节的指标口径。
 - Python 全量 749 项、Node 53 项通过。数据格式未变，回退只需撤销本批提交。
 
+### B2 前置修复
+
+- 起因：hub.delegate 发布 meta.json 后，登记移交或释放人工接管凭证失败时抛出原始 OSError，留下没有 Runner、显示运行中、约 30 秒后变 lost 的记录，期间同一会话不能续跑（KB-024）。
+- 发布后的移交、凭证和 Runner 启动放在同一个异常处理中，失败时写入以“Runner 启动失败”开头的失败结果，自动返工次数不计入，再逆序撤销移交、私有原子地恢复凭证、删除 Agent 文件、回收工作树。发布前的文件和记录错误转为“无法准备任务文件”，未发布目录连同 Kiro 执行者的任务级 Agent 配置一起清理。
+- [故障注入测试](tests/test_dispatch_faults.py) 覆盖移交写入失败、凭证删除失败、凭证删除后启动失败、Runner 启动失败、工作树创建失败、Agent 文件写入失败、沙箱配置失败，均断言没有运行中记录并能立即重试。修复前 4 项失败。
+- 百炼审查 `20261223-213409-claude-2ea93c` 结论通过，采纳 4 条建议：凭证按私有文件原子恢复、清理任务级 Agent 目录、发布前异常范围扩大到 ValueError/KeyError/TypeError、断言失败结果的错误前缀。
+- Python 全量 756 项、Node 53 项通过。
+
 ### 指标记录
 
 用 `scripts/plan2_metrics.py` 对各提交的 `agent_hub` 统计。基线 `097ce72` 为 Plan2 起点，`87b76a0` 为 A3 开始前。
