@@ -12,11 +12,12 @@ import sys
 import time
 from pathlib import Path
 
-from . import timeout_recovery
 from .infrastructure.locking import exclusive_lock
-from .tasks.repository import read_meta, read_result, write_result
+from .tasks.repository import read_meta, read_result, write_result  # noqa: F401  write_result 经 _finish_deps 注入
 
-from .execution import supervisor
+from types import SimpleNamespace
+
+from .execution import finish, supervisor
 # 兼容旧引用：进程监管工具已迁到 execution/supervisor.py
 from .execution.supervisor import (KILL_GRACE_S, MAX_RESUMES, MIN_RESUME_LEFT_S, _find_kiro_session,  # noqa: F401
                                    _group_exited, _patrol_ticker, _PatrolTicker, _startup_offline, _strip_resume,
@@ -31,242 +32,45 @@ def run(task_dir: Path) -> int:
     outcome = supervisor.supervise(sup, task_dir, meta, lead)
     if isinstance(outcome, int):
         return outcome  # 启动前取消或无法启动，结果已写出
-    started, deadline, resumes, patrol_tick = outcome.started, outcome.deadline, outcome.resumes, outcome.patrol_tick
-    exit_code, timed_out, recovery_error = outcome.exit_code, outcome.timed_out, outcome.recovery_error
-    pause_reason, session_id, sid = outcome.pause_reason, outcome.session_id, outcome.sid
-
-    if sup.cancelled:
-        status = "cancelled"
-    elif timed_out:
-        status = "timeout"
-    else:
-        status = "succeeded" if exit_code == 0 else "failed"
-    result = {
-        "status": status, "exit_code": exit_code,
-        "duration_s": round(time.time() - started, 1), "finished_at": time.time(),
-    }
-    if resumes:
-        result["resumes"] = resumes
-    if status == "timeout":
-        result["error"] = f"执行超过 {meta['timeout_s']} 秒上限，已停止本次执行"
-        if pause_reason:
-            timeout_recovery.pause(result, task_dir, pause_reason)
-    # 未登录时 worker 可能以退出码 0 结束但没有产出，此时按失败处理
-    if status == "succeeded" and _auth_failed(task_dir):
-        result["status"] = "failed"
-        result["error"] = "worker 未登录或凭据无效（Authentication required），请先登录"
-    output = None
-    if meta.get("worker") in ("workbuddy", "claude", "dsh", "codex"):
-        # 记下 worker 自己的会话 id（列表页显示、以后可用于续接）
-        try:
-            from agent_hub.workers import parse_output
-            out_text = (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace")
-            output = parse_output(meta["worker"], out_text)
-            parsed = output["extra"]
-            if result["status"] == "succeeded" and (
-                (meta["worker"] == "workbuddy" and parsed.get("is_error") is True)
-                or (meta["worker"] == "dsh" and parsed.get("finish_reason") == "error")
-            ):
-                reason = output["text"].strip()[:1000] or "CLI 返回错误标记"
-                result.update(status="failed", error=f"{meta['worker']} 执行失败：{reason}")
-            if meta["worker"] == "codex" and status == "timeout":
-                if "request timed out" in str(parsed.get("codex_error", "")).lower():
-                    result["error"] += "。Codex 报告请求超时，请检查网络连接"
-            if meta["worker"] == "codex" and result["status"] in ("succeeded", "failed"):
-                if result["status"] == "succeeded" and parsed.get("codex_error"):
-                    result.update(status="failed", error=parsed["codex_error"])
-                elif result["status"] == "failed" and meta.get("parent_id"):
-                    errors = (task_dir / "stderr.log").read_text(errors="replace")
-                    if "initialize in-process app-server" in errors and "Operation not permitted" in errors:
-                        result["error"] = "Codex 在主控沙箱内初始化失败，请使用 Hub 直接派发，避免重复重试"
-            if meta["worker"] == "claude" and result["status"] == "succeeded":
-                if parsed.get("is_error") is not False or not output["text"].strip():
-                    result.update(status="failed", error="百炼执行失败或未返回有效的 CLI 结果")
-            for field in ("usage", "total_cost_usd"):
-                if parsed.get(field) is not None:
-                    result[field] = parsed[field]
-            sid = parsed.get("session_id")
-            if sid:
-                result["session_id"] = str(sid)
-        except OSError:
-            pass
-    if recovery_error and status not in ("timeout", "cancelled"):
-        result.update(status="failed", error=recovery_error, session_id=sid)
-    if meta.get("role") == "planner":
-        result.update(_finish_planning(task_dir, meta, result))
-    if meta.get("review_of") and result["status"] == "succeeded":
-        # 审查不通过时自动交回 Kiro 修复；需要人决定的问题只记录
-        try:
-            from agent_hub import hub
-            from agent_hub.config import load_settings
-            from agent_hub.workers import parse_output
-            v = parse_output(meta["worker"], (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"))["extra"].get("verdict")
-            if v is None:
-                result.update(status="failed", error="审查结论格式无效，请检查 verdict、issues 数组及问题严重度")
-            else:
-                if any(i["needs_human"] for i in v["issues"]):
-                    result["needs_human"] = True
-                result["verdict_value"] = v["verdict"]
-                try:
-                    stale = hub.review_stale(task_dir.name, load_settings())
-                except Exception as exc:  # noqa: BLE001  复核出错不能默认通过
-                    stale = f"无法复核送审后的代码摘要：{type(exc).__name__}: {exc}，已阻断交付"
-                if stale:  # 送审后代码变化：结论不覆盖当前代码，不据此返工或交付
-                    result["review_stale"] = stale
-                else:
-                    result.update(hub.after_review(task_dir.name, load_settings()))
-        except Exception as exc:  # noqa: BLE001
-            result["autofix_skipped"] = f"启动自动修复出错: {exc}"
-    if lead and meta.get("worker") == "kiro":
-        session_id = session_id or _find_kiro_session(meta, strict=bool(pause_reason))
-        if session_id:
-            result["kiro_session_id"] = session_id
-        if status == "failed" and _startup_offline(task_dir):
-            # 启动时连不上服务，模型列表拿不到，CLI 会报“模型不存在”，容易误判成配置问题
-            result["error"] = ("Kiro 启动时连不上服务（取不到 MCP 设置和模型列表），多半是网络或代理问题。"
-                               "检查配置页的“Kiro 代理地址”是否可用，然后重新派发")
-        elif status == "failed":
-            reason = _transient_error(task_dir, 0)
-            if reason:
-                result["error"] = f"Kiro 网络中断：{reason}" + (f"（已自动续跑 {len(resumes)} 次）" if resumes else "")
-                result["resumable"] = bool(session_id)
-    if (lead or meta.get("parent_id")) and not meta.get("review_of") and result["status"] == "succeeded":
-        from agent_hub import issues
-        from agent_hub.workers import parse_output
-        from agent_hub.decisions import report_human_items
-        if output is None:
-            try:
-                log = (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace")
-                output = parse_output(meta["worker"], log)
-            except OSError:
-                output = {"text": ""}
-        report = output["text"]
-        items = issues.parse(report, lead=lead)
-        if items:
-            result["hub_issues"] = items
-        if lead and meta.get("acceptance"):
-            # 每轮只认本轮输出里的取证；未通过或缺证据都不能算完成
-            from agent_hub import acceptance
-            result["acceptance"], reason = acceptance.evaluate(meta["acceptance"], report)
-            if reason:
-                result.update(status="failed", error=reason)
-        if lead:
-            if report_human_items(report) or any(i["action"] in ("user", "approval") for i in items):
-                result["needs_human"] = True
-        else:
-            for item in items:
-                item["unit_ids"] = [meta.get("unit_id") or task_dir.name]
-            if any(i["blocking"] for i in items):
-                result["blocked_by_issue"] = True
-    if meta.get("parent_id") and not meta.get("review_of"):
-        from agent_hub import feedback, review
-        feedback.child_failure(task_dir, meta, result)
-        if result["status"] == "succeeded" and meta.get("git_base"):
-            try:
-                result["changed_files"] = review.collect_changes(Path(meta["cwd"]), meta["git_base"])["files"]
-            except (OSError, ValueError, subprocess.SubprocessError):
-                result["changed_files"] = []
-    if lead and not result.get("resumable"):
-        children = _finish_children(task_dir)
-        result.update(children)
-        if children.get("failed_children"):
-            paused = [tid for tid in children["failed_children"]
-                      if read_result(task_dir.parent / tid, strict=False).get("retry_pause")]
-            if paused and not sup.cancelled:
-                result.update(needs_human=True)
-                result.setdefault("retry_pause", {"reason": "必需子任务已暂停，请人工核对", "attempts": paused})
-        if children.get("pending_children") or children.get("failed_children"):
-            if result["status"] == "succeeded":
-                result["status"] = "failed"
-            reason = "等待子任务停止超时" if children.get("pending_children") else "必需子任务未成功"
-            result.setdefault("error", reason + "：" + ", ".join(children.get("pending_children") or children["failed_children"]))
-        if children.get("unintegrated_children") and result["status"] == "succeeded":
-            reasons = "；".join(f"{name}：{msg}" for name, msg in children["unintegrated_children"].items())
-            result.update(status="failed", error="无法确认子任务已整合：" + reasons)
-        incomplete = _schedule_incomplete(task_dir)
-        if incomplete:
-            result["incomplete_nodes"] = incomplete
-            if result["status"] == "succeeded":
-                result.update(status="failed", error="调度计划仍有未成功的节点：" + ", ".join(incomplete))
-        if sup.cancelled:
-            result["status"] = "cancelled"
-    if lead and (task_dir / "live-decisions.json").exists():
-        from agent_hub import live_decisions
-        live_decisions.close(task_dir, meta, result)
-    if lead:
-        # 独立集成阶段：子任务整合、仓库状态、构建、全量测试和复查；失败则不送审、不交付
-        from agent_hub import integration
-
-
-        try:
-            integration.stage(task_dir, meta, result, start=sup.start, wait=_wait, deadline=deadline,
-                              cancelled=lambda: sup.cancelled)
-        except Exception as exc:  # noqa: BLE001  集成阶段出错不能让结果写不出来
-            integration.crashed(result, exc)
-        if sup.cancelled:
-            result["status"] = "cancelled"
-    if meta.get("agent_file"):
-        # 本任务专用的 agent 配置只在运行期间需要；保留一份副本在任务目录里便于事后查看权限
-        agent = Path(meta["agent_file"])
-        try:
-            (task_dir / "agent.json").write_bytes(agent.read_bytes())
-            agent.unlink()
-        except OSError:
-            pass
-    next_change = False
-    if lead and result["status"] == "succeeded" and not result.get("needs_human"):
-        from agent_hub import changes as amendments, hub
-        main = meta.get("main_id") or task_dir.name
-        pending_file = task_dir.parent.parent / "changes" / main / "changes.json"
-        if pending_file.is_file():
-            try:
-                next_change = amendments.queued(pending_file)
-                if next_change:
-                    result["review_skipped"] = "已确认追加需求，由下一轮集成后统一送审"
-            except amendments.ChangeError as exc:
-                result.update(status="failed", error=str(exc))
-    if lead and not meta.get("review_of") and result["status"] == "succeeded" and not result.get("review_skipped"):
-        # 集成检查通过、准备送审：给最终交付状态再存一个快照；失败只提示，不改任务状态
-        _final_snapshot(meta, result)
-    if lead and result["status"] == "succeeded" and not result.get("review_skipped"):
-        # 独立审查：用另一个模型家族、新的上下文看 diff；失败只记录原因，不影响 Kiro 任务本身的状态
-        try:
-            from agent_hub import hub
-            from agent_hub.config import load_settings
-            # 有验收清单时把本轮初审证据一并送审（result.json 此时尚未写出）
-            extra = (result,) if meta.get("acceptance") else ()
-            result.update(hub.start_review(task_dir.name, load_settings(), *extra))
-        except Exception as exc:  # noqa: BLE001  审查出错不能让结果写不出来
-            result["review_skipped"] = f"启动审查出错: {exc}"
-    if lead and meta.get("snapshot"):
-        # 和派发前的快照对比：分支被切换、提交丢失、用户原有的未提交改动被改动，都提示并给出恢复命令
-        try:
-            from agent_hub import snapshot
-            changes = snapshot.check(Path(meta["cwd"]), meta["snapshot"])
-            if changes["warnings"]:
-                result["repo_changes"] = changes
-        except Exception as exc:  # noqa: BLE001
-            result["repo_changes"] = {"warnings": [f"检查仓库状态出错: {exc}"], "restore": []}
-    result.update(finished_at=time.time(), duration_s=round(time.time() - started, 1))
-    if patrol_tick:
-        patrol_tick.stop(result["status"])
-    write_result(task_dir, result)
-    if next_change:
-        from agent_hub.config import load_settings
-        from dataclasses import replace
-        try:
-            amendments.deliver(replace(load_settings(), home=task_dir.parent.parent), main, task_dir.name)
-        except (ValueError, OSError, KeyError, hub.HubError) as exc:
-            # 结果发布后变更文件仍可能损坏，继续处理待投递的人工决定。
-            result["review_skipped"] = f"追加需求续接失败，请核对变更记录：{exc}"
-            write_result(task_dir, result)
-    main = meta.get("main_id")
-    if main and (task_dir.parent.parent / "decisions" / (main + ".json")).exists():
-        from agent_hub import intervention
-        from agent_hub.config import load_settings
-        from dataclasses import replace
-        intervention.drain(replace(load_settings(), home=task_dir.parent.parent), main)
+    ctx, deps = finish.context(task_dir, meta, lead, sup, outcome), _finish_deps()
+    # 收尾顺序：结果判定 → 审查结论 → 子任务与主控核对 → 集成 → 终审 → 发布 → 投递（见 finish.STEPS）
+    finish.settle_status(ctx, deps)
+    finish.parse_worker_output(ctx, deps)
+    finish.apply_recovery(ctx, deps)
+    finish.judge_review(ctx, deps)
+    finish.explain_kiro(ctx, deps)
+    finish.collect_issues(ctx, deps)
+    finish.record_child(ctx, deps)
+    finish.close_children(ctx, deps)
+    finish.integrate(ctx, deps)
+    finish.archive_agent(ctx, deps)
+    finish.queue_change(ctx, deps)
+    finish.request_review(ctx, deps)
+    finish.check_repo(ctx, deps)
+    finish.publish(ctx, deps)
+    finish.deliver(ctx, deps)
     return 0
+
+
+def _finish_deps() -> SimpleNamespace:
+    """收尾依赖：调用时取 runner 当前的函数（保留测试替换点），审查与返工经 Hub 执行。"""
+    hooks = {"review_stale": _review_stale, "after_review": _after_review, "start_review": _start_review}
+    return SimpleNamespace(**{name: globals()[name] for name in finish.DEPS}, **hooks)
+
+
+def _review_stale(task_id, settings):
+    from agent_hub import hub
+    return hub.review_stale(task_id, settings)
+
+
+def _after_review(task_id, settings):
+    from agent_hub import hub
+    return hub.after_review(task_id, settings)
+
+
+def _start_review(task_id, settings, *extra):
+    from agent_hub import hub
+    return hub.start_review(task_id, settings, *extra)
 
 
 def _final_snapshot(meta: dict, result: dict) -> None:
