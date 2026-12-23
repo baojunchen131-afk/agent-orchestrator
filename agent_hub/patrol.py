@@ -350,16 +350,24 @@ def notices(root: Path, owner: str, limit: int = NOTIFY_LIMIT) -> list[dict]:
 def view(root: Path, chain: str) -> dict | None:
     """详情 API 用：配置、最近一次检查的证据、未恢复的异常和最近的事件。"""
     folder = _folder(root, chain)
-    if not (folder / "patrol.json").exists():
+    path = folder / "patrol.json"
+    if not path.exists():
         return None
-    with _locked(folder):
-        state = _load(folder, chain)
+    # 只读：不取锁、不备份、不落盘。原子替换保证读到完整的一版；损坏时按任务记录在内存中重建
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        state = None
+    damaged = not _valid(state, chain)
+    if damaged:
+        state = _rebuild(folder.parent.parent, chain)
     cfg = state["config"]
     next_due = None
     if state["last_tick"] is not None and not state["stopped_at"]:
         next_due = state["last_tick"] + cfg.get("interval_s", DEFAULTS["interval_s"])
-    return {"lead": state["lead"], "config": cfg, "started_at": state["started_at"], "stopped_at": state["stopped_at"],
+    return {"lead": state.get("lead"), "config": cfg, "started_at": state["started_at"], "stopped_at": state["stopped_at"],
             "stop_reason": state["stop_reason"], "ticks": state["ticks"], "last_tick": state["last_tick"],
-            "next_due": next_due, "last_check": state["last_check"],
+            "next_due": next_due, "last_check": state.get("last_check"),
             "open": [{"key": k, **v} for k, v in sorted(state["open"].items())],
-            "events": state["events"][-VIEW_EVENTS:][::-1], "recovered": state["recovered"]}
+            "events": state["events"][-VIEW_EVENTS:][::-1], "recovered": state["recovered"],
+            **({"damaged": True} if damaged else {})}

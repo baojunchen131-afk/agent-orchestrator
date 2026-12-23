@@ -641,6 +641,19 @@ def refresh_plan(task_id: str, meta: dict | None, settings: Settings) -> None:
         pass
 
 
+def repair_plan(task_id: str, settings: Settings) -> dict:
+    """显式刷新并修复任务所属链的计划（详情查询只读，损坏或待保存时由用户在详情页触发）。"""
+    root = tasks_dir(settings)
+    meta = _safe_meta(task_path(task_id, settings))
+    try:
+        data = plan.refresh_task(root, task_id, meta)
+    except (plan.PlanError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise HubError(f"计划刷新失败：{exc}") from exc
+    if data is None:
+        raise HubError("该任务不属于主控链，没有计划")
+    return {**data, "markdown": plan.render(data)}
+
+
 def release_worktree(task_id: str, settings: Settings) -> dict:
     """Only the owning Kiro process may release a completed, integrated child."""
     parent_id = os.environ.get(PARENT_ENV, "")

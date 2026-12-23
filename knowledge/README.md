@@ -28,6 +28,7 @@
 | [KB-020](entries/KB-020-timeout-recovery.md) | 主控超时后没有重试 | 已确认 | 已增加有限恢复 | timeout, 超时, Kiro, 续跑, retry_pause |
 | [KB-021](entries/KB-021-timeout-group-race.md) | 超时停止后立即判定原进程组仍在运行 | 已确认 | 已修复 | 超时恢复, retry_pause, 进程组, stop_group |
 | [KB-022](entries/KB-022-cancel-handler-eperm.md) | 取消任务时 Runner 意外退出，任务没有结果 | 已确认 | 已修复 | cancel, PermissionError, killpg, 信号处理器 |
+| [KB-023](entries/KB-023-query-writes-plan.md) | 查看任务详情会改写计划文件 | 已确认 | 已修复 | plan.view, 只读, pending_refresh, damaged |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 

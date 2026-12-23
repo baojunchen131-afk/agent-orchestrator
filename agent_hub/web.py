@@ -396,6 +396,11 @@ async def task_detail(request, settings):
 
 
 @handler
+async def task_plan_refresh(request, settings):
+    return await asyncio.to_thread(hub.repair_plan, request.path_params["task_id"], settings)
+
+
+@handler
 async def task_log(request, settings):
     qp = request.query_params
     return hub.read_log(request.path_params["task_id"], qp.get("stream", "stdout"),
@@ -560,6 +565,7 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/tasks", task_create, methods=["POST"]),
         Route("/api/tasks/{task_id}", task_detail),
         Route("/api/tasks/{task_id}/log", task_log),
+        Route("/api/tasks/{task_id}/plan/refresh", task_plan_refresh, methods=["POST"]),
         Route("/api/tasks/{task_id}/cancel", task_cancel, methods=["POST"]),
         Route("/api/tasks/{task_id}/continue", task_continue, methods=["POST"]),
         Route("/api/config", config_get, methods=["GET"]),

@@ -4,7 +4,9 @@ import time
 
 import pytest
 
-from agent_hub import config, hub, main_tasks
+from starlette.testclient import TestClient
+
+from agent_hub import config, hub, main_detail, main_tasks, plan, web
 from agent_hub.errors import HubError
 from agent_hub.tasks import ownership, query
 
@@ -55,11 +57,10 @@ def chain(env):
 
 
 def snapshot(home):
-    """主控详情经 plan.view 刷新 tasks/<链>/plan/（基线既有行为，见 plan2.md A3 记录），其余文件不得改动。"""
-    def derived(rel):
-        return len(rel.parts) > 3 and rel.parts[0] == "tasks" and rel.parts[2] == "plan"
-    return {rel: (p.stat().st_mtime_ns, p.read_bytes()) for p in home.rglob("*")
-            if p.is_file() and not derived(rel := p.relative_to(home))}
+    """整个数据目录（含 tasks/<链>/plan/ 与 patrol/）的文件内容、修改时间和目录清单。"""
+    files = {p.relative_to(home): (p.stat().st_mtime_ns, p.read_bytes()) for p in home.rglob("*") if p.is_file()}
+    dirs = {p.relative_to(home): p.stat().st_mtime_ns for p in home.rglob("*") if p.is_dir()}
+    return files, dirs
 
 
 def test_queries_do_not_write(env):
@@ -156,3 +157,76 @@ def test_cross_task_link_rejected(env, tmp_path):
         hub.get("20261222-100600-kiro-999999", env)
     with pytest.raises(HubError):
         hub.read_log("../" + LEAD, "stdout", 0, env)
+
+
+def _read_everything(env, client=None):
+    for tid in (LEAD, NEXT, CHILD, RETRY, REVIEW):
+        info = hub.get(tid, env)
+        hub.detail(tid, env)
+        for stream in ("stdout", "stderr"):
+            hub.read_log(tid, stream, 0, env)
+        hub.chain_human_items(tid, info, env)
+    hub.list_tasks(env, limit=50)
+    hub.stats(env)
+    rows = main_tasks.query(env)
+    for row in rows["tasks"]:
+        main_detail.build(env, row["main_id"])
+    if client:
+        for url in ("/api/tasks", f"/api/tasks/{LEAD}", f"/api/tasks/{NEXT}", f"/api/tasks/{LEAD}/log?stream=stdout",
+                    "/api/main-tasks", f"/api/main-tasks/{LEAD}", f"/api/main-tasks/{LEAD}/events",
+                    "/api/decisions", "/api/overview", f"/api/main-tasks/{LEAD}/changes"):
+            assert client.get(url).status_code == 200, url
+
+
+@pytest.mark.parametrize("damage", ["none", "stale", "plan-json", "plan-md", "patrol"])
+def test_queries_never_touch_task_directories(env, damage):
+    """A3.1：查询不得创建、更新、重命名或修复任何文件，计划与巡检目录也不例外。"""
+    chain(env)
+    root = env.home / "tasks"
+    plan.update(root, LEAD)
+    folder = root / LEAD / "plan"
+    (root / LEAD / "patrol").mkdir()
+    (root / LEAD / "patrol" / "patrol.json").write_text("{broken" if damage == "patrol" else "{}")
+    if damage == "stale":  # 记录在上次刷新后变化
+        (root / CHILD / "result.json").write_text(json.dumps(dict(status="succeeded", finished_at=1, duration_s=1)))
+    elif damage == "plan-json":
+        (folder / "plan.json").write_text("{not json")
+    elif damage == "plan-md":
+        (folder / "PLAN.md").write_text("broken")
+    with TestClient(web.create_app("tok", 8767), base_url="http://127.0.0.1:8767",
+                    headers={"Authorization": "Bearer tok"}) as client:
+        before = snapshot(env.home)
+        _read_everything(env, client)
+        assert snapshot(env.home) == before
+    data = hub.detail(LEAD, env)["plan"]
+    if damage in ("plan-json", "plan-md"):
+        assert data["damaged"] == ["plan.json" if damage == "plan-json" else "PLAN.md"] and data["pending_refresh"]
+    elif damage == "stale":
+        assert data["pending_refresh"] and "damaged" not in data
+    else:
+        assert "pending_refresh" not in data
+
+
+def test_plan_refresh_is_explicit(env):
+    chain(env)
+    root = env.home / "tasks"
+    assert "error" not in hub.detail(LEAD, env)["plan"] and not (root / LEAD / "plan").exists()
+    plan.update(root, LEAD)
+    (root / LEAD / "plan" / "plan.json").write_text("{not json")
+    hub.refresh_plan(LEAD, None, env)
+    folder = root / LEAD / "plan"
+    assert list(folder.glob("plan.json.corrupt-*")) and "damaged" not in hub.detail(LEAD, env)["plan"]
+
+
+def test_plan_refresh_endpoint(env):
+    chain(env)
+    root = env.home / "tasks"
+    with TestClient(web.create_app("tok", 8767), base_url="http://127.0.0.1:8767",
+                    headers={"Authorization": "Bearer tok"}) as client:
+        assert client.get(f"/api/tasks/{LEAD}").json()["plan"]["pending_refresh"]
+        reply = client.post(f"/api/tasks/{CHILD}/plan/refresh")
+        assert reply.status_code == 200 and reply.json()["chain"] == LEAD and reply.json()["revision"] == 1
+        assert (root / LEAD / "plan" / "plan.json").exists()
+        assert "pending_refresh" not in client.get(f"/api/tasks/{LEAD}").json()["plan"]
+        record(env, OTHER.replace("kiro", "dsh"))
+        assert client.post(f"/api/tasks/{OTHER.replace('kiro', 'dsh')}/plan/refresh").status_code == 400

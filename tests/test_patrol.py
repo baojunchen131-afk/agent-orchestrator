@@ -217,17 +217,19 @@ def test_corrupt_state_is_backed_up(root):
     assert view["recovered"] and view["recovered"][0]["backup"].startswith("patrol.json.corrupt-")
 
 
-def test_corrupt_state_first_seen_by_view_or_notices_is_persisted(root):
+def test_corrupt_state_view_is_read_only_and_notices_persist(root):
     patrol.tick(root, LEAD, CFG, now=T0)
     patrol.stop(root, LEAD, "cancelled", now=T0 + 1)
     (root / LEAD / "result.json").write_text(json.dumps({"status": "cancelled", "finished_at": T0 + 1}))
     path = root / LEAD / "patrol" / "patrol.json"
     path.write_text("{bad")
-    first = patrol.view(root, LEAD)
-    assert path.exists() and len(first["recovered"]) == 1
+    files = sorted(p.name for p in path.parent.iterdir())
+    first = patrol.view(root, LEAD)  # A3.1：详情只读，按任务记录在内存中重建并标出损坏
+    assert first["damaged"] and path.read_text() == "{bad" and sorted(p.name for p in path.parent.iterdir()) == files
     assert (first["lead"], first["stop_reason"], first["stopped_at"]) == (LEAD, "cancelled", T0 + 1)
-    second = patrol.view(root, LEAD)  # 不会因为文件已改名而消失
-    assert second["recovered"] == first["recovered"] and second["stop_reason"] == "cancelled"
+    assert patrol.notices(root, LEAD) == []  # 写操作负责备份与重建落盘
+    second = patrol.view(root, LEAD)
+    assert "damaged" not in second and len(second["recovered"]) == 1 and second["stop_reason"] == "cancelled"
     path.write_text("{bad")
     assert patrol.notices(root, LEAD) == []
     # 上一次的恢复记录在被损坏的文件里，无法找回；两份损坏文件的备份都在
@@ -386,8 +388,9 @@ def test_patrol_rebuilds_invalid_timestamp(root):
     data = _state(root)
     data["last_tick"] = "broken"
     (root / LEAD / "patrol" / "patrol.json").write_text(json.dumps(data))
-    assert patrol.view(root, LEAD)["recovered"]
+    assert patrol.view(root, LEAD)["damaged"]
     assert patrol.tick(root, LEAD, CFG, now=T0 + 20)
+    assert patrol.view(root, LEAD)["recovered"] and "damaged" not in patrol.view(root, LEAD)
 
 
 def test_overdue_uses_active_timeout_retry_deadline(root):

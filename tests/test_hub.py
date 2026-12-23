@@ -1558,8 +1558,12 @@ async def test_plan_tracks_chain_continue_and_restart(kiro_settings, monkeypatch
     assert hub.detail(lead, s)["plan"]["revision"] == data["revision"]  # 同一条链只有一份计划
     # 重启：新进程读取同一计划，修订号延续，需求不丢
     (hub.task_path(second, s) / "result.json").write_text(json.dumps({"status": "succeeded", "kiro_session_id": "sess-9"}))
+    # 只读视图标出待保存的更新但不改写；新进程经显式刷新落盘
+    pending = hub.detail(lead, s)["plan"]
+    assert pending["pending_refresh"] and pending["revision"] == data["revision"]
+    assert pending["handover"]["status"] == "succeeded" and _plan_file(s, lead)["revision"] == data["revision"]
     code = ("import json, sys; from pathlib import Path; from agent_hub import plan;"
-            "print(json.dumps(plan.view(Path(sys.argv[1]), sys.argv[2])))")
+            "print(json.dumps(plan.update(Path(sys.argv[1]), sys.argv[2])))")
     out = subprocess.run([sys.executable, "-c", code, str(hub.tasks_dir(s)), lead], cwd=str(ROOT),
                          capture_output=True, text=True, check=True).stdout
     restarted = json.loads(out)
@@ -1584,6 +1588,11 @@ def test_plan_corruption_rebuilt_from_records(kiro_settings, monkeypatch):
                     json.dumps({**before, "requirements": [{"text": 3}]})):
         (folder / "plan.json").write_text(garbage)
         (folder / "PLAN.md").write_text("broken")
+        files = sorted(p.name for p in folder.iterdir())
+        seen = hub.detail(nxt, s)["plan"]  # 只读：标出损坏，不备份、不重写
+        assert seen["damaged"] == ["plan.json"] and "尚未修复" in seen["markdown"] and seen["goal"] == "目标 A"
+        assert sorted(p.name for p in folder.iterdir()) == files and (folder / "plan.json").read_text() == garbage
+        hub.refresh_plan(nxt, None, s)  # 显式修复
         data = hub.detail(nxt, s)["plan"]
         assert [r["text"] for r in data["requirements"]] == ["需求 B"] and data["goal"] == "目标 A"
         assert data["recovered"][-1]["backup"] and "损坏" in data["markdown"]
@@ -1646,6 +1655,8 @@ def test_plan_for_legacy_records(settings):
     # 链根缺失时详情仍可用，只提示计划不可用
     orphan = _record(settings, 8, "kiro", result={"status": "succeeded"}, agent_root="20261216-151515-kiro-ffffff")
     assert "计划不可用" in hub.detail(orphan.name, settings)["plan"]["error"]
+    assert not (lead / "plan").exists()  # 详情只读，不为旧记录建计划目录
+    plan.refresh_task(hub.tasks_dir(settings), lead.name)
     assert json.loads((lead / "plan" / "plan.json").read_text())["revision"] >= 1
 
 
@@ -1668,12 +1679,16 @@ def test_plan_acceptance_follows_review(settings):
 @pytest.mark.parametrize("bad", [5, True, "x", {"a": 1}, [5], [{"at": "x"}]])
 def test_plan_invalid_recovered_rebuilt(settings, bad):
     import json
+    from agent_hub import plan
     lead = _record(settings, 1, "kiro", result={"status": "succeeded"})
-    hub.detail(lead.name, settings)
+    plan.refresh_task(hub.tasks_dir(settings), lead.name)
     path = lead / "plan" / "plan.json"
     good = json.loads(path.read_text())
     path.write_text(json.dumps({**good, "recovered": bad}))
-    data = hub.detail(lead.name, settings)["plan"]  # 不抛异常，按损坏重建并提示
+    seen = hub.detail(lead.name, settings)["plan"]  # 不抛异常，只读提示损坏
+    assert "error" not in seen and seen["damaged"] == ["plan.json"] and json.loads(path.read_text())["recovered"] == bad
+    plan.refresh_task(hub.tasks_dir(settings), lead.name)
+    data = hub.detail(lead.name, settings)["plan"]
     assert "error" not in data and data["recovered"][-1]["file"] == "plan.json"
     assert "损坏" in data["markdown"] and json.loads(path.read_text())["recovered"] == data["recovered"]
 
@@ -1681,7 +1696,9 @@ def test_plan_invalid_recovered_rebuilt(settings, bad):
 @pytest.mark.parametrize("damage", ["corrupt", "stale", "missing"])
 def test_plan_markdown_repaired_when_json_valid(settings, damage):
     import json
+    from agent_hub import plan
     lead = _record(settings, 1, "kiro", result={"status": "succeeded"})
+    plan.refresh_task(hub.tasks_dir(settings), lead.name)
     first = hub.detail(lead.name, settings)["plan"]
     md = lead / "plan" / "PLAN.md"
     if damage == "corrupt":
@@ -1690,9 +1707,13 @@ def test_plan_markdown_repaired_when_json_valid(settings, damage):
         md.write_text(first["markdown"].replace(f"r{first['revision']}", "r0"))
     else:
         md.unlink()
+    before = md.read_bytes() if md.exists() else None
+    seen = hub.detail(lead.name, settings)["plan"]  # 只读：不修复 PLAN.md
+    assert seen["revision"] == first["revision"] and (md.read_bytes() if md.exists() else None) == before
+    assert seen.get("damaged") == (None if damage == "missing" else ["PLAN.md"])
+    plan.refresh_task(hub.tasks_dir(settings), lead.name)
     data = hub.detail(lead.name, settings)["plan"]
     assert md.read_text(encoding="utf-8") == data["markdown"] and data["revision"] == first["revision"] + 1
-    from agent_hub import plan
     assert data["markdown"] == plan.render(json.loads((lead / "plan" / "plan.json").read_text()))
     if damage == "missing":
         assert "recovered" not in data
@@ -1708,12 +1729,16 @@ def test_plan_view_uses_same_revision(settings, monkeypatch):
     lead = _record(settings, 1, "kiro", role="lead")
     snapshot = plan.update(root, lead.name)
 
-    def interleaved_update(*args):
-        (plan.plan_dir(root, lead.name) / "PLAN.md").write_text("next revision")
-        return snapshot
+    reads = []
+    real = plan._markdown
 
-    monkeypatch.setattr(plan, "update", interleaved_update)
-    assert plan.view(root, lead.name)["markdown"] == plan.render(snapshot)
+    def interleaved(folder):  # 第一次读取时另一进程正在写入下一修订
+        reads.append(1)
+        return "next revision" if len(reads) == 1 else real(folder)
+
+    monkeypatch.setattr(plan, "_markdown", interleaved)
+    data = plan.view(root, lead.name)
+    assert data["markdown"] == plan.render(snapshot) and "damaged" not in data and len(reads) == 2
 
 
 @pytest.mark.parametrize("selection", ["auto", "random", "kiro"])

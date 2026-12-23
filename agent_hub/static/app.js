@@ -422,7 +422,23 @@ function renderPlan(card, t) {
     h("h3", {}, `执行计划（r${plan.revision}）`),
     h("p", { class: "muted section-desc" }, `${done} · 运行中 ${(p.running || []).length} · 阻断 ${(p.blocking || []).length} · 下一步：${plan.handover?.next_step || "-"}`),
     ...(plan.recovered || []).map((r) => h("p", { class: "warn" }, "计划文件曾损坏，已从任务记录重建" + (r.backup ? `，原文件备份为 ${r.backup}` : ""))),
+    ...(plan.pending_refresh ? [planRefresh(card, t, plan)] : []),
     h("pre", {}, plan.markdown || ""));
+}
+
+// 详情查询只读：计划损坏或有未保存的更新时，由用户显式刷新
+function planRefresh(card, t, plan) {
+  const btn = h("button", { class: "btn" }, plan.damaged ? "修复计划文件" : "保存最新计划");
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      t.plan = await api(`/api/tasks/${t.task_id}/plan/refresh`, { method: "POST" });
+      toast("计划已刷新");
+      renderPlan(card, t);
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  };
+  const note = plan.damaged ? `计划文件 ${plan.damaged.join("、")} 损坏或未同步，当前内容按任务记录生成。` : "计划有尚未保存的更新，当前内容按任务记录实时生成。";
+  return h("p", { class: plan.damaged ? "warn" : "muted" }, note, " ", btn);
 }
 
 // 自动巡检（Hub 在主控 Runner 里定时做本地检查，只记录和提醒，不杀进程、不派发）

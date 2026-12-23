@@ -358,10 +358,55 @@ def refresh_task(root: Path, task_id: str, meta: dict | None = None) -> dict | N
     return update(root, chain)
 
 
-def view(root: Path, chain: str) -> dict:
-    """详情 API 用：最新计划 + PLAN.md 文本。"""
-    data = update(root, chain)
-    # 始终由同一份快照生成，避免锁释放后读取到另一进程写入的新版。
+def _peek(folder: Path, chain: str) -> tuple[dict | None, bool]:
+    """只读取已保存的计划：返回 (有效计划, plan.json 是否损坏)。不备份、不改名、不建目录。"""
+    path = folder / "plan.json"
+    if not path.exists():
+        return None, False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        data = None
+    return (data, False) if _valid(data, chain) else (None, True)
+
+
+def view(root: Path, chain: str, _retry: bool = True) -> dict:
+    """详情 API 用的只读视图：最新计划 + PLAN.md 文本，不创建、改写、改名或修复任何文件。
+
+    已保存的计划与任务记录一致时原样返回。否则按任务记录在内存中生成，修订号沿用已保存的版本，
+    并标出 pending_refresh 和 damaged。落盘与修复只经 update / refresh_task 等显式写操作完成。
+    """
+    folder = plan_dir(root, chain)
+    if folder is None:
+        raise PlanError(f"任务链不存在: {chain}")
+    for attempt in range(2):  # 读取两个文件之间若有其他进程写入新修订，重读一次
+        stored, broken = _peek(folder, chain)
+        md = _markdown(folder)
+        if stored is None or md == render(stored) or attempt:
+            break
+    fresh = build(root, chain)
+    project = fresh.get("project")
+    if project and folder.resolve().is_relative_to(Path(project).resolve()):
+        raise PlanError("Hub 目录位于项目内，不写入计划，避免进入项目 diff")
+    derived = fresh.pop("derived_requirements")
+    fresh["requirements"] = _merge_requirements((stored or {}).get("requirements"), derived, [])
+    history = list((stored or {}).get("recovered") or [])
+    if history:
+        fresh["recovered"] = history[-5:]
+    old = {k: v for k, v in (stored or {}).items() if k not in VOLATILE}
+    if stored is not None and old == fresh and md == render(stored):
+        return {**stored, "markdown": md}
+    if _retry and _peek(folder, chain) != (stored, broken):
+        return view(root, chain, _retry=False)  # 生成期间有其他进程写入新修订，按新版本重新判断
+    damaged = ["plan.json"] if broken else []
+    if ((stored is not None and md is not None and md != render(stored))
+            or (md is None and (folder / "PLAN.md").exists())):
+        damaged.append("PLAN.md")
+    data = {**fresh, "revision": (stored or {}).get("revision", 0),
+            "created_at": (stored or {}).get("created_at"), "updated_at": (stored or {}).get("updated_at"),
+            "pending_refresh": True}
+    if damaged:
+        data["damaged"] = damaged
     return {**data, "markdown": render(data)}
 
 
@@ -383,6 +428,11 @@ def render(plan: dict) -> str:
              f"- 项目：{plan.get('project') or '-'}",
              f"- 修订：r{plan.get('revision', 0)} · 更新于 {_when(plan.get('updated_at'))}",
              f"- 当前主控：{h['current_lead'] or '-'}（{h['status'] or '-'}） · 交付：{p['delivery'] or '-'}"]
+    if plan.get("damaged"):
+        lines.append(f"- 注意：计划文件 {'、'.join(plan['damaged'])} 损坏或未同步，尚未修复。"
+                     "以下内容按任务记录生成，刷新计划后备份原文件并重写")
+    elif plan.get("pending_refresh"):
+        lines.append("- 注意：计划有尚未保存的更新，以下内容按任务记录实时生成")
     for item in plan.get("recovered") or []:
         lines.append(f"- 注意：{_when(item.get('at'))} 计划文件 {item.get('file') or 'plan.json'} 损坏，已从任务记录重建"
                      + (f"，原文件备份为 {item['backup']}" if item.get("backup") else ""))
