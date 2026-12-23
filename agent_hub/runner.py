@@ -36,11 +36,26 @@ def stop_group(proc: subprocess.Popen) -> None:
             os.killpg(proc.pid, sig)
         except ProcessLookupError:
             return
-        try:
-            proc.wait(timeout=wait)
+        if _group_exited(proc, time.monotonic() + wait):
             return
-        except subprocess.TimeoutExpired:
-            continue
+
+
+def _group_exited(proc: subprocess.Popen, deadline: float) -> bool:
+    """组长退出后继续探测整个进程组，组员全部退出才算停止（KB-021）。"""
+    try:
+        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        return False
+    while True:
+        try:
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
 
 
 def revert_handover(task_dir: Path, meta: dict) -> None:

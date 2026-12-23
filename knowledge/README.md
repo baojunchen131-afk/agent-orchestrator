@@ -26,7 +26,7 @@
 | [KB-018](entries/KB-018-confirmed-notification.md) | 已确认的业务口径和通知重复生成待办 | 已确认 | 已修复 | Kiro, notify, 归档, 假待办 |
 | [KB-019](entries/KB-019-isolated-recheck.md) | 修正隔离文件后续跑仍显示未合入 | 已确认 | 已修复 | 隔离, 续跑, 进度, 未合入 |
 | [KB-020](entries/KB-020-timeout-recovery.md) | 主控超时后没有重试 | 已确认 | 已增加有限恢复 | timeout, 超时, Kiro, 续跑, retry_pause |
-| [KB-021](entries/KB-021-timeout-group-race.md) | 超时停止后立即判定原进程组仍在运行 | 已确认 | 待修复 | 超时恢复, retry_pause, 进程组, stop_group |
+| [KB-021](entries/KB-021-timeout-group-race.md) | 超时停止后立即判定原进程组仍在运行 | 已确认 | 已修复 | 超时恢复, retry_pause, 进程组, stop_group |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 

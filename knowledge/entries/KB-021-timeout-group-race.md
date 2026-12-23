@@ -3,7 +3,7 @@
 关键词: 超时恢复, retry_pause, 仍在运行，不能接管, stop_group, 进程组
 症状: Worker 超时后结果显示“已暂停自动恢复：原进程组 N 仍在运行，不能接管”，几秒后再查进程组已经不存在
 根因: 已确认
-状态: 未解决（待修复提交）
+状态: 已修复
 
 ## 现象
 
@@ -15,17 +15,17 @@ Kiro Worker 执行超过 timeout_s 后被停止，result.json 写入 `retry_paus
 
 ## 处理
 
-等进程组完全退出后在任务详情页手动续跑或重投。修复方向：stop_group 在组长退出后继续探测整个进程组，宽限期内未退出再对组发 SIGKILL，确认组消失后再返回。
+修复前的任务：等进程组完全退出后在任务详情页手动续跑或重投。已修复：`stop_group` 在组长退出后继续用信号 0 探测整个进程组，SIGTERM 宽限期内未全部退出再对组发 SIGKILL，确认组消失后才返回。
 
 ## 验证命令
 
 ```sh
-env -u AGENT_HUB_PARENT_TASK .venv/bin/python -m pytest -q tests/test_runner_crash.py
+env -u AGENT_HUB_PARENT_TASK .venv/bin/python -m pytest -q tests/test_runner_stop.py tests/test_runner_crash.py
 ```
 
 ## 回归证据
 
-修复提交补充“组长先退出、组员延迟退出”的用例后在此登记。
+tests/test_runner_stop.py：组员延迟退出、组员忽略 SIGTERM、整组正常退出三种情形。修复前前两项失败。
 
 ## 未解决风险
 
