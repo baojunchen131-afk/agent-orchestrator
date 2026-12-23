@@ -7,6 +7,7 @@ import time
 import pytest
 
 from agent_hub import runner
+from agent_hub.execution import supervisor
 
 # 组长收到 SIGTERM 立即退出；组员收到 SIGTERM 后再拖 1 秒才退出。
 LEADER = r"""
@@ -58,7 +59,7 @@ def _start(code):
 
 @pytest.mark.parametrize("code", [LEADER, STUBBORN], ids=["slow-member", "ignores-term"])
 def test_stop_group_waits_for_members(code, monkeypatch):
-    monkeypatch.setattr(runner, "KILL_GRACE_S", 3)
+    monkeypatch.setattr(supervisor, "KILL_GRACE_S", 3)
     proc = _start(code)
     started = time.monotonic()
     try:
@@ -73,7 +74,7 @@ def test_stop_group_waits_for_members(code, monkeypatch):
 
 
 def test_stop_group_returns_quickly_when_group_exits(monkeypatch):
-    monkeypatch.setattr(runner, "KILL_GRACE_S", 3)
+    monkeypatch.setattr(supervisor, "KILL_GRACE_S", 3)
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
     started = time.monotonic()
     runner.stop_group(proc)
@@ -82,7 +83,7 @@ def test_stop_group_returns_quickly_when_group_exits(monkeypatch):
 
 def test_stop_group_tolerates_eperm(monkeypatch):
     """KB-022：macOS 对只剩僵尸进程的组发信号返回 EPERM，不能抛出到取消信号处理器之外。"""
-    monkeypatch.setattr(runner, "KILL_GRACE_S", 3)
+    monkeypatch.setattr(supervisor, "KILL_GRACE_S", 3)
     real = os.killpg
 
     def killpg(pgid, sig):
