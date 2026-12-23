@@ -81,6 +81,15 @@ def _file_state(path: Path):
         return ("file", path.stat().st_mode & 0o100, hashlib.file_digest(stream, "sha256").digest())
 
 
+CACHE_DIRS = ("__pycache__", ".pytest_cache")
+
+
+def _generated_cache(name: str) -> bool:
+    """未跟踪的 Python 字节码和 pytest 缓存。只认标准目录名和后缀，其他未跟踪文件仍需整合。"""
+    parts = Path(name).parts
+    return any(part in CACHE_DIRS for part in parts[:-1]) or name.endswith((".pyc", ".pyo"))
+
+
 def verify_integration(root: Path, directory: Path, path: Path) -> None:
     """核对已合入的提交及手动复制的文件，不修改索引或删除子工作树。"""
     if path != destination(root, directory.name, True) or path.resolve() != path:
@@ -104,6 +113,8 @@ def verify_integration(root: Path, directory: Path, path: Path) -> None:
         if not entry:
             continue
         xy, name = entry[:2], entry[3:]
+        if xy == "??" and _generated_cache(name):
+            continue  # 运行测试产生的 Python 字节码缓存不是交付物（KB-025）
         if xy != "??" and " " not in xy:
             raise ValueError(f"{name} 有冲突或不同的暂存与工作区版本，请先核对")
         if _file_state(path / name) != _file_state(root / name):

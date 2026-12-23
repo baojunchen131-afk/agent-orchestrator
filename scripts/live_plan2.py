@@ -50,6 +50,10 @@ PROMPT = f"""订单报表真实验收。只在目标项目内工作，不改 che
 1. 首先一次调用 schedule_tasks(tasks=[...],wait_s=2) 传六个独立节点 {NODES}，每个必须 isolate=true,worker=kiro-worker。每项 prompt 要求仅在分配的工作树写同名 .py 定义 metric(rows)，严格按 check.py 注释中同名字段计算，空列表返回 0，不提交，不写其他文件，简短回复。不要用其他方式代写。
 2. 立即调用 decision_exchange(questions=[{{level:"L2",action:"user",question:"{QUESTION}",evidence:"check.py 仅定义基础指标，业务展示口径待确认",tried:"核对基础指标",impact:"收入展示",options:{json.dumps(OPTIONS, ensure_ascii=False)},recommendation:"{ANSWER}",reason:"需业务方确认",blocking:true,unit_ids:[]}}])。请等待用户决策。并行期间会受控中断一个子任务，请继续空参 schedule_tasks 直到 done，再用 decision_exchange 查询并 ack_batch 确认。被取消的子任务按原 ID 用 delegate_task(retry_of=原ID,isolate=true,worker=kiro-worker) 重派，勿重派成功项。
 3. 将六个成功子任务的 .py 文件从各自 cwd 原样复制到主仓库。按用户答复编写 report.py 的 summary(rows)，返回包含六项指标的字典，并在文件开头注释口径说明，运行 python3 -B check.py。若进入后续追加轮次只做增量，不再重新派发或提问。最终按要求输出独占一行 hub_acceptance 后换行 JSON items。"""
+RESUME = ("上一轮被 Hub 阻断：customers 子任务被取消后没有按原 ID 重派，交付不能采信取消任务留下的文件。"
+          "请用 delegate_task(retry_of=被取消的任务 ID, isolate=true, worker=kiro-worker) 重派 customers，"
+          "wait_task 到成功后把它的 customers.py 原样复制到主仓库，重跑 python3 -B check.py，其他已成功的指标不要重派。"
+          "最终按要求输出 hub_acceptance。")
 ACCEPTANCE = ["六项指标各由独立子任务实现并合入主仓库", "报表口径按用户决策：销售额不扣退款，退款单列",
               "python3 -B check.py 通过"]
 
@@ -79,7 +83,12 @@ def run(label):
     main = hub.delegate("kiro", PROMPT, str(project), 3600, settings, source="web", saver=True,
                         acceptance=ACCEPTANCE)["task_id"]
     print("main", main, flush=True)
-    answered = interrupted = changed = False
+    monitor(settings, main)
+    verify(settings, project, main, label)
+
+
+def monitor(settings, main, *, answered=False, interrupted=False, changed=False):
+    """观察主任务直到结束：答复决策、受控中断一个子任务、运行中追加需求。"""
     idle = 0
     previous, start = None, time.monotonic()
     while time.monotonic() - start < 5400:
@@ -117,12 +126,14 @@ def run(label):
                 if pending:
                     changes.reject_change(main, pending["id"], settings)
         # 一轮结束到续接轮启动之间可能短暂没有运行中的执行：连续 15 秒空闲且没有待续接的需求才结束
-        queued = any(c.get("delivery") == "queued" for c in changes.list_changes(main, settings))
+        leads = [a for a in row["attempts"] if a["role"] == "lead"]
+        # 主控本轮成功后才会投递已确认的需求；失败的轮次不会再续接，不必等待
+        queued = bool(leads) and leads[-1]["status"] == "succeeded" and any(
+            c.get("delivery") == "queued" for c in changes.list_changes(main, settings))
         idle = 0 if any(a["status"] == "running" for a in row["attempts"]) or queued else idle + 1
         if idle >= 8 and time.monotonic() - start > 30:
             break
         time.sleep(2)
-    verify(settings, project, main, label)
 
 
 def verify(settings, project, main, label="B4"):
@@ -179,8 +190,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--label", default="B4")
     parser.add_argument("--verify", type=Path, help="复核之前的测试目录，不调用任何 CLI")
+    parser.add_argument("--resume", type=Path, help="在之前的测试目录上由用户续跑主控（被阻断后修正再续跑）")
     args = parser.parse_args()
-    if args.verify:
+    if args.resume:
+        import os
+        base = args.resume.resolve(strict=True)
+        os.environ["AGENT_HUB_HOME"] = str(base / "hub")
+        settings = config.load_settings()
+        main, = [p.stem for p in (settings.home / "decisions").glob("*.json")]
+        current = main_detail.find(settings, main)["current_id"]
+        reply = hub.continue_task(current, RESUME, 3600, settings)
+        print("continued", reply["task_id"], flush=True)
+        monitor(settings, main, answered=True, interrupted=True,
+                changed=bool(changes.list_changes(main, settings)))
+        verify(settings, base / "project", main, args.label)
+    elif args.verify:
         base = args.verify.resolve(strict=True)
         settings = replace(config.load_settings(), home=base / "hub")
         main, = [p.stem for p in (settings.home / "decisions").glob("*.json")]
