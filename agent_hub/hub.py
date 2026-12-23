@@ -28,6 +28,7 @@ from .decisions import is_decision, report_human_items
 from .errors import HubError
 from .infrastructure.locking import exclusive_lock
 from .infrastructure.storage import atomic_write
+from .orchestration import dispatch
 from .tasks import ownership, query, repository
 from .tasks.repository import STATUSES, TASK_ID_RE
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
@@ -36,7 +37,7 @@ from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_
 
 MAX_WAIT_S, LOG_CHUNK = query.MAX_WAIT_S, query.LOG_CHUNK  # 兼容旧引用，实际定义在 tasks.query
 # Kiro 主控任务启动时把自己的 task_id 放进这个环境变量；它通过 MCP 派发的子任务据此记录 parent_id
-PARENT_ENV = "AGENT_HUB_PARENT_TASK"
+PARENT_ENV = dispatch.PARENT_ENV
 
 
 
@@ -53,14 +54,7 @@ def _lock(settings: Settings):
         yield
 
 
-def resolve_cwd(cwd: str, settings: Settings) -> Path:
-    path = Path(cwd).expanduser().resolve()
-    if not path.is_dir():
-        raise HubError(f"工作目录不存在: {path}")
-    if not any(path == root or path.is_relative_to(root) for root in settings.allowed_roots):
-        roots = ", ".join(str(r) for r in settings.allowed_roots)
-        raise HubError(f"工作目录 {path} 不在允许的范围内（允许: {roots}）")
-    return path
+resolve_cwd = dispatch.resolve_cwd
 
 
 def _kiro_base_env(task_id: str) -> dict[str, str]:
@@ -74,21 +68,7 @@ def _kiro_base_env(task_id: str) -> dict[str, str]:
     return {**{k: v for k, v in os.environ.items() if not (k in SECRET_KEYS and k in in_file)}, PARENT_ENV: task_id}
 
 
-def check_not_protected(path: Path, settings: Settings, worker: str = "") -> None:
-    """工作目录不能是受保护目录或在其内部；默认也不能是 Kiro 运行目录本身、不能是受保护目录的上级。
-
-    配置页打开“允许把 Kiro 运行目录作为目标项目目录”后，Kiro 任务可以用 Kiro 运行目录（以及受保护目录的上级）
-    作为目标：受保护目录仍写进 Kiro 的权限配置。Codex / dsh / WorkBuddy 没有可配置的禁止写入列表，始终不放开。
-    """
-    loose = settings.allow_workspace_target and worker == "kiro"
-    if path == settings.kiro_workspace and not loose:
-        raise HubError(f"不能把 Kiro 运行目录 {path} 作为工作目录（其中包含 agent-hub 和 .kiro 配置），请选择具体的项目目录；"
-                       "如需放开，在配置页打开“允许把 Kiro 运行目录作为目标项目目录”（只对 Kiro 主控任务生效）")
-    for p in protected_dirs(settings):
-        if path == p or path.is_relative_to(p):
-            raise HubError(f"工作目录 {path} 位于受保护目录 {p} 内，agent 不能修改它（可在配置页“受保护目录”调整）")
-        if p.is_relative_to(path) and not loose:
-            raise HubError(f"工作目录 {path} 包含受保护目录 {p}，worker 在里面可写（可在配置页“受保护目录”调整）")
+check_not_protected = dispatch.check_not_protected
 
 
 def list_workdirs(settings: Settings, worker: str = "kiro") -> list[dict]:
@@ -213,25 +193,7 @@ def running_count(settings: Settings, kiro: bool | None = None, exclude: str | N
     return count
 
 
-def resolve_model(worker: str, model: str | None, settings: Settings) -> tuple[Settings, str]:
-    """按任务指定 Codex / dsh / workbuddy 的模型。返回 (本任务使用的 settings, 实际模型名；空表示默认)。
-
-    指定的模型必须在 models.available_models 返回的可选列表里；列表读取失败时只校验格式。
-    """
-    field = {"claude": "claude_model", "codex": "codex_model", "dsh": "dsh_model", "workbuddy": "wb_model"}.get(worker)
-    model = (model or "").strip()
-    if not model:
-        return settings, (getattr(settings, field) if field else "") or ""
-    if not field:
-        raise HubError("只有 claude-bailian、Codex、dsh 和 workbuddy 支持按任务指定模型")
-    info = {} if worker in ("codex", "claude") else models.available_models(settings)[worker]
-    if info.get("choices") and model not in info["choices"]:
-        raise HubError(f"{worker} 不支持模型 {model}，可选值: {', '.join(info['choices'])}（不传 model 则用默认）")
-    try:
-        validate({field: model})
-    except ValueError as exc:
-        raise HubError(str(exc)) from exc
-    return replace(settings, **{field: model}), model
+resolve_model = dispatch.resolve_model
 
 
 def _rollback_tree(root, task_id, path, child, head):
@@ -263,6 +225,11 @@ def _autofix_dispatched(settings: Settings, root: str | None) -> int:
     return query._autofix_dispatched(settings, root)
 
 
+def _dispatch_deps():
+    """调用时取 hub 的当前函数，测试替换 hub._status 等仍对派发生效。"""
+    return dispatch.deps_of(task_path=task_path, status=_status, safe_meta=_safe_meta, check_owner=check_owner)
+
+
 def delegate(
     worker: str, prompt: str, cwd: str, timeout_s: int | None, settings: Settings, source: str = "mcp",
     model: str | None = None, review_of: str | None = None, continue_info: dict | None = None,
@@ -277,199 +244,18 @@ def delegate(
     schedule_key 只用于主控通过 MCP 派发的子任务，记入 meta.schedule_key 供调度器认领；同一主控下不能重复。
     saver 为 True 时启用极致省额模式：锁定 Kiro 主控执行、百炼终审，禁用隐式 Codex。
     """
-    aliases = {"claude-bailian": "claude", "claude-bailian-lead": "claude-lead"}
-    if not all(isinstance(x, str) for x in (worker, reviewer, preferred_worker, planner)):
-        raise HubError("角色必须是字符串")
-    worker, reviewer, preferred_worker, planner = (aliases.get(x, x) for x in (worker, reviewer, preferred_worker, planner))
-    if preferred_worker not in ("auto", "random", *SUB_WORKERS):
-        raise HubError("无效的执行者")
-    if reviewer not in ("auto", "claude", "codex") or not isinstance(economy, bool) or not isinstance(saver, bool):
-        raise HubError("审查员或成本模式不合法")
-    if planner not in stages.PLANNER_CHOICES:
-        raise HubError("规划者只能是 none、auto、codex 或 claude-bailian（只读规划）")
-    if (planned and source != "plan") or (source == "plan" and not planned) or (stage and (
-            source != "web" or worker not in stages.PLANNERS or planner != "none")):
-        raise HubError("规划阶段参数只供 Hub 内部使用")
-    if template is not None:
-        from .template_stats import TEMPLATES
-        if source != "web" or not isinstance(template, str) or template not in TEMPLATES:
-            raise HubError("无效的任务模板")
-    if type(timeout_retries) is not int or not 0 <= timeout_retries <= 2:
-        raise HubError("超时恢复次数必须是 0、1 或 2")
-    requested = worker
-    if source == "mcp" and worker == "kiro":
-        raise HubError("未知 worker: kiro，执行模式请用 kiro-worker")
-    controller = source in ("web", "autofix", "plan") and worker in ("kiro", "codex-lead", "claude-lead", "auto", "random")
-    # 极致省额模式：锁定 Kiro 主控执行、百炼终审，禁用隐式 Codex
-    if saver:
-        if source not in ("web", "autofix"):
-            raise HubError("极致省额模式仅支持网页或 API 派发")
-        if not controller:
-            raise HubError("极致省额模式需要主控任务")
-        if settings.review_mode == "off":
-            raise HubError("请先开启独立审查再使用极致省额模式")
-        worker = "kiro"
-        model = None
-        preferred_worker = "kiro"
-        reviewer = "claude"
-        planner = "none"
-        economy = False
-    if worker in ("kiro-worker", "random-worker", "auto-worker"):
-        worker = worker.removesuffix("-worker")
-    if planner != "none" and (not controller or source != "web" or continue_info):
-        raise HubError("规划者只用于网页或 API 新派发的主控任务")
-    if acceptance is not None and (not controller or source != "web" or continue_info):
-        raise HubError("验收清单只能在网页或 API 新派发主控时提供，续跑请用 continue_task 显式修订")
-    try:
-        frozen = accept.freeze(acceptance)  # 规划前冻结用户清单
-    except accept.AcceptanceError as exc:
-        raise HubError(str(exc)) from exc
-    if continue_info:
-        frozen = _inherited_acceptance(continue_info, settings)
-    elif planned:
-        frozen = planned.get("acceptance")
-        if frozen is not None and not accept.valid(frozen):
-            raise HubError("执行计划合并后的验收清单无效")
-    elif stage:
-        frozen = stage.get("acceptance")
-    execution_name = "kiro-worker" if preferred_worker == "kiro" else preferred_worker
-    reason = "手动选择"
-    owner = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
-    owner_meta = _safe_meta(task_path(owner, settings)) if owner and TASK_ID_RE.match(owner) else {}
-    if owner_meta:
-        saver = owner_meta.get("saver", False)
-        economy = owner_meta.get("economy", False)
-        selected = owner_meta.get("preferred_worker", "auto")
-        if selected != "auto" and worker in ("auto", "random", *SUB_WORKERS):
-            if worker != selected:
-                model = None
-            worker, reason = selected, "主控任务指定执行者"
-    if worker in ("auto", "random"):
-        denied_worker = None
-        if retry_of and owner_meta:
-            prior_worker = check_owner(retry_of, owner, settings)
-            if _status(task_path(retry_of, settings)).get("launch_permission_denied"):
-                denied_worker = prior_worker["worker"]
-
-        def eligible(candidate):
-            if candidate == denied_worker:
-                return False
-            if settings.review_mode == "off":
-                return True
-            if controller:
-                if candidate == reviewer:
-                    return False
-                if planner == "none" and reviewer == "auto":
-                    return True
-                try:
-                    chosen = _choose_planner(planner, reviewer, settings) if planner != "none" else None
-                    participants = []
-                    if chosen and preferred_worker not in ("auto", "random"):
-                        participants.append({"worker": preferred_worker, "model": getattr(settings, preferred_worker + "_model", "")})
-                    routing.reviewer({"worker": candidate, "model": getattr(settings, candidate + "_model", ""),
-                                      "planner": chosen, "reviewer": reviewer}, settings, participants)
-                except (ValueError, HubError):
-                    return False
-            elif owner_meta.get("planner"):
-                try:
-                    routing.reviewer(owner_meta, settings, [{"worker": candidate, "model": getattr(settings, candidate + "_model", "")}])
-                except ValueError:
-                    return False
-            return True
-        try:
-            worker, reason = routing.choose(prompt, settings, controller, resolve_cwd(cwd, settings), owner_meta,
-                                            randomize=worker == "random", eligible=eligible)
-        except ValueError as exc:
-            raise HubError(str(exc)) from exc
-    elif controller and worker.endswith("-lead"):
-        worker = worker.removesuffix("-lead")
-    if planned and planned.get("route_reason"):
-        reason = planned["route_reason"]  # 自动选择的监工在规划前已确定，保留当时的理由
-    if economy and worker == "codex":
-        settings = replace(settings, codex_effort="low")
-    allowed = SUB_WORKERS if source == "mcp" else WORKERS
-    if source == "review" and (not review_of or worker not in ("claude", "codex")):
-        raise HubError("裁判必须关联原任务")
-    if review_of and source != "review" or review_digest and not review_of:
-        raise HubError("只允许独立审查流程指定原任务")
-    if worker not in allowed:
-        raise HubError(f"未知 worker: {worker}，可选值: {', '.join(allowed)}")
-    if not prompt.strip():
-        raise HubError("prompt 不能为空")
-    workdir = resolve_cwd(cwd, settings)
-    check_not_protected(workdir, settings, worker)
-    if worker in ("codex", "claude") and not review_of and any(workdir.is_relative_to(r) or r.is_relative_to(workdir)
-                                                   for r in settings.read_only_roots):
-        raise HubError("工作目录与只读目录重叠")
-    if owner_meta.get("worker") in ("codex", "claude") and not workdir.is_relative_to(Path(owner_meta["cwd"])):
-        raise HubError("子任务必须位于主控项目内")
-    default_timeout = min(settings.review_timeout_s, settings.max_timeout_s) if review_of else settings.default_timeout_s
-    timeout = default_timeout if timeout_s is None else timeout_s
-    if not 1 <= timeout <= settings.max_timeout_s:
-        raise HubError(f"timeout_s 必须在 1 到 {settings.max_timeout_s} 之间")
-    is_kiro = worker == "kiro"
-    used_model = settings.kiro_model if is_kiro else ""
-    if is_kiro and model:
-        raise HubError("Kiro 的模型在配置页设置，不支持按任务指定")
-    if is_kiro:
-        # Kiro 必须在 workspace 根目录运行才能加载 .kiro；用户选的项目目录写进 prompt
-        if not (settings.kiro_workspace / ".kiro/agents/orchestrator.json").is_file():
-            raise HubError(f"缺少主控 agent 配置: {settings.kiro_workspace}/.kiro/agents/orchestrator.json")
-        run_dir = settings.kiro_workspace
-        if any(workdir == ro or workdir.is_relative_to(ro) for ro in settings.read_only_roots):
-            raise HubError(f"目标项目目录 {workdir} 在只读参考目录内，Kiro 不能修改它")
-        argv = stdin_text = None  # 需要 task_id 生成专用 agent，在锁内拼装
-        # 结束后用来生成审查用的 diff；继续任务沿用原任务的基线，审查覆盖所有轮次的改动
-        git_base = (continue_info or {}).get("git_base")
-    else:
-        git_base = (continue_info or {}).get("git_base")
-        run_dir = workdir
-        settings, used_model = resolve_model(worker, model, settings)
-        if worker == "claude" and review_of:
-            used_model = settings.review_model
-    parent_id = os.environ.get(PARENT_ENV, "") if source == "mcp" else ""
-    if parent_id and not TASK_ID_RE.match(parent_id):
-        parent_id = ""
-
-    if controller and preferred_worker == "kiro" and not (settings.kiro_workspace / ".kiro/agents/orchestrator.json").is_file():
-        raise HubError("指定的 Kiro 执行者缺少 agent 配置")
-    if controller and preferred_worker not in ("auto", "random") and not routing.available(
-        getattr(settings, ("wb" if preferred_worker == "workbuddy" else preferred_worker) + "_cmd")
-    ):
-        raise HubError("指定执行者的命令不可用，请检查配置")
-    plan_worker = planner if planner != "none" else ((planned or {}).get("worker") or (continue_info or {}).get("planner"))
-    if planner != "none":
-        plan_worker = planner = _choose_planner(planner, reviewer, settings)
-    if controller and (plan_worker or reviewer != "auto") and settings.review_mode != "off":
-        try:
-            contributors = []
-            if plan_worker and preferred_worker not in ("auto", "random"):
-                contributors.append({"worker": preferred_worker, "model": getattr(settings, preferred_worker + "_model", "")})
-            routing.reviewer({"worker": worker, "model": used_model, "reviewer": reviewer,
-                              "planner": plan_worker}, settings, contributors)
-        except ValueError as exc:
-            raise HubError(str(exc)) from exc
-    if depends_on and (not parent_id or retry_of or not isinstance(depends_on, list)
-                       or not all(isinstance(d, str) for d in depends_on)):
-        raise HubError("只有新子任务可以指定依赖，重试自动继承")
-    if not isinstance(optional, bool) or ((optional or retry_of) and not parent_id):
-        raise HubError("只有子任务可设置 optional 或 retry_of")
-    if schedule_key is not None and not isinstance(schedule_key, str):
-        raise HubError("schedule_key 必须是字符串")
-    schedule_key = (schedule_key or "").strip() or None
-    if schedule_key and (source != "mcp" or not parent_id or review_of):
-        raise HubError("schedule_key 只能用于主控通过 MCP 派发的子任务")
-    if schedule_key and (len(schedule_key) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in schedule_key)):
-        raise HubError("schedule_key 不能超过 200 字或包含控制字符")
-    if planner != "none":
-        # 双阶段：先派只读规划者，监工参数记在规划任务里，规划成功后由 Hub 启动监工
-        lead_name = worker if worker == "kiro" else worker + "-lead"
-        return delegate(planner, prompt, str(workdir), timeout, settings, source="web", reviewer=reviewer,
-                        economy=economy, saver=saver, template=template, preferred_worker=preferred_worker,
-                        stage={"worker": lead_name, "preferred_worker": preferred_worker, "reviewer": reviewer,
-                               **({"timeout_retries": timeout_retries} if timeout_retries != 2 else {}),
-                               "economy": economy, "timeout_s": timeout, "route_reason": reason,
-                               **({"acceptance": frozen} if frozen else {})})
+    ctx = dispatch.prepare(dispatch.DispatchRequest(**locals()), _dispatch_deps())  # locals() 此时只含入参
+    planning = dispatch.planner_request(ctx)
+    if planning is not None:
+        return delegate(**planning)
+    # 锁外步骤改写过的入参和推导值。锁内阶段沿用原变量名，B2 再改为直接读取 ctx
+    worker, settings, reviewer, economy = ctx.worker, ctx.settings, ctx.reviewer, ctx.economy
+    saver, preferred_worker = ctx.saver, ctx.preferred_worker
+    schedule_key, requested, controller, frozen = ctx.schedule_key, ctx.requested, ctx.controller, ctx.frozen
+    execution_name, reason, owner_meta, workdir = ctx.execution_name, ctx.reason, ctx.owner_meta, ctx.workdir
+    timeout, is_kiro, used_model, run_dir = ctx.timeout, ctx.is_kiro, ctx.used_model, ctx.run_dir
+    argv, stdin_text, git_base, parent_id = ctx.argv, ctx.stdin_text, ctx.git_base, ctx.parent_id
+    plan_worker = ctx.plan_worker
     with _lock(settings), ExitStack() as rollback:
         if planned and (tasks_dir(settings) / planned["task_id"] / "cancel_requested").exists():
             raise HubError("规划任务已取消，不再启动监工")
@@ -823,18 +609,7 @@ def delegate(
             "model": used_model or "默认", "status": "running"}
 
 
-def _choose_planner(planner: str, reviewer: str, settings: Settings) -> str:
-    """规划者必须可用；自动选择优先 Codex，避开指定的裁判（禁止自审）。"""
-    names = {"codex": "Codex CLI 命令", "claude": "claude-bailian 命令"}
-    options = list(stages.PLANNERS) if planner == "auto" else [planner]
-    for name in options:
-        if planner == "auto" and name == reviewer:
-            continue
-        if routing.available(getattr(settings, name + "_cmd")):
-            return name
-    if planner == "auto":
-        raise HubError("没有可用的规划者：Codex 和 claude-bailian 都不可用或与裁判相同，请检查配置页命令或改为不规划")
-    raise HubError(f"规划者 {planner} 不可用，请检查配置页的“{names[planner]}”，或改为不规划")
+_choose_planner = dispatch._choose_planner
 
 
 def start_supervisor(planner_id: str, execution_plan: dict, settings: Settings) -> dict:
@@ -923,22 +698,7 @@ def _review_requirement(settings, meta):
 
 
 def _inherited_acceptance(continue_info: dict, settings: Settings) -> dict | None:
-    """续跑、接管、返工继承上一轮清单；只有用户修订（版本递增）才能改变，不能自动降低。"""
-    try:
-        prior = _safe_meta(task_path(continue_info["task_id"], settings)).get("acceptance")
-    except HubError:
-        prior = None
-    if "acceptance" not in continue_info:
-        return prior
-    new = continue_info["acceptance"]
-    if new is not None and not accept.valid(new):
-        raise HubError("验收清单格式无效")
-    if prior and not continue_info.get("acceptance_changed") and new != prior:
-        raise HubError("验收清单只能由用户显式修订，不能自动降低")
-    if prior and continue_info.get("acceptance_changed") and (not new or new["version"] <= prior["version"]
-                                                            or not new["reason"].strip()):
-        raise HubError("修订验收清单必须写明理由并递增版本")
-    return new
+    return dispatch._inherited_acceptance(continue_info, settings, _dispatch_deps())
 
 
 def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Settings,

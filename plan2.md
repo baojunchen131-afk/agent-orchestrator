@@ -1,6 +1,6 @@
 # Plan2 · agent-orchestrator 架构重构
 
-**状态**　A3 已验收，B1 进行中　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
+**状态**　B1 已验收，下一批 B2　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
 
 本期目标是让维护者能单独修改派发规则、执行流程或某个 Worker，并通过测试证明其他流程保持原有行为。先固定外部行为，逐步迁移实现。每一步都应能独立交付和回退。
 
@@ -188,7 +188,12 @@ B4、C3 和最终交付时在临时 Git 仓库复验。复用 [Plan1 订单验�
 - 已知偏差：主控详情经 `plan.view` 刷新 `tasks/<链>/plan/` 派生文件，属基线既有行为，测试中单独豁免。改为纯读需调整计划修复语义，留到 D1 状态治理处理。
 - Python 全量 725 项、Node 53 项通过。回退只需撤销本批提交，数据格式未变。
 
-### B1 进行中
+### B1 已验收
 
-- 前置 `860519d` 用 50 组派发输入固定锁外阶段结果，见 [派发矩阵](tests/test_dispatch_matrix.py)。另修复 KB-021（`034f014`）。
-- 副本 `workspace/hub-plan2-b1`，Kiro Worker `20261223-153154-kiro-a7bde7` 提取 DispatchRequest、DispatchContext 与锁外步骤。中断后先查该任务状态和副本工作区，不要重复派发。
+- 前置 `860519d` 用 50 组派发输入固定锁外阶段结果，见 [派发矩阵](tests/test_dispatch_matrix.py)。覆盖自动、随机、指定、省额、节省、直接执行、MCP 子任务、双阶段规划和 26 种参数错误。
+- 新增 [orchestration/dispatch.py](agent_hub/orchestration/dispatch.py)：`DispatchRequest` 与 delegate 签名一一对应，`DispatchContext` 逐步填充。步骤依次为 `normalize`、`freeze_acceptance`、`select_worker`、`precheck`，`planner_request` 返回双阶段规划者的递归参数，由 hub.delegate 在锁外递归派发。resolve_cwd、check_not_protected、resolve_model、_choose_planner、_inherited_acceptance 随之迁移，hub 保留别名。
+- 读取任务记录经 `hub._dispatch_deps()` 在调用时注入 task_path、_status、_safe_meta、check_owner，原测试替换点有效。锁内代码未改，解包锁外改写过的变量后沿用原名，B2 再改为直接读取上下文。delegate 从 558 行降到 375 行，hub.py 从 1359 行降到 1119 行。
+- Kiro Worker `20261223-153154-kiro-a7bde7` 只交付了独立的新模块和测试，没有接入 delegate，且改动了错误文案与提示引号，未采用。主控改用脚本把原代码逐字搬入步骤函数，只把局部变量替换为上下文字段，并补 [12 项步骤测试](tests/test_dispatch_prepare.py)，含签名字段对照和不导入入口的 AST 检查。
+- 百炼审查 `20261223-172958-claude-a3479a` 逐句核对后无阻塞，采纳 PARENT_ENV 单一来源和去掉锁内未使用的解包两条建议。
+- 回归中发现 test_codex_cancel_during_backoff 偶发超时。复现确认是取消信号处理器内 killpg 返回 EPERM 导致 Runner 无结果退出，与本批无关，已单独修复（`f0f5b79`，KB-022）。
+- Python 全量 742 项、Node 53 项通过。回退只需撤销本批提交。
