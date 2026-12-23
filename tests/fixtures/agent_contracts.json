@@ -1,5 +1,5 @@
 {
- "baseline": "5e32eb7",
+ "baseline": "3b4d201",
  "parse": {
   "claude": [
    {
@@ -150,11 +150,36 @@
      "is_error": true
     },
     "text": "末行"
+   },
+   {
+    "extra": {
+     "usage": {
+      "cached_input_tokens": 4,
+      "input_tokens": 9,
+      "output_tokens": 1
+     }
+    },
+    "text": "缓存"
+   },
+   {
+    "extra": {
+     "session_id": "w3"
+    },
+    "text": "最后一条"
+   },
+   {
+    "extra": {},
+    "text": "[{\"type\": \"message\"}, {\"type\": \"assistant\"}]"
+   },
+   {
+    "extra": {},
+    "text": "42"
    }
   ]
  },
  "run": {
   "claude-ok": {
+   "argv": null,
    "exit_code": 0,
    "log": "{\"type\": \"result\", \"is_error\": false, \"result\": \"\\u5ba1\\u67e5\\u7ed3\\u679c\\u5982\\u4e0b\\n```json\\n{\\\"verdict\\\": \\\"pass\\\", \\\"summary\\\": \\\"\\u68c0\\u67e5\\u5b8c\\u6bd5\\\", \\\"issues\\\": []}\\n```\", \"session_id\": \"01234567-1234-1234-1234-0123456789ab\", \"total_cost_usd\": 0.01, \"modelUsage\": {\"qwen4-max\": {}}}\n",
    "output": "审查结果如下\n```json\n{\"verdict\": \"pass\", \"summary\": \"检查完毕\", \"issues\": []}\n```",
@@ -163,6 +188,7 @@
    "total_cost_usd": 0.01
   },
   "codex-ok": {
+   "argv": null,
    "exit_code": 0,
    "log": "{\"type\": \"thread.started\", \"thread_id\": \"01a27dd3-2b7c-7793-b6ca-ea9d6a5ca061\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"error\",\"message\":\"retrying\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"phase\":\"commentary\",\"text\":\"starting\"}}\n{\"type\": \"item.completed\", \"item\": {\"type\": \"agent_message\", ",
    "output": "实现 hello",
@@ -174,12 +200,14 @@
    }
   },
   "dsh-fail": {
+   "argv": null,
    "exit_code": 3,
    "log": "",
    "output": "",
    "status": "failed"
   },
   "dsh-json": {
+   "argv": null,
    "exit_code": 0,
    "log": "[会话 dsh-session-1]\n\n[思考] 想一想\npatch=bailian__deepseek-v4.1-flash.json dirs=1 \n[第 1 轮结束：completed]\n完成",
    "output": "最终回答",
@@ -192,6 +220,7 @@
    }
   },
   "dsh-json-errfinal": {
+   "argv": null,
    "error": "dsh 执行失败：最终回答",
    "exit_code": 0,
    "log": "[会话 dsh-session-1]\n\n[思考] 想一想\npatch=bailian__deepseek-v4.1-flash.json dirs=1 \n[第 1 轮结束：completed]\n完成",
@@ -205,6 +234,7 @@
    }
   },
   "dsh-json-nofinal": {
+   "argv": null,
    "exit_code": 0,
    "log": "[会话 dsh-session-1]\n\n[思考] 想一想\npatch=bailian__deepseek-v4.1-flash.json dirs=1 \n[第 1 轮结束：completed]\n完成",
    "output": "patch=bailian__deepseek-v4.1-flash.json dirs=1 完成",
@@ -217,6 +247,7 @@
    }
   },
   "dsh-noauth": {
+   "argv": null,
    "error": "worker 未登录或凭据无效（Authentication required），请先登录",
    "exit_code": 0,
    "log": "",
@@ -224,12 +255,14 @@
    "status": "failed"
   },
   "dsh-ok": {
+   "argv": null,
    "exit_code": 0,
    "log": "done in <TMP>/work: 写 hello\n",
    "output": "done in <TMP>/work: 写 hello\n",
    "status": "succeeded"
   },
   "dsh-structured": {
+   "argv": null,
    "error": "dsh 执行失败：worker failure",
    "exit_code": 0,
    "log": "",
@@ -237,18 +270,51 @@
    "status": "failed"
   },
   "kiro-ok": {
+   "argv": null,
    "exit_code": 0,
    "log": "agent=orchestrator-<ID>\n> 正在处理\ncwd=<TMP>/home/tasks/<ID>\n## 结论\n完成\n## 子任务\n自己：目标项目目录：/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/",
    "output": "## 结论\n完成\n## 子任务\n自己：目标项目目录：<TMP>/work\n## 需要用户决定的事项\n无",
    "status": "succeeded"
   },
   "wb-fail": {
+   "argv": [
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "acceptEdits"
+   ],
    "exit_code": 3,
    "log": "",
    "output": "",
    "status": "failed"
   },
+  "wb-model-git": {
+   "argv": [
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "plan",
+    "--model",
+    "hy4std",
+    "--add-dir",
+    "<TMP>/work/.git"
+   ],
+   "exit_code": 0,
+   "log": "{\"type\": \"result\", \"is_error\": false, \"result\": \"done in <TMP>/work/wt: \\u6574\\u7406\\u5468\\u62a5\", \"session_id\": \"s1\"}\n",
+   "output": "done in <TMP>/work/wt: 整理周报",
+   "session_id": "s1",
+   "status": "succeeded"
+  },
   "wb-noauth": {
+   "argv": [
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "acceptEdits"
+   ],
    "error": "worker 未登录或凭据无效（Authentication required），请先登录",
    "exit_code": 0,
    "log": "",
@@ -256,6 +322,13 @@
    "status": "failed"
   },
   "wb-ok": {
+   "argv": [
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "acceptEdits"
+   ],
    "exit_code": 0,
    "log": "{\"type\": \"result\", \"is_error\": false, \"result\": \"done in <TMP>/work: \\u6574\\u7406\\u5468\\u62a5\", \"session_id\": \"s1\"}\n",
    "output": "done in <TMP>/work: 整理周报",
@@ -263,6 +336,13 @@
    "status": "succeeded"
   },
   "wb-structured": {
+   "argv": [
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "acceptEdits"
+   ],
    "error": "workbuddy 执行失败：worker failure",
    "exit_code": 0,
    "log": "{\"type\": \"result\", \"is_error\": true, \"result\": \"worker failure\"}\n",

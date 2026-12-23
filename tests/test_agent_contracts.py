@@ -17,7 +17,7 @@ from agent_hub.config import Settings
 
 TESTS = Path(__file__).parent
 GOLDEN = TESTS / "fixtures" / "agent_contracts.json"
-BASELINE = "5e32eb7"  # 生成基线时的代码版本（C2 迁移前），重新生成必须在该版本的副本中进行
+BASELINE = "3b4d201"  # 生成基线时的代码版本（WorkBuddy、百炼、Codex、Kiro 迁移前；DSH 已在 5e32eb7 基线上验证），重新生成必须在该版本的副本中进行
 DSH_JSON = [sys.executable, str(TESTS / "fake_dsh_json.py")]
 FAKE = [sys.executable, str(TESTS / "fake_worker.py")]
 SECRET = "sk-plan2-contract-secret-0000"
@@ -28,6 +28,7 @@ CASES = {
     "dsh-noauth": ("dsh", "NOAUTH"),
     "wb-ok": ("workbuddy", "整理周报"), "wb-fail": ("workbuddy", "FAIL now"),
     "wb-structured": ("workbuddy", "STRUCTURED_ERROR"), "wb-noauth": ("workbuddy", "NOAUTH"),
+    "wb-model-git": ("workbuddy", "整理周报"),
     "dsh-json": ("dsh", "写 hello"), "dsh-json-nofinal": ("dsh", "NOFINAL"), "dsh-json-errfinal": ("dsh", "ERRFINAL"),
     "codex-ok": ("codex", "实现 hello"), "claude-ok": ("claude", "实现 hello"), "kiro-ok": ("kiro-worker", "实现 hello"),
 }
@@ -47,7 +48,11 @@ PARSE = {
     "workbuddy": ["纯文本", json.dumps({"result": "完成", "session_id": "w1", "is_error": False, "num_turns": 2,
                                         "total_cost_usd": 0.02, "usage": {"input_tokens": 3, "output_tokens": 2}}),
                   json.dumps([{"type": "message"}, {"type": "result", "result": "数组", "session_id": "w2"}]),
-                  "日志\n" + json.dumps({"result": "末行", "is_error": True})],
+                  "日志\n" + json.dumps({"result": "末行", "is_error": True}),
+                  json.dumps({"result": "缓存", "usage": {"input_tokens": 9, "output_tokens": 1, "cache_read_input_tokens": 4}}),
+                  json.dumps([{"result": "第一条"}, {"type": "message"}, {"result": "最后一条", "session_id": "w3"}]),
+                  json.dumps([{"type": "message"}, {"type": "assistant"}]),
+                  json.dumps({"result": 42, "usage": "unknown"})],
     "claude": ["纯文本", json.dumps({"result": "审查\n```json\n" + json.dumps({"verdict": "pass", "summary": "s", "issues": []})
                                      + "\n```", "session_id": "c1", "is_error": False, "modelUsage": {"qwen4-max": {}}})],
     "codex": ["纯文本", "\n".join(json.dumps(e) for e in (
@@ -87,15 +92,18 @@ async def _run(name, settings, tmp_path):
     worker, prompt = CASES[name]
     if name.startswith("dsh-json"):  # --json 事件流，带按任务模型的 --patch 和 Git 工作树的 --add-dir
         settings = replace(settings, dsh_cmd=DSH_JSON, dsh_model="bailian/deepseek-v4.1-flash")
-    if worker in ("codex", "claude") or name.startswith("dsh-json"):
+    if name == "wb-model-git":  # 按任务模型、非默认权限模式和 Git 工作树的 --add-dir
+        settings = replace(settings, wb_model="hy4std", wb_permission_mode="plan")
+    worktree = name.startswith("dsh-json") or name == "wb-model-git"
+    if worker in ("codex", "claude") or worktree:
         subprocess = __import__("subprocess")
         subprocess.run(["git", "init", "-q", str(settings.allowed_roots[0])], check=True)
-        if name.startswith("dsh-json") and not (settings.allowed_roots[0] / "wt").exists():
+        if worktree and not (settings.allowed_roots[0] / "wt").exists():
             root = settings.allowed_roots[0]
             subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
                             "--allow-empty", "-m", "init"], check=True)
             subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", str(root / "wt")], check=True)
-    cwd = settings.allowed_roots[0] / "wt" if name.startswith("dsh-json") else settings.allowed_roots[0]
+    cwd = settings.allowed_roots[0] / "wt" if worktree else settings.allowed_roots[0]
     tid = hub.delegate(worker, prompt, str(cwd), 60, settings, source="web")["task_id"]
     for _ in range(60):
         info = await hub.wait(tid, 5, settings)
@@ -109,6 +117,8 @@ async def _run(name, settings, tmp_path):
     picked = {k: result[k] for k in KEEP if k in result}
     picked["output"] = info.get("output", "")[:300]
     picked["log"] = hub.read_log(tid, "stdout", 0, settings)["data"][:300]  # 实时日志经 dsh 事件转换
+    meta = json.loads((folder / "meta.json").read_text())
+    picked["argv"] = meta["argv"][len(settings.wb_cmd if worker == "workbuddy" else []):] if worker == "workbuddy" else None
     return _normalize(picked, tmp_path)
 
 

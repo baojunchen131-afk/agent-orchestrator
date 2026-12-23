@@ -1,0 +1,515 @@
+{
+ "baseline": "3b4d201",
+ "commands": {
+  "default/claude-lead": [
+   [
+    "claude-bailian",
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\": {\"agent_hub\": {\"command\": \"<PY>\", \"args\": [\"-m\", \"agent_hub.server\"], \"cwd\": \"<REPO>\", \"env\": {\"AGENT_HUB_PARENT_TASK\": \"T1\", \"AGENT_HUB_HOME\": \"<TMP>/home\"}}}}",
+    "--tools",
+    "Read,Glob,Grep,Edit,Write,mcp__agent_hub__delegate_task,mcp__agent_hub__get_task,mcp__agent_hub__wait_task,mcp__agent_hub__release_worktree,mcp__agent_hub__decision_exchange,mcp__agent_hub__schedule_tasks",
+    "--allowedTools",
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "mcp__agent_hub__delegate_task",
+    "mcp__agent_hub__get_task",
+    "mcp__agent_hub__wait_task",
+    "mcp__agent_hub__release_worktree",
+    "mcp__agent_hub__decision_exchange",
+    "mcp__agent_hub__schedule_tasks",
+    "--model",
+    "qwen4-max"
+   ],
+   "你是 Agent Hub 主控。任务复杂时使用 agent_hub 的 delegate_task 拆解派发，worker 可用 auto，cwd 传目标目录，隔离并行使用 isolate=true。用 wait_task 等待结果。优先让子任务只读分析，检查实际结果后在主目录整合，释放干净的子工作树。不得隐藏未完成的工作，报告格式为 ## 结论、## 验收、## 需要用户决定的事项（无则写无）。\n仅在 <TMP>/work 内操作。没有 shell 权限，不提交、不推送。\n写 hello"
+  ],
+  "default/claude-lead-resume": [
+   [
+    "claude-bailian",
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\": {\"agent_hub\": {\"command\": \"<PY>\", \"args\": [\"-m\", \"agent_hub.server\"], \"cwd\": \"<REPO>\", \"env\": {\"AGENT_HUB_PARENT_TASK\": \"T1\", \"AGENT_HUB_HOME\": \"<TMP>/home\"}}}}",
+    "--tools",
+    "Read,Glob,Grep,Edit,Write,mcp__agent_hub__delegate_task,mcp__agent_hub__get_task,mcp__agent_hub__wait_task,mcp__agent_hub__release_worktree,mcp__agent_hub__decision_exchange,mcp__agent_hub__schedule_tasks",
+    "--allowedTools",
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "mcp__agent_hub__delegate_task",
+    "mcp__agent_hub__get_task",
+    "mcp__agent_hub__wait_task",
+    "mcp__agent_hub__release_worktree",
+    "mcp__agent_hub__decision_exchange",
+    "mcp__agent_hub__schedule_tasks",
+    "--model",
+    "qwen4-max",
+    "--resume",
+    "sess-1"
+   ],
+   "你是 Agent Hub 主控。任务复杂时使用 agent_hub 的 delegate_task 拆解派发，worker 可用 auto，cwd 传目标目录，隔离并行使用 isolate=true。用 wait_task 等待结果。优先让子任务只读分析，检查实际结果后在主目录整合，释放干净的子工作树。不得隐藏未完成的工作，报告格式为 ## 结论、## 验收、## 需要用户决定的事项（无则写无）。\n仅在 <TMP>/work 内操作。没有 shell 权限，不提交、不推送。\n写 hello"
+  ],
+  "default/claude-planner": [
+   [
+    "claude-bailian",
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\": {}}",
+    "--tools",
+    "Read,Glob,Grep",
+    "--allowedTools",
+    "Read",
+    "Glob",
+    "Grep",
+    "--model",
+    "qwen4-max"
+   ],
+   "规划"
+  ],
+  "default/claude-review": [
+   [
+    "claude-bailian",
+    "-p",
+    "--output-format",
+    "json",
+    "--model",
+    "qwen4-max",
+    "--strict-mcp-config",
+    "--tools",
+    "Read,Grep,Glob,Bash",
+    "--permission-mode",
+    "dontAsk",
+    "--allowedTools",
+    "Read",
+    "Grep",
+    "Glob",
+    "Bash(git diff:*)",
+    "Bash(git log:*)",
+    "Bash(git show:*)",
+    "Bash(git status:*)",
+    "Bash(ls:*)",
+    "Bash(pytest:*)",
+    "Bash(python3 -m pytest:*)",
+    "Bash(python3 -m unittest:*)",
+    "Bash(uv run pytest:*)",
+    "Bash(npm test:*)",
+    "Bash(go test:*)",
+    "Bash(cargo test:*)",
+    "Bash(.venv/bin/python -m pytest:*)",
+    "Bash(.venv/bin/pytest:*)",
+    "Bash(.venv/bin/python -m unittest:*)",
+    "Bash(uv run python -m pytest:*)",
+    "Bash(node --test:*)",
+    "Bash(npx vitest run:*)",
+    "Bash(npx jest:*)"
+   ],
+   "审查"
+  ],
+  "default/claude-worker": [
+   [
+    "claude-bailian",
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\": {}}",
+    "--tools",
+    "Read,Glob,Grep,Edit,Write",
+    "--allowedTools",
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "--model",
+    "qwen4-max"
+   ],
+   "你是执行 Worker，仅完成指定工作并汇报变更和验证结果。\n仅在 <TMP>/work 内操作。没有 shell 权限，不提交、不推送。\n写 hello"
+  ],
+  "default/codex-lead": [
+   [
+    "codex",
+    "exec",
+    "--json",
+    "-c",
+    "mcp_servers.agent_hub={command=\"<PY>\",args=[\"-m\",\"agent_hub.server\"],cwd=\"<REPO>\",env={AGENT_HUB_PARENT_TASK=\"T1\",AGENT_HUB_HOME=\"<TMP>/home\"},startup_timeout_sec=30,enabled_tools=[\"delegate_task\", \"wait_task\", \"get_task\", \"release_worktree\", \"decision_exchange\", \"schedule_tasks\"],tools={delegate_task={approval_mode=\"approve\"},wait_task={approval_mode=\"approve\"},get_task={approval_mode=\"approve\"},release_worktree={approval_mode=\"approve\"},decision_exchange={approval_mode=\"approve\"},schedule_tasks={approval_mode=\"approve\"}}}",
+    "--sandbox",
+    "workspace-write",
+    "-"
+   ],
+   "你是 Agent Hub 主控。唯一目标项目为 <TMP>/work。只在这个目录内操作。小任务直接完成。独立子任务通过 agent_hub 的 delegate_task 派发，worker=auto 自动路由，用户点名时按指定 worker。cwd 传当前项目绝对路径。同仓并行时每个任务 isolate=true，提示词用相对路径。等待所有 wait_task 结束，检查返回的 cwd 的 diff 和新文件。默认不提交。优先让并行子任务只读分析，在主目录整合建议并测试，释放干净的子工作树。未经授权不执行 Git 提交，未整合、未验证或失败时明确报告，不能声称交付。禁止推送。不要自行发起审查，Hub 会独立审查。完成后用 ## 结论、## 验收、## 需要用户决定的事项（没有写无）汇报。\n用户任务：\n写 hello"
+  ],
+  "default/codex-lead-economy": [
+   [
+    "codex",
+    "exec",
+    "--json",
+    "-c",
+    "mcp_servers.agent_hub={command=\"<PY>\",args=[\"-m\",\"agent_hub.server\"],cwd=\"<REPO>\",env={AGENT_HUB_PARENT_TASK=\"T1\",AGENT_HUB_HOME=\"<TMP>/home\"},startup_timeout_sec=30,enabled_tools=[\"delegate_task\", \"wait_task\", \"get_task\", \"release_worktree\", \"decision_exchange\", \"schedule_tasks\"],tools={delegate_task={approval_mode=\"approve\"},wait_task={approval_mode=\"approve\"},get_task={approval_mode=\"approve\"},release_worktree={approval_mode=\"approve\"},decision_exchange={approval_mode=\"approve\"},schedule_tasks={approval_mode=\"approve\"}}}",
+    "--sandbox",
+    "workspace-write",
+    "-"
+   ],
+   "你是 Agent Hub 主控。唯一目标项目为 <TMP>/work。只在这个目录内操作。小任务直接完成。独立子任务通过 agent_hub 的 delegate_task 派发，worker=auto 自动路由，用户点名时按指定 worker。cwd 传当前项目绝对路径。同仓并行时每个任务 isolate=true，提示词用相对路径。等待所有 wait_task 结束，检查返回的 cwd 的 diff 和新文件。默认不提交。优先让并行子任务只读分析，在主目录整合建议并测试，释放干净的子工作树。未经授权不执行 Git 提交，未整合、未验证或失败时明确报告，不能声称交付。禁止推送。不要自行发起审查，Hub 会独立审查。完成后用 ## 结论、## 验收、## 需要用户决定的事项（没有写无）汇报。节省模式，优先本地完成，整条任务链最多两次子任务派发。\n用户任务：\n写 hello"
+  ],
+  "default/codex-planner": [
+   [
+    "codex",
+    "exec",
+    "--json",
+    "--sandbox",
+    "read-only",
+    "--skip-git-repo-check",
+    "-"
+   ],
+   "规划"
+  ],
+  "default/codex-worker": [
+   [
+    "codex",
+    "exec",
+    "--json",
+    "--sandbox",
+    "workspace-write",
+    "-"
+   ],
+   "写 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+  ],
+  "default/dsh": [
+   [
+    "dsh",
+    "--profile",
+    "headless",
+    "--json",
+    "写 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+   ],
+   null
+  ],
+  "default/kiro-lead": [
+   [
+    "kiro-cli",
+    "chat",
+    "--no-interactive",
+    "--agent",
+    "orchestrator-T1",
+    "--wrap",
+    "never",
+    "写 hello"
+   ],
+   null
+  ],
+  "default/kiro-worker": [
+   [
+    "kiro-cli",
+    "chat",
+    "--no-interactive",
+    "--agent",
+    "orchestrator",
+    "--wrap",
+    "never",
+    "写 hello"
+   ],
+   null
+  ],
+  "default/workbuddy": [
+   [
+    "codebuddy",
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "acceptEdits"
+   ],
+   "写 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+  ],
+  "models/claude-lead": [
+   [
+    "claude-bailian",
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\": {\"agent_hub\": {\"command\": \"<PY>\", \"args\": [\"-m\", \"agent_hub.server\"], \"cwd\": \"<REPO>\", \"env\": {\"AGENT_HUB_PARENT_TASK\": \"T1\", \"AGENT_HUB_HOME\": \"<TMP>/home\"}}}}",
+    "--tools",
+    "Read,Glob,Grep,Edit,Write,mcp__agent_hub__delegate_task,mcp__agent_hub__get_task,mcp__agent_hub__wait_task,mcp__agent_hub__release_worktree,mcp__agent_hub__decision_exchange,mcp__agent_hub__schedule_tasks",
+    "--allowedTools",
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "mcp__agent_hub__delegate_task",
+    "mcp__agent_hub__get_task",
+    "mcp__agent_hub__wait_task",
+    "mcp__agent_hub__release_worktree",
+    "mcp__agent_hub__decision_exchange",
+    "mcp__agent_hub__schedule_tasks",
+    "--model",
+    "qwen4-max"
+   ],
+   "你是 Agent Hub 主控。任务复杂时使用 agent_hub 的 delegate_task 拆解派发，worker 可用 auto，cwd 传目标目录，隔离并行使用 isolate=true。用 wait_task 等待结果。优先让子任务只读分析，检查实际结果后在主目录整合，释放干净的子工作树。不得隐藏未完成的工作，报告格式为 ## 结论、## 验收、## 需要用户决定的事项（无则写无）。\n仅在 <TMP>/work 内操作。没有 shell 权限，不提交、不推送。\n写 hello"
+  ],
+  "models/claude-lead-resume": [
+   [
+    "claude-bailian",
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\": {\"agent_hub\": {\"command\": \"<PY>\", \"args\": [\"-m\", \"agent_hub.server\"], \"cwd\": \"<REPO>\", \"env\": {\"AGENT_HUB_PARENT_TASK\": \"T1\", \"AGENT_HUB_HOME\": \"<TMP>/home\"}}}}",
+    "--tools",
+    "Read,Glob,Grep,Edit,Write,mcp__agent_hub__delegate_task,mcp__agent_hub__get_task,mcp__agent_hub__wait_task,mcp__agent_hub__release_worktree,mcp__agent_hub__decision_exchange,mcp__agent_hub__schedule_tasks",
+    "--allowedTools",
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "mcp__agent_hub__delegate_task",
+    "mcp__agent_hub__get_task",
+    "mcp__agent_hub__wait_task",
+    "mcp__agent_hub__release_worktree",
+    "mcp__agent_hub__decision_exchange",
+    "mcp__agent_hub__schedule_tasks",
+    "--model",
+    "qwen4-max",
+    "--resume",
+    "sess-1"
+   ],
+   "你是 Agent Hub 主控。任务复杂时使用 agent_hub 的 delegate_task 拆解派发，worker 可用 auto，cwd 传目标目录，隔离并行使用 isolate=true。用 wait_task 等待结果。优先让子任务只读分析，检查实际结果后在主目录整合，释放干净的子工作树。不得隐藏未完成的工作，报告格式为 ## 结论、## 验收、## 需要用户决定的事项（无则写无）。\n仅在 <TMP>/work 内操作。没有 shell 权限，不提交、不推送。\n写 hello"
+  ],
+  "models/claude-planner": [
+   [
+    "claude-bailian",
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\": {}}",
+    "--tools",
+    "Read,Glob,Grep",
+    "--allowedTools",
+    "Read",
+    "Glob",
+    "Grep",
+    "--model",
+    "qwen4-max"
+   ],
+   "规划"
+  ],
+  "models/claude-review": [
+   [
+    "claude-bailian",
+    "-p",
+    "--output-format",
+    "json",
+    "--model",
+    "qwen3.7-plus",
+    "--strict-mcp-config",
+    "--tools",
+    "Read,Grep,Glob,Bash",
+    "--permission-mode",
+    "dontAsk",
+    "--allowedTools",
+    "Read",
+    "Grep",
+    "Glob",
+    "Bash(git diff:*)",
+    "Bash(git log:*)",
+    "Bash(git show:*)",
+    "Bash(git status:*)",
+    "Bash(ls:*)",
+    "Bash(pytest:*)",
+    "Bash(python3 -m pytest:*)",
+    "Bash(python3 -m unittest:*)",
+    "Bash(uv run pytest:*)",
+    "Bash(npm test:*)",
+    "Bash(go test:*)",
+    "Bash(cargo test:*)",
+    "Bash(.venv/bin/python -m pytest:*)",
+    "Bash(.venv/bin/pytest:*)",
+    "Bash(.venv/bin/python -m unittest:*)",
+    "Bash(uv run python -m pytest:*)",
+    "Bash(node --test:*)",
+    "Bash(npx vitest run:*)",
+    "Bash(npx jest:*)"
+   ],
+   "审查"
+  ],
+  "models/claude-worker": [
+   [
+    "claude-bailian",
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\": {}}",
+    "--tools",
+    "Read,Glob,Grep,Edit,Write",
+    "--allowedTools",
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "--model",
+    "qwen4-max"
+   ],
+   "你是执行 Worker，仅完成指定工作并汇报变更和验证结果。\n仅在 <TMP>/work 内操作。没有 shell 权限，不提交、不推送。\n写 hello"
+  ],
+  "models/codex-lead": [
+   [
+    "codex",
+    "exec",
+    "--json",
+    "-c",
+    "mcp_servers.agent_hub={command=\"<PY>\",args=[\"-m\",\"agent_hub.server\"],cwd=\"<REPO>\",env={AGENT_HUB_PARENT_TASK=\"T1\",AGENT_HUB_HOME=\"<TMP>/home\"},startup_timeout_sec=30,enabled_tools=[\"delegate_task\", \"wait_task\", \"get_task\", \"release_worktree\", \"decision_exchange\", \"schedule_tasks\"],tools={delegate_task={approval_mode=\"approve\"},wait_task={approval_mode=\"approve\"},get_task={approval_mode=\"approve\"},release_worktree={approval_mode=\"approve\"},decision_exchange={approval_mode=\"approve\"},schedule_tasks={approval_mode=\"approve\"}}}",
+    "--sandbox",
+    "workspace-write",
+    "--model",
+    "gpt-x",
+    "-c",
+    "model_reasoning_effort=\"high\"",
+    "-"
+   ],
+   "你是 Agent Hub 主控。唯一目标项目为 <TMP>/work。只在这个目录内操作。小任务直接完成。独立子任务通过 agent_hub 的 delegate_task 派发，worker=auto 自动路由，用户点名时按指定 worker。cwd 传当前项目绝对路径。同仓并行时每个任务 isolate=true，提示词用相对路径。等待所有 wait_task 结束，检查返回的 cwd 的 diff 和新文件。默认不提交。优先让并行子任务只读分析，在主目录整合建议并测试，释放干净的子工作树。未经授权不执行 Git 提交，未整合、未验证或失败时明确报告，不能声称交付。禁止推送。不要自行发起审查，Hub 会独立审查。完成后用 ## 结论、## 验收、## 需要用户决定的事项（没有写无）汇报。\n用户任务：\n写 hello"
+  ],
+  "models/codex-lead-economy": [
+   [
+    "codex",
+    "exec",
+    "--json",
+    "-c",
+    "mcp_servers.agent_hub={command=\"<PY>\",args=[\"-m\",\"agent_hub.server\"],cwd=\"<REPO>\",env={AGENT_HUB_PARENT_TASK=\"T1\",AGENT_HUB_HOME=\"<TMP>/home\"},startup_timeout_sec=30,enabled_tools=[\"delegate_task\", \"wait_task\", \"get_task\", \"release_worktree\", \"decision_exchange\", \"schedule_tasks\"],tools={delegate_task={approval_mode=\"approve\"},wait_task={approval_mode=\"approve\"},get_task={approval_mode=\"approve\"},release_worktree={approval_mode=\"approve\"},decision_exchange={approval_mode=\"approve\"},schedule_tasks={approval_mode=\"approve\"}}}",
+    "--sandbox",
+    "workspace-write",
+    "--model",
+    "gpt-x",
+    "-c",
+    "model_reasoning_effort=\"high\"",
+    "-"
+   ],
+   "你是 Agent Hub 主控。唯一目标项目为 <TMP>/work。只在这个目录内操作。小任务直接完成。独立子任务通过 agent_hub 的 delegate_task 派发，worker=auto 自动路由，用户点名时按指定 worker。cwd 传当前项目绝对路径。同仓并行时每个任务 isolate=true，提示词用相对路径。等待所有 wait_task 结束，检查返回的 cwd 的 diff 和新文件。默认不提交。优先让并行子任务只读分析，在主目录整合建议并测试，释放干净的子工作树。未经授权不执行 Git 提交，未整合、未验证或失败时明确报告，不能声称交付。禁止推送。不要自行发起审查，Hub 会独立审查。完成后用 ## 结论、## 验收、## 需要用户决定的事项（没有写无）汇报。节省模式，优先本地完成，整条任务链最多两次子任务派发。\n用户任务：\n写 hello"
+  ],
+  "models/codex-planner": [
+   [
+    "codex",
+    "exec",
+    "--json",
+    "--sandbox",
+    "read-only",
+    "--model",
+    "gpt-x",
+    "-c",
+    "model_reasoning_effort=\"high\"",
+    "--skip-git-repo-check",
+    "-"
+   ],
+   "规划"
+  ],
+  "models/codex-worker": [
+   [
+    "codex",
+    "exec",
+    "--json",
+    "--sandbox",
+    "workspace-write",
+    "--model",
+    "gpt-x",
+    "-c",
+    "model_reasoning_effort=\"high\"",
+    "-"
+   ],
+   "写 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+  ],
+  "models/dsh": [
+   [
+    "dsh",
+    "--profile",
+    "headless",
+    "--patch",
+    "<TMP>/home/dsh-patches/bailian__deepseek-v4.1-flash.json",
+    "--json",
+    "写 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+   ],
+   null
+  ],
+  "models/kiro-lead": [
+   [
+    "kiro-cli",
+    "chat",
+    "--no-interactive",
+    "--agent",
+    "orchestrator-T1",
+    "--wrap",
+    "never",
+    "--model",
+    "glm-5",
+    "写 hello"
+   ],
+   null
+  ],
+  "models/kiro-worker": [
+   [
+    "kiro-cli",
+    "chat",
+    "--no-interactive",
+    "--agent",
+    "orchestrator",
+    "--wrap",
+    "never",
+    "--model",
+    "glm-5",
+    "写 hello"
+   ],
+   null
+  ],
+  "models/workbuddy": [
+   [
+    "codebuddy",
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "acceptEdits",
+    "--model",
+    "hy4std"
+   ],
+   "写 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+  ]
+ }
+}

@@ -1,0 +1,74 @@
+"""C2 前置：各 Agent 各角色的启动命令基线（命令行、标准输入）。在迁移前的版本生成，迁移后对照。
+
+重新生成必须在 BASELINE 对应版本的副本中执行：UPDATE_AGENT_COMMANDS=1 pytest tests/test_agent_commands.py
+"""
+import json
+import os
+import re
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from agent_hub import bailian, codex, stages, workers
+from agent_hub.config import Settings
+
+TESTS = Path(__file__).parent
+ROOT = TESTS.parent
+GOLDEN = TESTS / "fixtures" / "agent_commands.json"
+BASELINE = "3b4d201"
+
+
+@pytest.fixture
+def settings(tmp_path):
+    ws = tmp_path / "ws"
+    (ws / ".kiro/agents").mkdir(parents=True)
+    (ws / ".kiro/agents/orchestrator.json").write_text("{}")
+    return Settings(home=tmp_path / "home", allowed_roots=(tmp_path,), kiro_workspace=ws, kiro_cmd=["kiro-cli"],
+                    dsh_cmd=["dsh"], wb_cmd=["codebuddy"], codex_cmd=["codex"], claude_cmd=["claude-bailian"])
+
+
+def _variants(settings):
+    return {"default": settings,
+            "models": replace(settings, kiro_model="glm-5", claude_model="qwen4-max", review_model="qwen3.7-plus",
+                              codex_model="gpt-x", codex_effort="high", wb_model="hy4std",
+                              dsh_model="bailian/deepseek-v4.1-flash", codex_proxy="http://127.0.0.1:9")}
+
+
+def _commands(settings, cwd):
+    out = {}
+    for label, s in _variants(settings).items():
+        out[f"{label}/kiro-worker"] = workers.build_command("kiro", "写 hello", s)
+        out[f"{label}/kiro-lead"] = workers.build_command("kiro", "写 hello", s, kiro_agent="orchestrator-T1")
+        out[f"{label}/dsh"] = workers.build_command("dsh", "写 hello", s, cwd=cwd)
+        out[f"{label}/workbuddy"] = workers.build_command("workbuddy", "写 hello", s, cwd=cwd)
+        out[f"{label}/codex-worker"] = workers.build_command("codex", "写 hello", s, cwd=cwd)
+        out[f"{label}/codex-lead"] = codex.lead_command(s, "写 hello", cwd, "T1", False)
+        out[f"{label}/codex-lead-economy"] = codex.lead_command(s, "写 hello", cwd, "T1", True)
+        out[f"{label}/claude-review"] = workers.build_command("claude", "审查", s, cwd=cwd)
+        out[f"{label}/claude-lead"] = bailian.command(s, "写 hello", cwd, "T1", True)
+        out[f"{label}/claude-lead-resume"] = bailian.command(s, "写 hello", cwd, "T1", True, "sess-1")
+        out[f"{label}/claude-worker"] = bailian.command(s, "写 hello", cwd, "T1", False)
+        for planner in stages.PLANNERS:
+            out[f"{label}/{planner}-planner"] = stages.command(planner, s, "规划")
+    return out
+
+
+def _normalize(value, tmp):
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    text = text.replace(str(tmp), "<TMP>").replace(sys.executable, "<PY>").replace(str(ROOT), "<REPO>")
+    return json.loads(re.sub(r"<REPO>[^\"]*?/agent_hub", "<REPO>/agent_hub", text))
+
+
+def test_commands_match_baseline(settings, tmp_path):
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    data = {"baseline": BASELINE, "commands": _normalize(_commands(settings, cwd), tmp_path)}
+    if os.environ.get("UPDATE_AGENT_COMMANDS"):
+        GOLDEN.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    assert expected["baseline"] == BASELINE
+    assert sorted(data["commands"]) == sorted(expected["commands"])
+    for key, value in data["commands"].items():
+        assert value == expected["commands"][key], key
