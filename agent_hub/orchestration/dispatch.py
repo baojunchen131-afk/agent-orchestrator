@@ -1,7 +1,7 @@
 """派发的锁外阶段：参数规范化、验收清单冻结、执行者选择、目录与模型预检、规划模式判定。
 
 由 hub.delegate 依次调用，逻辑从原 delegate 逐字迁移，校验顺序和错误文案保持不变。
-锁内的并发、预算、归属和工作区检查仍在 hub.delegate 中执行（Plan2 B2 再拆）。
+锁内的并发、预算、归属和工作区检查见 orchestration/launch.py。
 需要读取任务记录的地方经 deps 调用 hub 传入的函数，测试对 hub._status 等的替换仍然生效。
 本模块不导入 agent_hub.hub、runner、server、web。
 """
@@ -72,6 +72,27 @@ class DispatchContext(DispatchRequest):
     git_base: object = None
     parent_id: object = None
     plan_worker: object = None
+
+    adopts: object = None
+    agent_file: object = None
+    cfg: object = None
+    chain_budget: object = None
+    git_root: object = None
+    held: object = None
+    meta: object = None
+    parent: object = None
+    prior_dir: object = None
+    project: object = None
+    protect_bailian: object = None
+    recovery_scope: object = None
+    retry_spec: object = None
+    returning: object = None
+    sandboxed: object = None
+    snap: object = None
+    takeover_hint: object = None
+    task_dir: object = None
+    task_id: object = None
+    work_prompt: object = None
 
 
 def deps_of(*, task_path, status, safe_meta, check_owner) -> SimpleNamespace:
