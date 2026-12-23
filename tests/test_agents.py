@@ -101,11 +101,13 @@ def test_parse_and_capabilities_agree(name):
 @pytest.mark.parametrize("name", workers.WORKERS)
 def test_prepare_matches_workers_for_covered_roles(settings, tmp_path, name):
     adapter = agents.get(name)
-    for role in adapter.legacy_roles:
+    for role in adapter.prepare_roles:
         prepared = adapter.prepare("写 hello", settings, role=role, cwd=tmp_path)
         assert (prepared.argv, prepared.stdin) == workers.build_command(name, "写 hello", settings, cwd=tmp_path)
-    for role in set(base.ROLES) - set(adapter.legacy_roles):
-        with pytest.raises(NotImplementedError, match="C2"):
+    legacy = isinstance(adapter, base.LegacyAdapter)
+    for role in set(base.ROLES) - set(adapter.prepare_roles):
+        expected = (NotImplementedError, "C2") if legacy else (agents.RoleNotSupported, "不支持作为")
+        with pytest.raises(expected[0], match=expected[1]):
             adapter.prepare("写 hello", settings, role=role, cwd=tmp_path)
 
 

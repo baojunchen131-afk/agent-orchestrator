@@ -1,0 +1,273 @@
+{
+ "baseline": "5e32eb7",
+ "parse": {
+  "claude": [
+   {
+    "extra": {},
+    "text": "纯文本"
+   },
+   {
+    "extra": {
+     "is_error": false,
+     "models": [
+      "qwen4-max"
+     ],
+     "session_id": "c1",
+     "verdict": {
+      "issues": [],
+      "summary": "s",
+      "verdict": "pass"
+     }
+    },
+    "text": "审查\n```json\n{\"verdict\": \"pass\", \"summary\": \"s\", \"issues\": []}\n```"
+   }
+  ],
+  "codex": [
+   {
+    "extra": {
+     "codex_completed": false,
+     "codex_error": "Codex 未返回完整的 turn.completed 和最终回复"
+    },
+    "text": ""
+   },
+   {
+    "extra": {
+     "codex_completed": true,
+     "session_id": "01a27dd3-2b7c-7793-b6ca-ea9d6a5ca061",
+     "usage": {
+      "input_tokens": 3,
+      "output_tokens": 2
+     },
+     "verdict": null
+    },
+    "text": "完成"
+   },
+   {
+    "extra": {
+     "codex_completed": false,
+     "codex_error": "Reconnecting... 2/5 (request timed out)"
+    },
+    "text": "Reconnecting... 2/5 (request timed out)"
+   }
+  ],
+  "dsh": [
+   {
+    "extra": {},
+    "text": "纯文本"
+   },
+   {
+    "extra": {},
+    "text": "甲乙"
+   },
+   {
+    "extra": {},
+    "text": "无原因"
+   },
+   {
+    "extra": {
+     "usage": {
+      "cached_input_tokens": 0,
+      "input_tokens": 5,
+      "output_tokens": 0
+     }
+    },
+    "text": "x"
+   },
+   {
+    "extra": {
+     "session_id": "d1",
+     "usage": {
+      "cached_input_tokens": 1,
+      "input_tokens": 3,
+      "output_tokens": 2
+     }
+    },
+    "text": "完成"
+   },
+   {
+    "extra": {
+     "finish_reason": "error"
+    },
+    "text": "坏了"
+   }
+  ],
+  "dsh_event_text": [
+   "[会话 s]\n",
+   "\n[思考] 想\n",
+   "\n[第 2 轮结束：completed]\n",
+   "",
+   "\n[tool] {\"name\": \"read\", \"args\": {\"p\": 1}}\n",
+   "",
+   "y"
+  ],
+  "kiro": [
+   {
+    "extra": {
+     "report_found": true
+    },
+    "text": "## 结论\n完成"
+   },
+   {
+    "extra": {
+     "report_found": false
+    },
+    "text": "无结论"
+   },
+   {
+    "extra": {
+     "report_found": false
+    },
+    "text": "过程\nhub_acceptance\n{\"items\": []}"
+   }
+  ],
+  "workbuddy": [
+   {
+    "extra": {},
+    "text": "纯文本"
+   },
+   {
+    "extra": {
+     "is_error": false,
+     "num_turns": 2,
+     "session_id": "w1",
+     "total_cost_usd": 0.02,
+     "usage": {
+      "cached_input_tokens": 0,
+      "input_tokens": 3,
+      "output_tokens": 2
+     }
+    },
+    "text": "完成"
+   },
+   {
+    "extra": {
+     "session_id": "w2"
+    },
+    "text": "数组"
+   },
+   {
+    "extra": {
+     "is_error": true
+    },
+    "text": "末行"
+   }
+  ]
+ },
+ "run": {
+  "claude-ok": {
+   "exit_code": 0,
+   "log": "{\"type\": \"result\", \"is_error\": false, \"result\": \"\\u5ba1\\u67e5\\u7ed3\\u679c\\u5982\\u4e0b\\n```json\\n{\\\"verdict\\\": \\\"pass\\\", \\\"summary\\\": \\\"\\u68c0\\u67e5\\u5b8c\\u6bd5\\\", \\\"issues\\\": []}\\n```\", \"session_id\": \"01234567-1234-1234-1234-0123456789ab\", \"total_cost_usd\": 0.01, \"modelUsage\": {\"qwen4-max\": {}}}\n",
+   "output": "审查结果如下\n```json\n{\"verdict\": \"pass\", \"summary\": \"检查完毕\", \"issues\": []}\n```",
+   "session_id": "01234567-1234-1234-1234-0123456789ab",
+   "status": "succeeded",
+   "total_cost_usd": 0.01
+  },
+  "codex-ok": {
+   "exit_code": 0,
+   "log": "{\"type\": \"thread.started\", \"thread_id\": \"01a27dd3-2b7c-7793-b6ca-ea9d6a5ca061\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"error\",\"message\":\"retrying\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"phase\":\"commentary\",\"text\":\"starting\"}}\n{\"type\": \"item.completed\", \"item\": {\"type\": \"agent_message\", ",
+   "output": "实现 hello",
+   "session_id": "01a27dd3-2b7c-7793-b6ca-ea9d6a5ca061",
+   "status": "succeeded",
+   "usage": {
+    "input_tokens": 30,
+    "output_tokens": 4
+   }
+  },
+  "dsh-fail": {
+   "exit_code": 3,
+   "log": "",
+   "output": "",
+   "status": "failed"
+  },
+  "dsh-json": {
+   "exit_code": 0,
+   "log": "[会话 dsh-session-1]\n\n[思考] 想一想\npatch=bailian__deepseek-v4.1-flash.json dirs=1 \n[第 1 轮结束：completed]\n完成",
+   "output": "最终回答",
+   "session_id": "dsh-session-1",
+   "status": "succeeded",
+   "usage": {
+    "cached_input_tokens": 1,
+    "input_tokens": 12,
+    "output_tokens": 2
+   }
+  },
+  "dsh-json-errfinal": {
+   "error": "dsh 执行失败：最终回答",
+   "exit_code": 0,
+   "log": "[会话 dsh-session-1]\n\n[思考] 想一想\npatch=bailian__deepseek-v4.1-flash.json dirs=1 \n[第 1 轮结束：completed]\n完成",
+   "output": "最终回答",
+   "session_id": "dsh-session-1",
+   "status": "failed",
+   "usage": {
+    "cached_input_tokens": 1,
+    "input_tokens": 12,
+    "output_tokens": 2
+   }
+  },
+  "dsh-json-nofinal": {
+   "exit_code": 0,
+   "log": "[会话 dsh-session-1]\n\n[思考] 想一想\npatch=bailian__deepseek-v4.1-flash.json dirs=1 \n[第 1 轮结束：completed]\n完成",
+   "output": "patch=bailian__deepseek-v4.1-flash.json dirs=1 完成",
+   "session_id": "dsh-session-1",
+   "status": "succeeded",
+   "usage": {
+    "cached_input_tokens": 1,
+    "input_tokens": 12,
+    "output_tokens": 2
+   }
+  },
+  "dsh-noauth": {
+   "error": "worker 未登录或凭据无效（Authentication required），请先登录",
+   "exit_code": 0,
+   "log": "",
+   "output": "",
+   "status": "failed"
+  },
+  "dsh-ok": {
+   "exit_code": 0,
+   "log": "done in <TMP>/work: 写 hello\n",
+   "output": "done in <TMP>/work: 写 hello\n",
+   "status": "succeeded"
+  },
+  "dsh-structured": {
+   "error": "dsh 执行失败：worker failure",
+   "exit_code": 0,
+   "log": "",
+   "output": "worker failure",
+   "status": "failed"
+  },
+  "kiro-ok": {
+   "exit_code": 0,
+   "log": "agent=orchestrator-<ID>\n> 正在处理\ncwd=<TMP>/home/tasks/<ID>\n## 结论\n完成\n## 子任务\n自己：目标项目目录：/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/",
+   "output": "## 结论\n完成\n## 子任务\n自己：目标项目目录：<TMP>/work\n## 需要用户决定的事项\n无",
+   "status": "succeeded"
+  },
+  "wb-fail": {
+   "exit_code": 3,
+   "log": "",
+   "output": "",
+   "status": "failed"
+  },
+  "wb-noauth": {
+   "error": "worker 未登录或凭据无效（Authentication required），请先登录",
+   "exit_code": 0,
+   "log": "",
+   "output": "",
+   "status": "failed"
+  },
+  "wb-ok": {
+   "exit_code": 0,
+   "log": "{\"type\": \"result\", \"is_error\": false, \"result\": \"done in <TMP>/work: \\u6574\\u7406\\u5468\\u62a5\", \"session_id\": \"s1\"}\n",
+   "output": "done in <TMP>/work: 整理周报",
+   "session_id": "s1",
+   "status": "succeeded"
+  },
+  "wb-structured": {
+   "error": "workbuddy 执行失败：worker failure",
+   "exit_code": 0,
+   "log": "{\"type\": \"result\", \"is_error\": true, \"result\": \"worker failure\"}\n",
+   "output": "worker failure",
+   "status": "failed"
+  }
+ }
+}

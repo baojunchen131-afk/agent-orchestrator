@@ -91,6 +91,7 @@ class Adapter:
     label: str = ""
     capabilities: Capabilities = Capabilities()
     command_field: str = ""  # Settings 中的命令字段，用于检查是否可用
+    prepare_roles: tuple[str, ...] = ()  # prepare 已覆盖的角色
 
     def command(self, settings) -> list[str]:
         return list(getattr(settings, self.command_field, None) or [])
@@ -104,6 +105,11 @@ class Adapter:
         if not routing.available(cmd):
             return f"{self.label or self.name} 命令不可用：{cmd[0]}"
         return None
+
+    def check_role(self, role: str) -> None:
+        """已迁移的适配器：不支持的角色抛 RoleNotSupported。"""
+        if role not in self.prepare_roles:
+            raise RoleNotSupported(f"{self.label or self.name} 不支持作为{role}")
 
     def prepare(self, prompt: str, settings, *, role: str = "worker", cwd: Path | None = None, **options) -> Prepared:
         """按角色生成启动命令。role 为 lead、worker、planner 或 reviewer，其余选项由各适配器约定。"""
@@ -126,11 +132,11 @@ class LegacyAdapter(Adapter):
     command_field: str = ""
     resume_argv: Callable[[list[str], str, str], Prepared] | None = None
     # C2 迁移前，包装的 workers.build_command 只覆盖这些角色；其他角色的命令仍由派发流程分别生成
-    legacy_roles: tuple[str, ...] = ("worker",)
+    prepare_roles: tuple[str, ...] = ("worker",)
 
     def prepare(self, prompt, settings, *, role="worker", cwd=None, **options) -> Prepared:
         from ..workers import build_command
-        if role not in self.legacy_roles:
+        if role not in self.prepare_roles:
             raise NotImplementedError(f"{self.label or self.name} 的{role}命令尚未迁入适配器（Plan2 C2）")
         argv, stdin = build_command(self.name, prompt, settings, cwd=cwd, **options)
         return Prepared(argv=argv, stdin=stdin)

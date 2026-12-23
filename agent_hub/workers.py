@@ -7,6 +7,8 @@ import subprocess
 from pathlib import Path
 from typing import Literal
 
+from .agents.common import REPORT_FOOTER, git_add_dirs as _git_add_dirs, git_dirs_outside  # noqa: F401
+from .agents.dsh import event_text as dsh_event_text, read_events as _dsh_events, model_patch as dsh_model_patch  # noqa: F401
 from .config import Settings
 
 Worker = Literal["kiro", "dsh", "codex", "workbuddy", "claude"]
@@ -28,16 +30,6 @@ REVIEW_ALLOWED = [
 ]
 VERDICT_RE = re.compile(r"```json\s*(.*?)\s*```", re.S)
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
-
-REPORT_FOOTER = """
-
----
-完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：
-1. 结论：完成 / 部分完成 / 失败
-2. 改动的文件列表
-3. 执行过的验证命令及结果
-4. 遗留问题或需要主控决定的事项
-"""
 
 
 def task_agent_name(task_id: str) -> str:
@@ -157,50 +149,6 @@ def kiro_resume_argv(argv: list[str], session_id: str, prompt: str) -> list[str]
     return [*argv[:i], "--resume-id", session_id, *argv[i:-1], prompt]
 
 
-def dsh_model_patch(settings: Settings) -> Path:
-    """写出（或复用）一个 dsh patch 文件，把 agent-default-model 设为 settings.dsh_model。"""
-    provider, model = settings.dsh_model.split("/", 1)  # 已由 config.validate 校验格式
-    path = settings.home / "dsh-patches" / f"{provider}__{model}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    entry = [{"id": "agent-default-model", "name": "@deepseek-ai/dsh-agent-default-model",
-              "config": {"provider": provider, "model": model}}]
-    path.write_text(json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8")
-    return path
-
-
-def git_dirs_outside(cwd: Path | None) -> list[str]:
-    """cwd 所在 git 仓库的元数据目录里，不在 cwd 之内的那些（物理绝对路径）。
-
-    git worktree 的元数据在主仓库的 .git/worktrees/<名> 和 .git 下；cwd 是仓库子目录时 .git 也在 cwd 外。
-    worker 的沙箱只放行 cwd，不加这些目录就没法 git add / commit（写 index、objects、refs 被拒绝）。
-    """
-    if cwd is None:
-        return []
-    try:
-        out = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
-                             capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if out.returncode != 0:
-        return []
-    base = Path(cwd).resolve()
-    dirs = []
-    for line in out.stdout.splitlines():
-        p = Path(line.strip()).resolve()
-        if line.strip() and not (p == base or p.is_relative_to(base)) and str(p) not in dirs:
-            dirs.append(str(p))
-    # git-dir（worktrees/<名>）在 common-dir 之内时只需要 common-dir
-    return [d for d in dirs if not any(d != o and Path(d).is_relative_to(o) for o in dirs)]
-
-
-def _git_add_dirs(cwd: Path | None, settings: Settings) -> list[str]:
-    """同 git_dirs_outside，但去掉受保护目录（agent-hub 自身、.kiro）里的 .git，避免借 worktree 绕过保护。"""
-    from .config import protected_dirs
-    prot = protected_dirs(settings)
-    return [d for d in git_dirs_outside(cwd)
-            if not any(Path(d) == p or Path(d).is_relative_to(p) for p in prot)]
-
-
 def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str | None = None,
                   cwd: Path | None = None) -> tuple[list[str], str | None]:
     """返回 (argv, stdin 文本)。全部用 argv 列表执行，不经过 shell。"""
@@ -225,12 +173,8 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
         from .codex import command
         return command(settings, full_prompt)
     if worker == "dsh":
-        # dsh headless：执行一个任务，最终回答打印到 stdout 后退出；退出码 0 表示成功。
-        # dsh_model 不为空时，用 --patch 叠加一层只改默认模型的配置，不动用户的 cordis.patch.yml
-        patch = [] if not settings.dsh_model else ["--patch", str(dsh_model_patch(settings))]
-        # --json：输出逐行事件（session / text / status / final），能拿到会话 id，最终回答在 final 事件里
-        add_dirs = [a for d in _git_add_dirs(cwd, settings) for a in ("--add-dir", d)]
-        return [*settings.dsh_cmd, "--profile", "headless", *patch, "--json", *add_dirs, full_prompt], None
+        from .agents import dsh
+        return dsh.command(prompt, settings, cwd)
     if worker == "workbuddy":
         # codebuddy -p：非交互模式，prompt 走 stdin，避免超长参数；json 输出便于解析。
         argv = [
@@ -300,40 +244,6 @@ def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text).replace("\r", "")
 
 
-def _dsh_events(stdout: str) -> list[dict]:
-    events = []
-    for line in stdout.splitlines():
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                e = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(e, dict) and "type" in e:
-                events.append(e)
-    return events
-
-
-def dsh_event_text(e: dict) -> str:
-    """把一条 dsh 事件转成给人看的一行（实时日志用）；不需要显示的返回空串。"""
-    t = e.get("type")
-    if t == "session":
-        return f"[会话 {e.get('sessionId', '')}]\n"
-    if t == "text":
-        return str(e.get("text", ""))
-    if t == "final":
-        return ""  # 和前面的 text 事件重复
-    if t == "thinking":
-        return f"\n[思考] {str(e.get('text', '')).strip()}\n"
-    if t == "status":
-        phase = e.get("phase", "")
-        if phase == "turn_end":
-            return f"\n[第 {e.get('turn')} 轮结束：{(e.get('reason') or {}).get('kind', '')}]\n"
-        return ""
-    body = json.dumps({k: v for k, v in e.items() if k != "type"}, ensure_ascii=False)
-    return f"\n[{t}] {body[:300]}\n"
-
-
 def parse_output(worker: str, stdout: str) -> dict:
     """把 worker 的原始输出整理成 {text, extra}。"""
     if worker == "codex":
@@ -343,22 +253,8 @@ def parse_output(worker: str, stdout: str) -> dict:
             parsed["extra"]["verdict"] = parse_verdict(parsed["text"])
         return parsed
     if worker == "dsh":
-        events = _dsh_events(stdout)
-        if not events:
-            return {"text": stdout, "extra": {}}  # 旧任务是纯文本输出
-        sid = next((e.get("sessionId") for e in events if e.get("sessionId")), "")
-        final = next((e for e in reversed(events) if e.get("type") == "final"), None)
-        text = str(final.get("text", "")) if final else "".join(
-            str(e.get("text", "")) for e in events if e.get("type") == "text")
-        extra = {"session_id": sid} if sid else {}
-        if final and (final.get("reason") or {}).get("kind") not in (None, "completed"):
-            extra["finish_reason"] = final["reason"]["kind"]
-        steps = [e.get("usage") for e in events if e.get("phase") == "step_end" and isinstance(e.get("usage"), dict)]
-        if steps:
-            extra["usage"] = {key: sum(step.get(raw, 0) or 0 for step in steps) for key, raw in
-                              (("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"),
-                               ("cached_input_tokens", "cacheReadTokens"))}
-        return {"text": text, "extra": extra}
+        from .agents import dsh
+        return dsh.parse(stdout)
     if worker == "kiro":
         text = strip_ansi(stdout)
         # Kiro 的输出里先是工具调用过程，最终汇报以 “## 结论” 开头（orchestrator agent 规定的格式）

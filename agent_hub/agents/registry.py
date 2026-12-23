@@ -1,6 +1,7 @@
 """Agent 注册表与能力表（Plan2 C1）。能力数值与迁移前的实现一致，由 tests/test_agents.py 对照固定。"""
 from __future__ import annotations
 
+from .dsh import DshAdapter
 from .base import (Adapter, AgentNotRegistered, AgentUnavailable, Capabilities, LegacyAdapter, ModelNotSupported,
                    Prepared, ResumeNotSupported, RoleNotSupported)
 
@@ -78,20 +79,19 @@ def _claude_resume(argv, session_id, prompt):
 # 按任务指定模型 hub.resolve_model；续跑 query.detail 的 can_continue 与 timeout_recovery.command。
 _BUILTIN = {a.name: a for a in (
     LegacyAdapter(name="kiro", label="Kiro", command_field="kiro_cmd", resume_argv=_kiro_resume,
-                  legacy_roles=("lead", "worker"),
+                  prepare_roles=("lead", "worker"),
                   capabilities=Capabilities(lead=True, worker=True, resume_roles=("lead",))),  # 会话经 --list-sessions 查找
-    LegacyAdapter(name="dsh", label="DSH", command_field="dsh_cmd",
-                  capabilities=Capabilities(worker=True, model_per_task=True, session_ids=True, reports_usage=True)),
     LegacyAdapter(name="workbuddy", label="WorkBuddy", command_field="wb_cmd",
                   capabilities=Capabilities(worker=True, model_per_task=True, session_ids=True, reports_usage=True)),
     LegacyAdapter(name="codex", label="Codex", command_field="codex_cmd", resume_argv=_codex_resume,
-                  legacy_roles=("worker",),  # 主控、规划、只读审查命令分别由 codex、stages、launch 生成
+                  prepare_roles=("worker",),  # 主控、规划、只读审查命令分别由 codex、stages、launch 生成
                   capabilities=Capabilities(lead=True, worker=True, planner=True, reviewer=True, resume_roles=("lead", "worker"),
                                             model_per_task=True, session_ids=True, reports_usage=True)),
     LegacyAdapter(name="claude", label="claude-bailian", command_field="claude_cmd", resume_argv=_claude_resume,
-                  legacy_roles=("reviewer",),  # workers.build_command 只生成百炼的只读审查命令
+                  prepare_roles=("reviewer",),  # workers.build_command 只生成百炼的只读审查命令
                   capabilities=Capabilities(lead=True, worker=True, planner=True, reviewer=True, resume_roles=("lead", "worker"),
                                             model_per_task=True, session_ids=True, reports_usage=True)),
 )}
+_BUILTIN["dsh"] = DshAdapter()  # C2 已迁移
 for _name in ("kiro", "dsh", "codex", "workbuddy", "claude"):
     register(_BUILTIN[_name])
