@@ -4,6 +4,9 @@ import json
 from pathlib import Path
 
 from . import hub, recovery
+from .tasks import ownership
+from .tasks import query
+from .tasks import repository
 
 
 def digest(value):
@@ -18,7 +21,7 @@ def assign(row, root, files, issues):
         if not uid or attempt.get("role") != "worker":
             continue
         directory = root / attempt["task_id"]
-        result = hub._status(directory)
+        result = query.status(directory)
         if result.get("status") != "succeeded":
             continue
         for name in result.get("changed_files", []):
@@ -48,18 +51,18 @@ def rejection(root, lead, review_id, issues):
                                " ".join(str(i.get("problem", "")).casefold().split()))
                               for i in issues))
     evidence = {"rejection_key": signature}
-    version = hub._status(root / lead).get("review_digest")
+    version = query.status(root / lead).get("review_digest")
     seen = [review_id]
     while len(seen) < 6:
-        meta = hub._safe_meta(root / lead)
+        meta = ownership.safe_meta(root / lead)
         prior = meta.get("continue_of")
-        if meta.get("source") != "autofix" or not hub.TASK_ID_RE.fullmatch(prior or ""):
+        if meta.get("source") != "autofix" or not repository.TASK_ID_RE.fullmatch(prior or ""):
             break
-        result = hub._status(root / prior)
+        result = query.status(root / prior)
         rid = result.get("review_id")
-        if not hub.TASK_ID_RE.fullmatch(rid or "") or rid in seen:
+        if not repository.TASK_ID_RE.fullmatch(rid or "") or rid in seen:
             break
-        check = hub._status(root / rid)
+        check = query.status(root / rid)
         if check.get("autofix_id") != lead or check.get("verdict_value") != "fail":
             break
         seen.append(rid)
@@ -80,7 +83,7 @@ def child_failure(directory: Path, meta, result):
     """连续三次相同错误或五次失败暂停本条重试链。显式人工续跑开启新的重试窗口。"""
     if result["status"] not in ("failed", "timeout", "lost"):
         return
-    error = result.get("error") or hub._tail(directory / "stderr.log", 1500)
+    error = result.get("error") or query._tail(directory / "stderr.log", 1500)
     key = digest([result["status"], result.get("exit_code"), " ".join(error.split())])
     result["failure_key"] = key
     attempts = [directory.name]
@@ -88,13 +91,13 @@ def child_failure(directory: Path, meta, result):
     repeated = True
     while len(attempts) < 5:
         prior = current.get("retry_of")
-        if not hub.TASK_ID_RE.fullmatch(prior or "") or prior in attempts:
+        if not repository.TASK_ID_RE.fullmatch(prior or "") or prior in attempts:
             break
         folder = directory.parent / prior
-        current = hub._safe_meta(folder)
+        current = ownership.safe_meta(folder)
         if current.get("parent_id") != meta["parent_id"]:
             break
-        previous = hub._status(folder)
+        previous = query.status(folder)
         if previous.get("status") not in ("failed", "timeout", "lost"):
             break
         attempts.append(prior)

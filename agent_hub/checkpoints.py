@@ -22,6 +22,9 @@ from pathlib import Path
 from . import hub, snapshot
 from .infrastructure.locking import exclusive_lock
 from .infrastructure.storage import atomic_write
+from .tasks import ownership
+from .tasks import query
+from .tasks import repository
 
 FINAL = "-final"
 STAGES = {"before": "派发前", "final": "送审前"}
@@ -66,7 +69,7 @@ def _points(row, records):
     out = []
     for attempt in row.get("attempts") or []:
         tid = attempt.get("task_id")
-        if attempt.get("role") != "lead" or not isinstance(tid, str) or not hub.TASK_ID_RE.match(tid):
+        if attempt.get("role") != "lead" or not isinstance(tid, str) or not repository.TASK_ID_RE.match(tid):
             continue
         meta, result = records.get(tid, ({}, {}))
         meta, result = meta or {}, result or {}
@@ -92,8 +95,8 @@ def list_points(row, records):
 
 def _records(settings, row):
     root = settings.home / "tasks"
-    return {a["task_id"]: (hub._safe_meta(root / a["task_id"]), hub._status(root / a["task_id"]))
-            for a in row.get("attempts") or [] if hub.TASK_ID_RE.match(a.get("task_id") or "")}
+    return {a["task_id"]: (ownership.safe_meta(root / a["task_id"]), query.status(root / a["task_id"]))
+            for a in row.get("attempts") or [] if repository.TASK_ID_RE.match(a.get("task_id") or "")}
 
 
 def _within(path, root):
@@ -102,9 +105,9 @@ def _within(path, root):
 
 def _resolve(settings, main_id, point_id):
     from . import main_detail
-    if not isinstance(main_id, str) or not hub.TASK_ID_RE.fullmatch(main_id):
+    if not isinstance(main_id, str) or not repository.TASK_ID_RE.fullmatch(main_id):
         raise hub.HubError("主任务标识无效")
-    if not isinstance(point_id, str) or not hub.TASK_ID_RE.match(point_id.removesuffix(FINAL)):
+    if not isinstance(point_id, str) or not repository.TASK_ID_RE.match(point_id.removesuffix(FINAL)):
         raise hub.HubError("恢复点标识无效")
     row = main_detail.find(settings, main_id)
     records = _records(settings, row)

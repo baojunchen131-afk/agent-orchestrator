@@ -9,7 +9,8 @@ from .tasks import repository
 
 def identity(meta, root):
     """新执行沿用来源的身份。遇到旧记录时沿明确的来源向前追溯。"""
-    from .hub import TASK_ID_RE, _safe_meta
+    from .tasks.repository import TASK_ID_RE
+    from .tasks.query import safe_meta as _safe_meta
 
     def origin(record, key, fields):
         seen = set()
@@ -35,7 +36,7 @@ def identity(meta, root):
 
 
 def _read(root):
-    from .hub import _status
+    from .tasks.query import status as _status
     metas, results, errors = {}, {}, {}
     for path in repository.list_task_dirs(root, reverse=False):
         tid = path.name

@@ -20,6 +20,9 @@ from pathlib import Path
 
 from .infrastructure.locking import exclusive_lock
 from .infrastructure.storage import atomic_write
+from .tasks import ownership
+from .tasks import query
+from .tasks import repository
 
 VERSION = 1
 PLAN_DIR = "plan"
@@ -54,7 +57,7 @@ def chain_of(meta: dict, task_id: str, metas: dict[str, dict] | None = None) -> 
 
 
 def plan_dir(root: Path, chain: str | None) -> Path | None:
-    from .hub import TASK_ID_RE
+    from .tasks.repository import TASK_ID_RE
     if not chain or not TASK_ID_RE.match(chain) or not (root / chain / "meta.json").is_file():
         return None
     return root / chain / PLAN_DIR
@@ -156,8 +159,8 @@ def build(root: Path, chain: str) -> dict:
     from . import hub, lifecycle, progress
     metas: dict[str, dict] = {}
     for d in root.iterdir():
-        if d.is_dir() and hub.TASK_ID_RE.match(d.name):
-            m = hub._safe_meta(d)
+        if d.is_dir() and repository.TASK_ID_RE.match(d.name):
+            m = ownership.safe_meta(d)
             if m:
                 metas[d.name] = m
     if chain not in metas:
@@ -168,7 +171,7 @@ def build(root: Path, chain: str) -> dict:
 
     def status_of(name):
         if name not in statuses:
-            statuses[name] = hub._status(root / name)
+            statuses[name] = query.status(root / name)
         return statuses[name]
 
     for name, meta in by_time:
@@ -196,9 +199,9 @@ def build(root: Path, chain: str) -> dict:
                 requirements.append({"text": requirement, "task_id": name, "at": meta.get("created_at") or 0})
             rounds.append({
                 "task_id": name, "worker": meta.get("worker"), "status": res["status"],
-                "delivery": lifecycle.delivery(root / name, res, hub._status),
+                "delivery": lifecycle.delivery(root / name, res, query.status),
                 "source": meta.get("source"), "continue_of": meta.get("continue_of"),
-                "adopts": meta.get("adopts"), "handed_over_to": hub._handover_target(root / name),
+                "adopts": meta.get("adopts"), "handed_over_to": ownership.handover_target(root / name),
                 "fix_round": meta.get("fix_round") or 0, "created_at": meta.get("created_at"),
                 "finished_at": res.get("finished_at"), "resumable": bool(res.get("resumable")),
                 "session_id": res.get("kiro_session_id") or res.get("session_id")
@@ -236,7 +239,7 @@ def build(root: Path, chain: str) -> dict:
     review = reviews[-1] if reviews else None
     latest_meta = metas[latest["task_id"]] if latest else root_meta
     stage = None
-    if root_meta.get("planner_id") and hub.TASK_ID_RE.match(root_meta["planner_id"]):
+    if root_meta.get("planner_id") and repository.TASK_ID_RE.match(root_meta["planner_id"]):
         pid = root_meta["planner_id"]
         pres = status_of(pid)
         drafted = pres.get("execution_plan") or {}
@@ -345,10 +348,10 @@ def update(root: Path, chain: str, requirement: dict | None = None) -> dict:
 def refresh_task(root: Path, task_id: str, meta: dict | None = None) -> dict | None:
     """任务记录变化后刷新它所属的计划；不属于主控链或链根已不存在时什么都不做。"""
     from . import hub
-    meta = meta if meta is not None else hub._safe_meta(root / task_id)
+    meta = meta if meta is not None else ownership.safe_meta(root / task_id)
     metas = None
     if meta.get("parent_id") and not meta.get("budget_root") or meta.get("review_of") and not meta.get("review_root"):
-        metas = {n: hub._safe_meta(root / n) for n in (meta.get("parent_id"), meta.get("review_of")) if n}
+        metas = {n: ownership.safe_meta(root / n) for n in (meta.get("parent_id"), meta.get("review_of")) if n}
     chain = chain_of(meta, task_id, metas)
     if plan_dir(root, chain) is None:
         return None

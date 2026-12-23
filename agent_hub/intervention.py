@@ -14,6 +14,9 @@ import time
 
 from . import config, hub, main_detail, main_tasks
 from .infrastructure.locking import exclusive_lock
+from .tasks import ownership
+from .tasks import query
+from .tasks import repository
 
 OPEN = {"pending", "deferred", "failed"}
 ACTIONS = {"accept": "采纳", "choose": "选择", "answer": "答复", "ask": "追问",
@@ -31,7 +34,7 @@ def _hash(value):
 
 
 def _path(settings, main):
-    if not isinstance(main, str) or not hub.TASK_ID_RE.fullmatch(main):
+    if not isinstance(main, str) or not repository.TASK_ID_RE.fullmatch(main):
         raise hub.HubError("主任务编号无效")
     return settings.home / "decisions" / (main + ".json")
 
@@ -93,7 +96,7 @@ def _questions(row, settings):
 
     for unit in row["units"]:
         child = unit["task_id"]
-        result = hub._status(settings.home / "tasks" / child)
+        result = query.status(settings.home / "tasks" / child)
         for report in result.get("hub_issues", []):
             if report.get("action") == "report":
                 reports.setdefault(normalized(report["question"]), []).append((child, unit["unit_id"], report))
@@ -111,7 +114,7 @@ def _questions(row, settings):
         try:
             info = hub.get(tid, settings, tail_chars=0)
         except (hub.HubError, KeyError, OSError, ValueError):
-            info = hub._status(settings.home / "tasks" / tid)
+            info = query.status(settings.home / "tasks" / tid)
             info.update(worker=members[tid]["worker"], role=members[tid]["role"])
         for issue in info.get("hub_issues", []):
             if issue["action"] in ("user", "approval") or issue["level"] == "L3":
@@ -125,7 +128,7 @@ def _questions(row, settings):
                          **{key: old[key] for key in ("unit_ids", "evidence") if key in old}})
         if tid == target or rid not in members:
             break
-        tid = hub._status(settings.home / "tasks" / rid).get("autofix_id")
+        tid = query.status(settings.home / "tasks" / rid).get("autofix_id")
     if not found:
         add(target, {"question": "原始问题缺失，请查看执行记录并补充说明或要求主控重新汇报。",
                      "reason": "当前执行或审查标记了人工处理，未找到问题正文。"})
@@ -155,7 +158,7 @@ def _project(row, settings, store):
             if not resumes:
                 for attempt in row["attempts"]:
                     tid = attempt["task_id"]
-                    meta = hub._safe_meta(settings.home / "tasks" / tid)
+                    meta = ownership.safe_meta(settings.home / "tasks" / tid)
                     if meta.get("decision_batch"):
                         resumes[meta["decision_batch"]] = tid
             if item["batch"] in resumes:
@@ -198,7 +201,7 @@ def check_target(settings, target, batch):
             raise hub.HubError("执行或审查仍在进行，结束后可重新投递")
         if (settings.home / "tasks" / target / "cancel_requested").exists():
             raise hub.HubError("任务已取消")
-        if any(hub._safe_meta(settings.home / "tasks" / a["task_id"]).get("decision_batch") == batch
+        if any(ownership.safe_meta(settings.home / "tasks" / a["task_id"]).get("decision_batch") == batch
                for a in row["attempts"]):
             raise hub.HubError("该批答复已投递")
         from . import recovery
@@ -294,7 +297,7 @@ def respond(settings, decision_id, body):
         save(path, store, item["target"], title, detail)
         # 退出钩子可能在首次写入之前已经检查过队列，锁内重新查询一次。
         target = settings.home / "tasks" / item["target"]
-        if hub._status(target)["status"] == "lost" and body["action"] != "retry":
+        if query.status(target)["status"] == "lost" and body["action"] != "retry":
             for i in group:
                 i.update(state="failed", error="主控进程丢失，请核对后手动重投")
             save(path, store, item["target"], "等待人工接管", batch)

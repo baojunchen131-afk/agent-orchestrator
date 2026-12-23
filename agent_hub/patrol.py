@@ -49,12 +49,12 @@ def _config(cfg: dict | None) -> dict:
 
 
 def _chain(root: Path, lead_id: str) -> str:
-    from .hub import _safe_meta
+    from .tasks.query import safe_meta as _safe_meta
     return _safe_meta(root / lead_id).get("agent_root") or lead_id
 
 
 def _folder(root: Path, chain: str) -> Path:
-    from .hub import TASK_ID_RE
+    from .tasks.repository import TASK_ID_RE
     if not TASK_ID_RE.match(chain or "") or not (root / chain / "meta.json").is_file():
         raise ValueError(f"非法的主控链：{chain}")
     return root / chain / PATROL_DIR
@@ -103,7 +103,7 @@ def _load(folder: Path, chain: str) -> dict:
 
 def _rebuild(root: Path, chain: str) -> dict:
     """从任务记录恢复链上最近一轮主控及其结束状态；冷却和去重历史随损坏文件丢失，无法恢复。"""
-    from .hub import _safe_meta, _status
+    from .tasks.query import safe_meta as _safe_meta, status as _status
     from .routing import lead
     state = _fresh(chain)
     rounds = [(m.get("created_at") or 0, d.name, m) for d in root.iterdir() if d.is_dir()
@@ -148,7 +148,7 @@ def _log_bytes(task_dir: Path) -> int:
 
 def _children(root: Path, chain: str, lead_id: str) -> dict[str, dict]:
     """链上派发过的子任务（各轮主控派发的，含已接管的），按 budget_root 归属，旧记录按 parent_id。"""
-    from .hub import _safe_meta
+    from .tasks.query import safe_meta as _safe_meta
     from .plan import chain_of
     found = {}
     for folder in root.iterdir():
@@ -179,7 +179,7 @@ def tick(root: Path, lead_id: str, cfg: dict | None = None, now: float | None = 
 
     在链的文件锁内判断是否到期，多个进程同时调用时同一间隔只有一个真正执行。
     """
-    from .hub import _status
+    from .tasks.query import status as _status
     now = time.time() if now is None else now
     config = _config(cfg)
     if config["interval_s"] <= 0:

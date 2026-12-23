@@ -25,22 +25,19 @@ from pathlib import Path
 from . import acceptance as accept, bailian, budgets, codex, integration, lifecycle, main_tasks, models, patrol, plan, review, routing, sandbox, snapshot, stages, workspace
 from .config import Settings, kiro_env, merge_env, protected_dirs, secret_status, validate, worker_env
 from .decisions import is_decision, report_human_items
+from .errors import HubError
 from .infrastructure.locking import exclusive_lock
 from .infrastructure.storage import atomic_write
-from .tasks import repository
+from .tasks import ownership, query, repository
 from .tasks.repository import STATUSES, TASK_ID_RE
 from .workers import (SUB_WORKERS, WORKERS, build_command, dsh_event_text, kiro_continue_prompt, kiro_fix_prompt,
                       kiro_prompt,
                       kiro_resume_argv, parse_output, strip_ansi, task_agent_name, write_task_agent)
 
-MAX_WAIT_S = 50  # 单次 wait 的上限，避免超过 MCP 客户端的调用超时
-LOG_CHUNK = 64 * 1024
+MAX_WAIT_S, LOG_CHUNK = query.MAX_WAIT_S, query.LOG_CHUNK  # 兼容旧引用，实际定义在 tasks.query
 # Kiro 主控任务启动时把自己的 task_id 放进这个环境变量；它通过 MCP 派发的子任务据此记录 parent_id
 PARENT_ENV = "AGENT_HUB_PARENT_TASK"
 
-
-class HubError(Exception):
-    pass
 
 
 def tasks_dir(settings: Settings) -> Path:
@@ -146,10 +143,7 @@ def list_workdirs(settings: Settings, worker: str = "kiro") -> list[dict]:
 
 
 def task_path(task_id: str, settings: Settings) -> Path:
-    try:
-        return repository.task_path(task_id, settings.home / "tasks")
-    except repository.RepositoryError as exc:
-        raise HubError(str(exc)) from exc
+    return query.task_path(task_id, settings.home / "tasks")
 
 
 def _pid_alive(pid_file: Path) -> bool:
@@ -157,88 +151,47 @@ def _pid_alive(pid_file: Path) -> bool:
 
 
 def _status(task_dir: Path) -> dict:
-    return repository.compute_status(task_dir, probe=_pid_alive)
+    return query.status(task_dir, _pid_alive)
 
 
 def _read_meta(task_dir: Path) -> dict:
-    return repository.read_meta(task_dir)
+    return query.read_meta(task_dir)
 
 
-HANDOVER = "handover"  # 可续跑的中断主控目录里记录接管它子任务的续跑主控 ID
+# 兼容：从 ownership 导出
+HANDOVER = ownership.HANDOVER
 
 
 def _handover_target(lead_dir: Path) -> str | None:
-    """lead_dir 的子任务已移交给哪个主控；只认对方 meta 里 adopts 指回来的记录。"""
-    try:
-        target = (lead_dir / HANDOVER).read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    if not TASK_ID_RE.match(target) or _safe_meta(lead_dir.parent / target).get("adopts") != lead_dir.name:
-        return None
-    return target
+    return ownership.handover_target(lead_dir)
 
 
 def child_owner(meta: dict, root: Path) -> str | None:
-    """子任务当前的有效主控：从来源 parent_id 出发，沿续跑移交记录走到最新一轮。"""
-    owner = meta.get("parent_id")
-    seen = set()
-    while owner and owner not in seen and TASK_ID_RE.match(owner):
-        seen.add(owner)
-        target = _handover_target(root / owner)
-        if not target:
-            break
-        owner = target
-    return owner
+    return ownership.child_owner(meta, root)
 
 
 def owned_children(lead_id: str, root: Path) -> dict[str, dict]:
-    """lead_id 当前负责的子任务（自己派发的和接管的）：{task_id: meta}。"""
-    found = {}
-    for child in repository.iter_task_dirs(root):
-        if child.name != lead_id:
-            meta = _safe_meta(child)
-            if meta.get("parent_id") and child_owner(meta, root) == lead_id:
-                found[child.name] = meta
-    return found
+    return ownership.owned_children(lead_id, root)
 
 
 def check_owner(task_id: str, owner: str, settings: Settings) -> dict:
-    meta = _safe_meta(task_path(task_id, settings))
-    if child_owner(meta, tasks_dir(settings)) != owner:
-        raise HubError("主控只可查询自己的子任务")
-    return meta
+    return ownership.check_owner(task_id, owner, task_path(task_id, settings), tasks_dir(settings))
 
 
 def _session_key(meta: dict) -> tuple[str, str] | None:
-    sid = meta.get("kiro_session_id") or meta.get("session_id")
-    return (meta.get("worker", ""), sid) if sid else None
+    return ownership.session_key(meta)
 
 
 def _check_session_free(worker: str, continue_info: dict, settings: Settings) -> None:
-    """续跑互斥（在派发锁内调用）：同一 worker 的同一会话或同一任务链同时只能有一个运行中的任务。"""
-    sid = continue_info.get("session_id")
-    root = continue_info.get("agent_root")
-    prior = continue_info.get("task_id")
-    for d in repository.iter_task_dirs(settings.home / "tasks"):
-        m = _safe_meta(d)
-        if not m or m.get("worker") != worker or _status(d)["status"] != "running":
-            continue
-        same_chain = bool(root) and (m.get("agent_root") or d.name) == root
-        if d.name == prior or same_chain or (sid and _session_key(m) == (worker, sid)):
-            raise HubError(f"同一会话的任务 {d.name} 正在运行，请等它结束")
+    ownership.check_session_free(worker, continue_info, tasks_dir(settings), _status)
 
 
 def _tail(path: Path, chars: int) -> str:
-    if not path.exists():
-        return ""
-    text = path.read_text(encoding="utf-8", errors="replace")
-    return text if len(text) <= chars else "…(前面省略)…\n" + text[-chars:]
+    return query._tail(path, chars)
 
 
 def _worker_of(task_dir: Path) -> str:
-    # task_id 的格式是 <日期>-<时间>-<worker>-<随机>
-    parts = task_dir.name.split("-")
-    return parts[2] if len(parts) == 4 else ""
+    return query._worker_of(task_dir)
 
 
 def running_count(settings: Settings, kiro: bool | None = None, exclude: str | None = None) -> int:
@@ -307,16 +260,7 @@ def _dispatch_failed(directory, exc):
 
 
 def _autofix_dispatched(settings: Settings, root: str | None) -> int:
-    """整条任务链已实际派出的自动返工次数；Runner 没启动起来的不算。"""
-    if not root:
-        return 0
-    count = 0
-    for d in repository.iter_task_dirs(settings.home / "tasks"):
-        m = _safe_meta(d)
-        if (m.get("source") == "autofix" and routing.lead(m) and (m.get("agent_root") or d.name) == root
-                and not str(_status(d).get("error") or "").startswith("Runner 启动失败")):
-            count += 1
-    return count
+    return query._autofix_dispatched(settings, root)
 
 
 def delegate(
@@ -1188,113 +1132,13 @@ def start_review(kiro_task_id: str, settings: Settings, result: dict | None = No
 
 def get(task_id: str, settings: Settings, tail_chars: int = 6000) -> dict:
     task_dir = task_path(task_id, settings)
-    meta = _read_meta(task_dir)
-    info = {"task_id": task_id, "worker": meta["worker"], "cwd": meta["cwd"], "model": meta.get("model") or "", **_status(task_dir)}
-    info.update(main_id=meta.get("main_id"), unit_id=meta.get("unit_id"),
-                role=meta.get("role", "lead" if routing.lead(meta) else "review" if meta.get("review_of") else "worker"),
-                route_reason=meta.get("route_reason"), economy=meta.get("economy", False), saver=meta.get("saver", False),
-                preferred_worker=meta.get("preferred_worker", "auto"), requested=meta.get("requested"), reviewer=meta.get("reviewer", "auto"))
-    if routing.lead(meta):
-        info["delivery"] = lifecycle.delivery(task_dir, info, _status, info)
-        info["project"] = meta.get("project", meta["cwd"])
-    if meta.get("parent_id"):
-        info["parent_id"] = meta["parent_id"]
-    if info["status"] == "running":
-        info["elapsed_s"] = round(time.time() - meta["created_at"], 1)
-        tail = _tail(task_dir / "stdout.log", 6000 if meta["worker"] == "dsh" else 1500)
-        if meta["worker"] == "dsh" and "\"type\"" in tail:
-            tail = "".join(dsh_event_text(e) for e in parse_dsh_lines(tail))[-1500:]
-        info["stdout_tail"] = tail
-        return info
-    stdout_file = task_dir / "stdout.log"
-    stdout = stdout_file.read_text(encoding="utf-8", errors="replace") if stdout_file.exists() else ""
-    parsed = parse_output(meta["worker"], stdout)
-    text = parsed["text"]
-    info["output"] = text if len(text) <= tail_chars else "…(前面省略)…\n" + text[-tail_chars:]
-    info.update(parsed["extra"])
-    if info["status"] != "succeeded":
-        info["stderr_tail"] = _tail(task_dir / "stderr.log", 3000)
-    info["log_dir"] = str(task_dir)
-    return info
+    return query.get(task_id, task_dir, tasks_dir(settings), tail_chars, _pid_alive)
 
 
 def detail(task_id: str, settings: Settings) -> dict:
     """网页详情页用：完整的 meta + 状态 + 解析后的输出。"""
     task_dir = task_path(task_id, settings)
-    meta = _read_meta(task_dir)
-    info = get(task_id, settings, tail_chars=200_000)
-    root = tasks_dir(settings)
-    owned = owned_children(task_id, root) if routing.lead(meta) else {}
-    children = [s for s in (_summary(root / name) for name in sorted(owned)) if s]
-    if routing.lead(meta):
-        chain = meta.get("agent_root") or task_id
-        spent = {"dispatched": 0, "input": 0, "output": 0, "cached": 0, "usd": 0, "priced": 0, "metered": 0, "unpriced": 0}
-        chain_children = []
-        planner_id = _safe_meta(root / chain).get("planner_id") if TASK_ID_RE.match(chain) else None
-        rows, records = main_tasks.statistics_snapshot(settings)
-        # 旧链接保留本次执行和日志。手动续跑后不允许将历史驳回当作当前待修问题。
-        for row in rows:
-            if not row["lead_id"]:
-                continue
-            ids = [a["task_id"] for a in row["attempts"]]
-            if task_id in ids and ids.index(task_id) < ids.index(row["lead_id"]):
-                info["superseded_by"] = row["lead_id"]
-                info["main_delivery"] = row["delivery"]
-                break
-        for folder, m, res in records:
-            # 规划阶段的用量计入同一条链，但不算派发次数
-            if chain not in (m.get("agent_root"), m.get("budget_root"), m.get("review_root")) and folder.name != planner_id:
-                continue
-            if m.get("budget_root"):
-                spent["dispatched"] += 1
-                if m["budget_root"] == chain:
-                    chain_children.append({"worker": m.get("worker"), "status": res.get("status")})
-            usage = res.get("usage") or {}
-            if usage:
-                spent["metered"] += 1
-                for name in ("input", "output", "cached"):
-                    spent[name] += usage.get("cached_input_tokens" if name == "cached" else name + "_tokens", 0) or 0
-            if isinstance(res.get("total_cost_usd"), (float, int)):
-                spent["priced"] += 1
-                spent["usd"] += res["total_cost_usd"]
-            else:
-                spent["unpriced"] += 1  # 没有报价的执行不算免费，费用合计只是下限
-        spent["usd_complete"] = spent["unpriced"] == 0
-        spent.update(budgets.view(meta.get("budget"), meta.get("economy", False), chain_children, _autofix_dispatched(settings, chain)))
-        info["budget"] = spent
-        try:
-            info["plan"] = plan.view(root, chain)
-        except (plan.PlanError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            info["plan"] = {"error": f"计划不可用：{exc}"}
-        try:
-            info["patrol"] = patrol.view(root, chain)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            info["patrol"] = {"error": f"巡检记录不可用：{exc}"}
-    review, review_history = _review_view(info, settings)
-    # 网页展示用：冻结的原始完整清单（失败、未取证时也返回）；本轮逐项结果另放 acceptance_result
-    info["acceptance_result"] = info.pop("acceptance", None)
-    info["acceptance"] = meta.get("acceptance")
-    if meta.get("acceptance_history"):
-        info["acceptance_history"] = meta["acceptance_history"]
-    return {**info, "timeout_retries": meta.get("timeout_retries", 0), "prompt": meta["prompt"], "argv": meta.get("argv", []), "timeout_s": meta["timeout_s"],
-            "created_at": meta["created_at"], "source": meta.get("source", "mcp"),
-            "run_dir": meta.get("run_dir", meta["cwd"]), "children": children,
-            "review_of": meta.get("review_of"), "review": review, "review_history": review_history,
-            "continue_of": meta.get("continue_of"),
-            "stage": meta.get("stage"), "planner": meta.get("planner"), "planner_id": meta.get("planner_id"),
-            "adopts": meta.get("adopts"), "handed_over_to": _handover_target(task_dir),
-            "snapshot": {k: v for k, v in (meta.get("snapshot") or {}).items() if k in ("ref", "commit", "branch", "head")} or None,
-            "fix_round": meta.get("fix_round") or 0,
-            "human_items": chain_human_items(task_id, info, settings),
-            "continued_by": [d.name for d in repository.list_task_dirs(settings.home / "tasks", reverse=False)
-                             if _worker_of(d) == meta["worker"]
-                             and _safe_meta(d).get("continue_of") == task_id] if meta["worker"] in ("kiro", "codex", "claude") else [],
-            "can_continue": bool(meta["worker"] in ("codex", "claude") and not meta.get("parent_id") and not meta.get("review_of")
-                                 and meta.get("role") != "planner" and (info.get("session_id") or
-                                 (info["status"] == "lost" and routing.lead(meta))) and info["status"] != "running")
-                            or routing.lead(meta) and meta["worker"] == "kiro" and info["status"] not in ("running", "succeeded")
-                            or bool(routing.lead(meta) and meta["worker"] == "kiro" and info["status"] == "succeeded"
-                                    and (info.get("kiro_session_id") or meta.get("kiro_session_id")))}
+    return query.detail(task_id, task_dir, tasks_dir(settings), settings, _pid_alive)
 
 
 def patrol_alerts(owner: str, settings: Settings) -> list[dict]:
@@ -1308,147 +1152,37 @@ def patrol_alerts(owner: str, settings: Settings) -> list[dict]:
 
 
 def human_items(task_id: str, info: dict, settings: Settings) -> list[dict]:
-    """需要用户决定的事项：Kiro 汇报里的一节 + 它的审查里标为 needs_human 的问题。"""
-    items = [{"source": "Kiro 汇报" if info["worker"] == "kiro" else "百炼汇报" if info["worker"] == "claude" else "Codex 汇报", "text": t} for t in report_human_items(info.get("output", ""))
-             if info.get("role") == "lead"]
-    rid = info.get("review_id")
-    if info.get("review_of") or info.get("role") == "review":
-        rid = task_id
-    if rid:
-        try:
-            reviewed = get(rid, settings, tail_chars=0)
-        except HubError:
-            reviewed = {}
-        for i in reviewed.get("review_issues", (reviewed.get("verdict") or {}).get("issues", [])):
-            if i.get("needs_human"):
-                loc = f"{i.get('file', '')}{':' + str(i['line']) if i.get('line') else ''}"
-                item = {"source": "独立审查", "text": f"{i.get('problem', '')}" + (f"（{loc}）" if loc else "")}
-                if i.get("unit_id") and reviewed.get("review_issues"):
-                    item["unit_ids"] = [i["unit_id"]]
-                if i.get("evidence") and reviewed.get("review_issues"):
-                    item["evidence"] = i["evidence"]
-                items.append(item)
-    return items
+    return query.human_items(task_id, info, settings, _pid_alive)
 
 
 def chain_human_items(task_id: str, info: dict, settings: Settings) -> list[dict]:
-    """沿“任务 → 审查 → 自动修复任务 → 审查 …”收集需要你决定的事项，和交付状态（lifecycle.delivery）口径一致。
+    return query.chain_human_items(task_id, info, settings, _pid_alive)
 
-    只有主控任务走整条链；同一段文字只出现一次，标明来自哪一轮。
-    """
-    items, seen_text, seen_task = [], set(), set()
-    cur, cur_info, rnd = task_id, info, 0
-    while cur and cur not in seen_task:
-        seen_task.add(cur)
-        for x in human_items(cur, cur_info, settings):
-            key = " ".join(x["text"].split())
-            if key not in seen_text:
-                seen_text.add(key)
-                items.append({**x, "source": x["source"] + (f"（第 {rnd} 轮修复）" if rnd else ""), "task_id": cur})
-        if cur_info.get("role") != "lead" or not cur_info.get("review_id"):
-            break
-        try:
-            nxt = get(cur_info["review_id"], settings, tail_chars=0).get("autofix_id")
-            cur_info = get(nxt, settings, tail_chars=0) if nxt else {}
-        except HubError:
-            break
-        cur, rnd = nxt, rnd + 1
-    return items
+
 
 
 def _safe_meta(task_dir: Path) -> dict:
-    return repository.read_meta(task_dir, strict=False)
+    return query.safe_meta(task_dir)
 
 
 def _review_info(review_id: str | None, settings: Settings) -> dict | None:
-    if not review_id:
-        return None
-    try:
-        r = get(review_id, settings, tail_chars=0)
-    except HubError:
-        return None
-    item = {"task_id": review_id, "status": r["status"], "verdict": r.get("verdict"), "models": r.get("models")}
-    if r.get("review_stale"):
-        # 结论已过期或无法复核：不把旧的 pass 当作有效终审
-        item.update(verdict=None, stale_verdict=r.get("verdict"), review_stale=r["review_stale"])
-    return item
+    return query._review_info(review_id, settings, _pid_alive)
 
 
 def _review_view(info: dict, settings: Settings) -> tuple[dict | None, list]:
-    """当前审查用交付链上的最新一轮；没有链信息时仍用本任务自己的 review_id。更早的轮次放进历史。"""
-    if "latest_review_id" in info:
-        current = info.get("latest_review_id")
-        prior = [rid for rid in info.get("review_ids") or [] if rid != current]
-    else:
-        current, prior = info.get("review_id"), []
-    history = []
-    for rid in prior:
-        item = _review_info(rid, settings)
-        if item:
-            history.append(item)
-    return _review_info(current, settings), history
+    return query._review_view(info, settings, _pid_alive)
 
 
 def read_log(task_id: str, stream: str, offset: int, settings: Settings) -> dict:
     """从 offset 字节开始读取日志的新增部分，供网页增量刷新。"""
-    if stream not in ("stdout", "stderr"):
-        raise HubError("stream 只能是 stdout 或 stderr")
     task_dir = task_path(task_id, settings)
-    path = task_dir / f"{stream}.log"
-    data = b""
-    status = _status(task_dir)["status"]
-    size = path.stat().st_size if path.exists() else 0
-    offset = max(0, min(offset, size))
-    if size > offset:
-        with open(path, "rb") as fh:
-            fh.seek(offset)
-            data = fh.read(LOG_CHUNK)
-        # 不在 UTF-8 多字节字符中间截断：去掉末尾不完整的字节（最多 3 个），留到下次再读
-        for cut in range(4):
-            chunk = data[: len(data) - cut] if cut else data
-            try:
-                chunk.decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-            data = chunk
-            break
-    # 去掉终端颜色和光标控制码（Kiro 的输出是给终端看的）。控制码以 ESC 开头，
-    # 末尾不完整的一段留到下次再读，避免被拆成两半后显示成乱码。
-    esc = data.rfind(b"\x1b")
-    if esc != -1 and esc > len(data) - 32 and not re.search(rb"\x1b\[[0-9;?]*[A-Za-z]", data[esc:]):
-        data = data[:esc]
-    text = strip_ansi(data.decode("utf-8", errors="replace"))
-    if stream == "stdout" and _read_meta(task_dir)["worker"] == "dsh" and text.lstrip().startswith("{"):
-        # dsh 的 --json 事件流：只处理完整的行，转成可读文本；没读完的半行留到下次
-        last_nl = data.rfind(b"\n")
-        if last_nl >= 0:
-            data = data[:last_nl + 1]
-        else:
-            # 事件可跨越多个块。活动任务的半行等到换行或任务结束再消费。
-            with path.open("rb") as log:
-                log.seek(offset)
-                data = log.readline(size - offset)
-            if status == "running" and not data.endswith(b"\n"):
-                data = b""
-        text = ""
-        for line in data.decode("utf-8", errors="replace").splitlines():
-            try:
-                e = json.loads(line)
-                text += dsh_event_text(e) if isinstance(e, dict) else line + "\n"
-            except json.JSONDecodeError:
-                text += line + "\n"
-    return {
-        "data": text, "offset": offset + len(data),
-        "size": size, "status": status,
-    }
+    return query.read_log(task_id, stream, task_dir, _pid_alive, offset)
+
 
 
 async def wait(task_id: str, wait_s: int, settings: Settings) -> dict:
-    deadline = time.monotonic() + max(0, min(wait_s, MAX_WAIT_S))
     task_dir = task_path(task_id, settings)
-    while time.monotonic() < deadline and _status(task_dir)["status"] == "running":
-        await asyncio.sleep(1)
-    return get(task_id, settings)
+    return await query.wait(task_id, wait_s, task_dir, tasks_dir(settings), _pid_alive)
 
 
 def cancel(task_id: str, settings: Settings) -> dict:
@@ -1473,31 +1207,11 @@ def cancel(task_id: str, settings: Settings) -> dict:
 
 
 def _summary(task_dir: Path) -> dict | None:
-    try:
-        meta = _read_meta(task_dir)
-    except (OSError, ValueError, RecursionError):
-        return None
-    status = _status(task_dir)
-    prompt = meta["prompt"].strip()
-    session_id = status.get("kiro_session_id") or meta.get("kiro_session_id") or status.get("session_id")
-    if not session_id and meta["worker"] in ("workbuddy", "claude", "dsh", "codex") and status["status"] != "running":
-        session_id = _output_session(task_dir, meta["worker"])  # 兼容 runner 记录会话 id 之前的任务
-    return {
-        "delivery": lifecycle.delivery(task_dir, status, _status) if routing.lead(meta) else None,
-        "role": meta.get("role"), "optional": meta.get("optional", False), "retry_of": meta.get("retry_of"),
-        "session_id": session_id or "",
-        "task_id": task_dir.name, "worker": meta["worker"], "status": status["status"],
-        "cwd": meta["cwd"], "prompt": (prompt.splitlines()[0] if prompt else "")[:80],
-        "created_at": meta["created_at"], "duration_s": status.get("duration_s"),
-        "source": meta.get("source", "mcp"), "parent_id": meta.get("parent_id"), "model": meta.get("model") or "",
-        "review_of": meta.get("review_of"), "fix_round": meta.get("fix_round") or 0,
-        "needs_human": bool(status.get("needs_human")),
-    }
+    return query._summary(task_dir, _pid_alive)
 
 
 def parse_dsh_lines(text: str) -> list[dict]:
-    from .workers import _dsh_events
-    return _dsh_events(text)
+    return query.parse_dsh_lines(text)
 
 
 def backfill_sessions(settings: Settings) -> dict:
@@ -1573,100 +1287,19 @@ def backfill_sessions(settings: Settings) -> dict:
 
 
 def _output_session(task_dir: Path, worker: str) -> str:
-    try:
-        stdout = (task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-    return str(parse_output(worker, stdout)["extra"].get("session_id") or "")
+    return query._output_session(task_dir, worker)
 
 
 def list_tasks(
     settings: Settings, limit: int = 20, worker: str | None = None, status: str | None = None, q: str | None = None
 ) -> list[dict]:
-    items = []
-    for d in repository.list_task_dirs(settings.home / "tasks"):
-        if worker and f"-{worker}-" not in d.name:
-            continue
-        item = _summary(d)
-        if item is None or (status and (item["delivery"] or item["status"]) != status):
-            continue
-        if q:
-            # 按任务内容、任务 id、会话 id 搜索
-            try:
-                haystack = " ".join([_read_meta(d)["prompt"], item["task_id"], item["session_id"]]).lower()
-            except (OSError, ValueError, RecursionError):
-                continue
-            if q.lower() not in haystack:
-                continue
-        items.append(item)
-        if len(items) >= limit:
-            break
-    return items
+    return query.list_tasks(settings.home / "tasks", limit, worker, status, q, _pid_alive)
 
 
 def stats(settings: Settings, days: int = 7) -> dict:
     """按主任务统计交付，按实际执行统计次数、耗时及已知费用。"""
-    from .template_stats import template_stats as _template_stats
+    return query.stats(settings, days, _pid_alive)
 
-    now = time.time()
-    since = now - days * 86400
-    per_worker = {w: {"total": 0, "deliveries": 0, "passed": 0, **{s: 0 for s in STATUSES}, "durations": [], "cost_usd": 0.0} for w in WORKERS}
-    day_keys = [time.strftime("%Y-%m-%d", time.localtime(now - i * 86400)) for i in reversed(range(days))]
-    per_day = {k: {w: 0 for w in WORKERS} for k in day_keys}
-    rows, records = main_tasks.statistics_snapshot(settings)
-    records = list(records)
-    for row in rows:
-        delivery = row["delivery"]
-        if not delivery or delivery in ("running", "validating", "reviewing", "fixing"):
-            continue
-        if row["lead_created_at"] < since or row["lead_worker"] not in per_worker:
-            continue
-        w = per_worker[row["lead_worker"]]
-        w["deliveries"] += 1
-        w["passed"] += int(delivery == "passed")
-
-    # 归档或关联待核对不影响真实调用次数，自动修复和每轮审查均有独立成本。
-    for d, meta, item in records:
-        created = meta.get("created_at")
-        if (not isinstance(created, (int, float)) or created < since or meta.get("worker") not in per_worker
-                or item["status"] not in STATUSES):
-            continue
-        w = per_worker[meta["worker"]]
-        w["total"] += 1
-        w[item["status"]] += 1
-        if item.get("duration_s") is not None:
-            w["durations"].append(item["duration_s"])
-        cost = item.get("total_cost_usd")
-        if cost is None and meta["worker"] == "workbuddy" and item["status"] != "running":
-            try:
-                cost = get(d.name, settings, tail_chars=0).get("total_cost_usd")
-            except HubError:
-                pass
-        if isinstance(cost, (int, float)):
-            w["cost_usd"] += cost
-        day = time.strftime("%Y-%m-%d", time.localtime(created))
-        if day in per_day:
-            per_day[day][meta["worker"]] += 1
-    result = {}
-    for name, w in per_worker.items():
-        durations = w.pop("durations")
-        finished = w["total"] - w["running"]
-        result[name] = {
-            **w,
-            "delivery_rate": round(w["passed"] / w["deliveries"], 3) if w["deliveries"] else None,
-            "success_rate": round(w["succeeded"] / finished, 3) if finished else None,
-            "avg_duration_s": round(sum(durations) / len(durations), 1) if durations else None,
-            "cost_usd": round(w["cost_usd"], 4),
-        }
-    # 添加模板统计
-    template_data = _template_stats(settings, days, snapshot=(rows, records))
-    return {
-        "days": days,
-        "workers": result,
-        "per_day": [{"date": k, **v} for k, v in per_day.items()],
-        "templates": template_data["templates"],
-        "saver": template_data["saver"],
-    }
 
 
 def check_workers(settings: Settings) -> dict:

@@ -1,5 +1,7 @@
 """派发锁内校验显式依赖。按逻辑子任务的当前执行判断，沿传递前置检查。"""
 from . import hub
+from .tasks import ownership
+from .tasks import query
 
 
 def check(settings, owner, parent, depends_on, unit=None, row=None, allowed=None):
@@ -43,11 +45,11 @@ def check(settings, owner, parent, depends_on, unit=None, row=None, allowed=None
             raise hub.HubError(f"依赖任务 {dep} 被用户拒绝或要求追问")
         if dep in allowed and current["task_id"] == allowed[dep]["retry_of"]:
             raise hub.HubError(f"依赖任务 {dep} 尚未恢复")
-        result = hub._status(hub.task_path(current["task_id"], settings))
+        result = query.status(hub.task_path(current["task_id"], settings))
         if result["status"] != "succeeded" or result.get("blocked_by_issue") or result.get("needs_human"):
             raise hub.HubError(f"依赖任务 {dep} 尚未成功")
         # 汇总行会把非列表抹成空列表，直接读当前执行的原始记录，损坏不静默放过
-        parents = hub._safe_meta(hub.task_path(current["task_id"], settings)).get("depends_on")
+        parents = ownership.safe_meta(hub.task_path(current["task_id"], settings)).get("depends_on")
         parents = [] if parents is None else parents
         if not isinstance(parents, list) or not all(isinstance(d, str) for d in parents):
             raise hub.HubError(f"依赖任务 {dep} 的依赖记录损坏，请主控核对")

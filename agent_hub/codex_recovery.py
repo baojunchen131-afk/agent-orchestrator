@@ -1,5 +1,6 @@
 """Codex 主控断线恢复。只采信当前进程的 JSONL 事件，不匹配工具输出或历史日志。"""
 import json
+from .tasks import query
 import re
 from pathlib import Path
 
@@ -88,7 +89,7 @@ def prompt(directory, meta):
     children = []
     for tid, child in hub.owned_children(directory.name, directory.parent).items():
         children.append({"task_id": tid, "unit_id": child.get("unit_id"), "worker": child.get("worker"),
-                         "status": hub._status(directory.parent / tid)["status"],
+                         "status": query.status(directory.parent / tid)["status"],
                          "prompt": child.get("prompt", "")[:160]})
     main = meta.get("main_id") or directory.name
     store = intervention._load(directory.parent.parent / "decisions" / (main + ".json"))

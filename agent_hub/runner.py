@@ -635,7 +635,8 @@ def _find_kiro_session(meta: dict, *, strict: bool = False) -> str | None:
 
 def _pending_integrations(task_dir):
     """普通续跑只复核同一工作区、同一祖先链中明确未合入的隔离成果。"""
-    from .hub import TASK_ID_RE, _safe_meta, _status
+    from .tasks.repository import TASK_ID_RE
+    from .tasks.query import safe_meta as _safe_meta, status as _status
 
     current = _safe_meta(task_dir)
     prior = current.get("continue_of")
@@ -665,7 +666,8 @@ def _pending_integrations(task_dir):
 
 
 def _finish_children(task_dir: Path) -> dict:
-    from .hub import _safe_meta, _status, owned_children
+    from .tasks.query import safe_meta as _safe_meta, status as _status
+    from .tasks.ownership import owned_children
     from . import workspace
 
     # 与派发共享锁，关闭入口后不会再有新子任务落在扫描窗口之外。

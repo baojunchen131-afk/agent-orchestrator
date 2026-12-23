@@ -19,6 +19,9 @@ from pathlib import Path
 from . import hub, routing
 from .config import _atomic_write
 from .infrastructure.locking import exclusive_lock
+from .tasks import ownership
+from .tasks import query
+from .tasks import repository
 
 SCHEDULE = "schedule.json"
 LOCK = ".schedule.lock"
@@ -156,17 +159,17 @@ def _request(nodes: list[dict]) -> str:
 
 def _lead(settings) -> tuple[str, Path, dict]:
     owner = os.environ.get(hub.PARENT_ENV, "")
-    if not owner or not hub.TASK_ID_RE.match(owner):
+    if not owner or not repository.TASK_ID_RE.match(owner):
         raise hub.HubError("仅运行中的主控可以调度")
     directory = hub.task_path(owner, settings)
-    meta = hub._safe_meta(directory)
+    meta = ownership.safe_meta(directory)
     if not routing.lead(meta) or meta.get("parent_id") or not meta.get("cwd"):
         raise hub.HubError("仅运行中的主控可以调度")
     return owner, directory, meta
 
 
 def _check_running(directory: Path) -> None:
-    if (hub._status(directory)["status"] != "running"
+    if (query.status(directory)["status"] != "running"
             or any((directory / name).exists() for name in ("cancel_requested", "closing", "validating"))):
         raise hub.HubError("主控已退出或开始收尾，停止调度")
 
@@ -183,7 +186,7 @@ def _key(owner: str, data: dict, node: dict) -> str:
 def _refresh(node: dict, settings) -> None:
     try:
         from .worker_fallback import replacement
-        result = hub._status(hub.task_path(node["task_id"], settings))
+        result = query.status(hub.task_path(node["task_id"], settings))
         new_id = replacement(node["task_id"], result, settings)
         if new_id:
             node.update(task_id=new_id, status="running", error=None)

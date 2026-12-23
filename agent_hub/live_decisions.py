@@ -4,6 +4,8 @@ import os
 
 from . import config, hub, intervention, issues, main_detail, routing
 from .tasks.repository import read_pending as pending
+from .tasks import ownership
+from .tasks import query
 
 
 def _request(group):
@@ -20,7 +22,7 @@ def _confirmed(store, owner, group):
 def exchange(settings, questions=None, ack_batch=""):
     owner = os.environ.get(hub.PARENT_ENV, "")
     directory = hub.task_path(owner, settings)
-    meta = hub._safe_meta(directory)
+    meta = ownership.safe_meta(directory)
     if not routing.lead(meta) or meta.get("parent_id"):
         raise hub.HubError("仅当前主控可以处理人工决策")
     main = meta.get("main_id") or owner
@@ -29,7 +31,7 @@ def exchange(settings, questions=None, ack_batch=""):
     # 与答复投递保持相同锁顺序。发布和确认不能跨过主控关闭派发入口的时点。
     with intervention.locked(path), hub._lock(settings):
         row = main_detail.find(settings, main)
-        if (row["current_id"] != owner or hub._status(directory)["status"] != "running"
+        if (row["current_id"] != owner or query.status(directory)["status"] != "running"
                 or any((directory / name).exists() for name in ("cancel_requested", "closing", "validating"))):
             raise hub.HubError("主控已退出或开始收尾")
         store = intervention._load(path)

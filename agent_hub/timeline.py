@@ -6,7 +6,7 @@ import json
 import math
 
 from . import patrol, plan
-from .hub import TASK_ID_RE
+from .tasks.repository import TASK_ID_RE
 
 _HORIZON = 253402300800
 _WORKERS = {"kiro": "Kiro", "codex": "Codex", "dsh": "DSH", "workbuddy": "WorkBuddy", "claude": "百炼"}

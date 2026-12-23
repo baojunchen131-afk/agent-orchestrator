@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 
 from . import budgets, codex_recovery, runner_guard
+from .errors import HubError
+from .infrastructure.storage import atomic_write
 from .tasks import repository
 from .workers import kiro_continue_prompt, kiro_resume_argv
 
@@ -85,9 +87,6 @@ def pause(result, directory, reason):
 
 def recover(directory, meta, *, lead, started, streams, resumes, session, launch, cancelled):
     """返回末轮退出码、超时状态、验收截止时间及暂停原因。"""
-    from .hub import HubError
-    from .infrastructure.storage import atomic_write
-
     deadline = started + meta["timeout_s"]
     code = None
     limit = min(LIMIT, meta.get("timeout_retries", 0))

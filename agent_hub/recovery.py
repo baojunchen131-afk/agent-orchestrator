@@ -1,5 +1,8 @@
 """人工答复后按逻辑子任务限制重派。范围来自服务端决策快照。"""
 from . import hub
+from .tasks import ownership
+from .tasks import query
+from .tasks import repository
 
 
 def scope(row, group):
@@ -32,7 +35,7 @@ def scope(row, group):
 def for_lead(directory, meta):
     from . import intervention
     main = meta.get("main_id") or directory.name
-    if not hub.TASK_ID_RE.fullmatch(main):
+    if not repository.TASK_ID_RE.fullmatch(main):
         return None
     path = directory.parent.parent / "decisions" / (main + ".json")
     scope = intervention._load(path).get("scopes", {}).get(directory.name)
@@ -58,8 +61,8 @@ def check_retry(settings, owner, parent, retry, isolate, cwd):
         raise hub.HubError("用户拒绝或要求追问，该子任务不能重派")
     spec = allowed[uid]
     source = hub.task_path(retry, settings)
-    meta = hub._safe_meta(source)
-    status = hub._status(source)
+    meta = ownership.safe_meta(source)
+    status = query.status(source)
     if status["status"] == "running" or (spec["retry_of"] != retry and
             status["status"] == "succeeded" and not status.get("blocked_by_issue")):
         raise hub.HubError("该子任务正在执行或已经恢复")

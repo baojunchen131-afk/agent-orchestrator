@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 
 from .config import _atomic_write
+from .errors import HubError
 
 FILE = "runner-groups.json"
 
@@ -32,8 +33,6 @@ class RunnerGroups:
 
 def ensure_released(directory: Path) -> None:
     """由派发锁内已确认原 Runner 退出的调用方调用。信号 0 只查询，不终止进程。"""
-    from .hub import HubError
-
     try:
         record = json.loads((directory / FILE).read_text(encoding="utf-8"))
     except (ValueError, OSError, RecursionError) as exc:

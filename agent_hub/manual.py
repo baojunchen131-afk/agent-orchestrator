@@ -4,10 +4,13 @@ import secrets
 from pathlib import Path
 
 from . import config, hub, integration, intervention, main_detail, review, routing, runner_guard
+from .tasks import ownership
+from .tasks import query
+from .tasks import repository
 
 
 def _path(settings, main):
-    if not hub.TASK_ID_RE.fullmatch(main):
+    if not repository.TASK_ID_RE.fullmatch(main):
         raise hub.HubError("主任务编号无效")
     return settings.home / "manual" / (main + ".json")
 
@@ -48,7 +51,7 @@ def _current(s, main, owner):
     row = main_detail.find(s, main)
     if row.get("current_id") != owner or row.get("needs_attention"):
         raise hub.HubError("主控已变更或有未处理决策，请刷新")
-    meta = hub._read_meta(hub.task_path(owner, s))
+    meta = query.read_meta(hub.task_path(owner, s))
     if not routing.lead(meta) or not meta.get("git_root") or not meta.get("git_base"):
         raise hub.HubError("仅支持具有 Git 基线的主控任务")
     return row, meta
@@ -62,15 +65,15 @@ def acquire(s, main, owner):
         raise hub.HubError("该任务已接管")
     if any(a["status"] == "running" and a["role"] == "review" for a in row["attempts"]):
         raise hub.HubError("终审进行中，请等待结束")
-    if hub._status(hub.task_path(owner,s))["status"] == "running":
+    if query.status(hub.task_path(owner,s))["status"] == "running":
         hub.cancel(owner, s)
     with hub._lock(s):
         row, meta = _current(s, main, owner)
         check(s, cwd, meta["git_root"], None)
         for folder in (s.home/"tasks").iterdir():
-            if not hub.TASK_ID_RE.fullmatch(folder.name):
+            if not repository.TASK_ID_RE.fullmatch(folder.name):
                 continue
-            m = hub._safe_meta(folder)
+            m = ownership.safe_meta(folder)
             if not m.get("cwd"):
                 continue
             work = Path(m["cwd"])
@@ -78,7 +81,7 @@ def acquire(s, main, owner):
             if not related and not (m.get("git_root") == meta["git_root"] or
                                      work.is_relative_to(cwd) or cwd.is_relative_to(work)):
                 continue
-            state = hub._status(folder)["status"]
+            state = query.status(folder)["status"]
             if state == "running":
                 raise hub.HubError("尚有执行或审查未退出，请稍后重试")
             if state == "lost" or folder.name == owner or m.get("parent_id") == owner:

@@ -2,6 +2,8 @@
 import json
 
 from . import hub, main_tasks, plan, timeline
+from .tasks import query
+from .tasks import repository
 
 
 def find(settings, main_id):
@@ -242,7 +244,7 @@ def build(settings, main_id):
     evidence = []
     for attempt in row["attempts"]:
         path = root / attempt["task_id"]
-        meta, result = hub._safe_meta(path), hub._status(path)
+        meta, result = query.safe_meta(path), query.status(path)
         records[path.name] = meta, result
         evidence.append(_evidence(root, attempt, meta, result))
     decisions, events = intervention.view(row, settings)
@@ -265,7 +267,7 @@ def build(settings, main_id):
     row.setdefault("manual", False)
     row["saver"] = records.get(row["current_id"], ({}, {}))[0].get("saver", False)
     try:
-        row["requirements"] = changes.list_changes(main_id, settings) if hub.TASK_ID_RE.fullmatch(main_id) else []
+        row["requirements"] = changes.list_changes(main_id, settings) if repository.TASK_ID_RE.fullmatch(main_id) else []
     except changes.ChangeError as exc:
         row.update(requirements=[], state="abnormal", error=str(exc))
     acceptance = _acceptance(row, records)

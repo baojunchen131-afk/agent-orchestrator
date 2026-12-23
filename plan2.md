@@ -1,6 +1,6 @@
 # Plan2 · agent-orchestrator 架构重构
 
-**状态**　A2 已验收，下一批 A3　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
+**状态**　A3 已验收，下一批 B1　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
 
 本期目标是让维护者能单独修改派发规则、执行流程或某个 Worker，并通过测试证明其他流程保持原有行为。先固定外部行为，逐步迁移实现。每一步都应能独立交付和回退。
 
@@ -178,4 +178,12 @@ B4、C3 和最终交付时在临时 Git 仓库复验。复用 [Plan1 订单验�
 - 进程检查按调用传入。保留 30 秒启动宽限和待答复、续跑信息。非正数 PID 按无效记录处理，避免误将进程组当作存活任务。拒绝指向其他任务的目录链接和重复创建。
 - [本机验收报告](http://127.0.0.1:8765/#/main/20261222-152611-kiro-31daf9/report) 记录了首次整合阻断、合入 Worker 原始分支后续跑、专项 62 项和百炼审查通过。审查环境继承父任务变量，受 KB-009 影响的 24 项在独立环境均通过。
 - 终审后整理缩进并补 3 项异常 PID 用例。[仓库测试](tests/test_task_repository.py) 与接口、故障专项共 65 项，Python 全量 687 项、Node 53 项均通过。18 组旧版样本输出一致。
-- **下一批 A3** 提取任务归属、会话互斥、交接关系与查询服务。
+
+### A3 已验收
+
+- 新增 [errors.py](agent_hub/errors.py)（`HubError` 唯一定义，`hub.HubError` 为同一对象）、[tasks/ownership.py](agent_hub/tasks/ownership.py)（移交目标、子任务归属、归属检查、会话互斥）、[tasks/query.py](agent_hub/tasks/query.py)（get、detail、read_log、wait、摘要、列表、统计、人工事项、终审视图）。hub.py 保留原名转发，派发锁内的会话互斥仍经 `hub._status` 注入，原测试替换点有效。
+- 20 个生产模块不再引用 `hub._safe_meta`、`hub._status`、`hub._read_meta`、`hub._tail`、`hub._handover_target`，改用 tasks 包。tasks 包和 errors 不导入 hub、runner、server、web，`main_tasks` 在 query 中按函数内导入，避免新增模块级环。hub.py 从 1726 行降到 1359 行。
+- Kiro Worker `20261222-192720-kiro-52b029` 完成迁移和 11 项测试后在全量回归阶段超时（见 KB-021）。主控接手修正 patrol 的错误导入，补 [8 项契约测试](tests/test_task_query_contracts.py)：主控链上各查询前后记录不变、移交后旧主控被拒、未回指的移交不生效、会话互斥、归档可逆、续跑链只计一次交付、目录链接拒绝。test_workflow_ui、test_changes 仅把替换目标改到 `tasks.query`。
+- 百炼审查 `20261223-094347-claude-ded0e7` 结论无阻塞，采纳 5 条建议：修正失效替换点、解除导入环、收窄豁免范围、常量单一来源、AST 检查改用绝对路径。
+- 已知偏差：主控详情经 `plan.view` 刷新 `tasks/<链>/plan/` 派生文件，属基线既有行为，测试中单独豁免。改为纯读需调整计划修复语义，留到 D1 状态治理处理。
+- Python 全量 725 项、Node 53 项通过。回退只需撤销本批提交，数据格式未变。

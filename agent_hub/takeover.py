@@ -3,6 +3,9 @@ import json
 from pathlib import Path
 
 from . import hub, intervention, recovery, routing
+from .tasks import ownership
+from .tasks import query
+from .tasks import repository
 
 
 def session(directory, meta):
@@ -21,9 +24,9 @@ def check_workspace(root, cwd, git_root):
     """同一工作区重新派发也不能绕开失联的写入者。"""
     from .runner_guard import ensure_released
     for directory in root.iterdir():
-        if not directory.is_dir() or not hub.TASK_ID_RE.fullmatch(directory.name):
+        if not directory.is_dir() or not repository.TASK_ID_RE.fullmatch(directory.name):
             continue
-        meta = hub._safe_meta(directory)
+        meta = ownership.safe_meta(directory)
         # 升级前的失联记录不支持接管，但不能永久阻塞该目录的新任务。
         if "runner_guard_version" not in meta and not (directory / "runner-groups.json").exists():
             continue
@@ -32,17 +35,17 @@ def check_workspace(root, cwd, git_root):
         prior = Path(meta["cwd"])
         if (cwd.is_relative_to(prior) or prior.is_relative_to(cwd)
                 or (git_root and meta.get("git_root") == str(git_root))):
-            if hub._status(directory)["status"] == "lost":
+            if query.status(directory)["status"] == "lost":
                 ensure_released(directory)
 
 
 def prepare(directory, settings, batch, scope):
     from . import main_detail, runner_guard, live_decisions
-    meta = hub._read_meta(directory)
+    meta = query.read_meta(directory)
     owner = directory.name
     main = meta.get("main_id") or owner
     row = main_detail.find(settings, main)
-    if not routing.lead(meta) or row["current_id"] != owner or hub._handover_target(directory):
+    if not routing.lead(meta) or row["current_id"] != owner or ownership.handover_target(directory):
         raise hub.HubError("主控已变更或已接管，不能重复继续")
     if (directory / "cancel_requested").exists():
         raise hub.HubError("主控已取消，不能接管")
@@ -53,7 +56,7 @@ def prepare(directory, settings, batch, scope):
         path = directory.parent / tid
         if attempt["status"] == "running":
             raise hub.HubError("还有执行或审查正在运行，不能接管")
-        if tid in children or hub._safe_meta(path).get("review_of") == owner:
+        if tid in children or ownership.safe_meta(path).get("review_of") == owner:
             if attempt["status"] in ("cancelled", "timeout") or (path / "cancel_requested").exists():
                 raise hub.HubError("子任务或审查已取消或超时，不能接管")
             if attempt["status"] == "lost":
@@ -75,7 +78,7 @@ def prepare(directory, settings, batch, scope):
     if scope is not None:
         scope = {k: v for k, v in scope.items() if k not in denied}
     evidence = [{"task_id": tid, "unit_id": m.get("unit_id"), "worker": m.get("worker"),
-                 "status": hub._status(directory.parent / tid)["status"]} for tid, m in children.items()]
+                 "status": query.status(directory.parent / tid)["status"]} for tid, m in children.items()]
     hint = ("原 Runner 异常退出，已接管原会话。先用 get_task 核对下列子任务，保留已完成成果，"
             "不要重复派发。已确认答复无需再询问，ask 和 reject 不授权执行。完成后重新测试和终审。\n"
             + json.dumps({"children": evidence, "answers": intervention.received(settings, meta)}, ensure_ascii=False))

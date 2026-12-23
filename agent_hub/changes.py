@@ -5,6 +5,9 @@ import secrets
 import time
 
 from . import config, hub, main_detail, intervention
+from .tasks import ownership
+from .tasks import query
+from .tasks import repository
 
 CHANGE_PENDING = "pending"
 CHANGE_CONFIRMED = "confirmed"
@@ -15,7 +18,7 @@ class ChangeError(hub.HubError):
 
 
 def _changes_file(settings, main_id):
-    if not hub.TASK_ID_RE.fullmatch(main_id):
+    if not repository.TASK_ID_RE.fullmatch(main_id):
         raise ChangeError("主任务编号无效")
     return settings.home / "changes" / main_id / "changes.json"
 
@@ -50,7 +53,7 @@ def _active(settings, main):
 
 def _impact(row, directory, text):
     from .acceptance import normalize, AcceptanceError
-    meta = hub._safe_meta(directory)
+    meta = ownership.safe_meta(directory)
     items = (meta.get("acceptance") or {}).get("items", [])
     try:
         proposed = normalize([i["text"] for i in items] + [text])
@@ -62,11 +65,11 @@ def _impact(row, directory, text):
     for a in reversed(row.get("attempts", [])):
         if a["role"] != "lead":
             continue
-        last = hub._status(directory.parent / a["task_id"]).get("acceptance")
+        last = query.status(directory.parent / a["task_id"]).get("acceptance")
         if last:
             done = {i["id"] for i in last["items"] if i.get("passed") and i.get("evidence")}
             break
-    for i in (hub._status(directory).get("acceptance") or {}).get("items", []):
+    for i in (query.status(directory).get("acceptance") or {}).get("items", []):
         if i.get("passed") and i.get("evidence"):
             done.add(i["id"])
     def mentioned(key):
@@ -92,7 +95,7 @@ def append_requirement(main_id, requirement_text, reason, settings):
         if any(c.get("delivery") in ("queued","failed") for c in data["changes"]):
             raise ChangeError("已有确认的需求等待续接")
         impact = _impact(row, directory, text)
-        meta = hub._safe_meta(directory)
+        meta = ownership.safe_meta(directory)
         original = meta.get("original_prompt") or meta.get("prompt") or row.get("prompt", "")
         affected = set(impact["affected_units"])
         plan_diff = ["~ 复核 " + u["unit_id"] + " " + str(u.get("title") or "")
@@ -174,7 +177,7 @@ def deliver(settings, main, tid, *, retry_id=None):
                 continue
             elif main_detail.find(settings, main)["current_id"] != tid:
                 return
-            meta = hub._safe_meta(hub.task_path(tid, settings))
+            meta = ownership.safe_meta(hub.task_path(tid, settings))
             checks = [i["text"] for i in (meta.get("acceptance") or {}).get("items", [])]
             extra = f"已确认的追加需求 v{item['version']}：{item['requirement_text']}\n变更原因：{item['reason']}"
             try:

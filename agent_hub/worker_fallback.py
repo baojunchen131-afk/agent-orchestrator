@@ -2,6 +2,7 @@
 import os
 
 from . import hub
+from .tasks import query
 
 
 def replacement(task_id, result, settings):
@@ -11,11 +12,11 @@ def replacement(task_id, result, settings):
         return None
     meta = hub.check_owner(task_id, owner, settings)
     parent = hub.task_path(owner, settings)
-    lead = hub._read_meta(parent)
+    lead = query.read_meta(parent)
     if (meta.get("requested") not in ("auto", "random") or meta.get("retry_of")
             or lead.get("preferred_worker", "auto") not in ("auto", "random") or lead.get("saver")
             or lead.get("recovery") is not None or result.get("retry_pause")
-            or hub._status(parent)["status"] != "running"):
+            or query.status(parent)["status"] != "running"):
         return None
     for tid, other in hub.owned_children(owner, parent.parent).items():
         if other.get("retry_of") == task_id:

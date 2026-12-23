@@ -166,8 +166,9 @@ def _build(settings, monkeypatch, review_result, state="completed"):
                          {"task_id": "R", "role": "review", "worker": "codex", "status": "succeeded"}])
     results = {"L2": {"validation": "passed"}, "R": review_result}
     monkeypatch.setattr(main_detail, "find", lambda s, mid: dict(row))
-    monkeypatch.setattr(hub, "_safe_meta", lambda p: {"worker": "codex"})
-    monkeypatch.setattr(hub, "_status", lambda p: results[p.name])
+    from agent_hub.tasks import query
+    monkeypatch.setattr(query, "safe_meta", lambda p: {"worker": "codex"})
+    monkeypatch.setattr(query, "status", lambda p: results[p.name])
     monkeypatch.setattr(intervention, "view", lambda r, s: ([], []))
     monkeypatch.setattr(timeline, "build", lambda r, s: [])
     monkeypatch.setattr(main_detail, "_plan", lambda *a: None)

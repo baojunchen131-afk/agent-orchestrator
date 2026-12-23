@@ -4,6 +4,8 @@ import time
 
 import pytest
 
+from agent_hub.tasks import query
+
 from agent_hub import changes, hub, main_detail
 from agent_hub.config import Settings
 
@@ -108,7 +110,7 @@ def test_only_affected_acceptance_invalidated(settings, monkeypatch):
         }
 
     monkeypatch.setattr(main_detail, "find", mock_find)
-    monkeypatch.setattr(hub, "_status", lambda d: {"status": "running"})
+    monkeypatch.setattr(query, "status", lambda d: {"status": "running"})
     monkeypatch.setattr(hub, "task_path", lambda tid, s: s.home / "tasks" / tid)
 
     result = changes.append_requirement(main_id, "追加需求", "测试原因", settings)
@@ -186,7 +188,7 @@ def test_preserved_items_remain(settings, monkeypatch):
         }
 
     monkeypatch.setattr(main_detail, "find", mock_find)
-    monkeypatch.setattr(hub, "_status", lambda d: {
+    monkeypatch.setattr(query, "status", lambda d: {
         "status": "succeeded",
         "acceptance": {"version": 1, "items": [
             {"id": "A1", "passed": True, "evidence": "证据"},
