@@ -1,0 +1,2251 @@
+{
+ "err-acceptance-type": {
+  "error": "acceptance 必须是字符串数组",
+  "launched": 0
+ },
+ "err-acceptance-worker": {
+  "error": "验收清单只能在网页或 API 新派发主控时提供，续跑请用 continue_task 显式修订",
+  "launched": 0
+ },
+ "err-cwd": {
+  "error": "工作目录 / 不在允许的范围内（允许: <TMP>/work）",
+  "launched": 0
+ },
+ "err-depends": {
+  "error": "只有新子任务可以指定依赖，重试自动继承",
+  "launched": 0
+ },
+ "err-digest": {
+  "error": "只允许独立审查流程指定原任务",
+  "launched": 0
+ },
+ "err-empty-prompt": {
+  "error": "prompt 不能为空",
+  "launched": 0
+ },
+ "err-kiro-model": {
+  "error": "Kiro 的模型在配置页设置，不支持按任务指定",
+  "launched": 0
+ },
+ "err-mcp-kiro": {
+  "error": "未知 worker: kiro，执行模式请用 kiro-worker",
+  "launched": 0
+ },
+ "err-optional": {
+  "error": "只有子任务可设置 optional 或 retry_of",
+  "launched": 0
+ },
+ "err-planner": {
+  "error": "规划者只能是 none、auto、codex 或 claude-bailian（只读规划）",
+  "launched": 0
+ },
+ "err-planner-worker": {
+  "error": "规划者只用于网页或 API 新派发的主控任务",
+  "launched": 0
+ },
+ "err-preferred": {
+  "error": "无效的执行者",
+  "launched": 0
+ },
+ "err-retries": {
+  "error": "超时恢复次数必须是 0、1 或 2",
+  "launched": 0
+ },
+ "err-review-of": {
+  "error": "只允许独立审查流程指定原任务",
+  "launched": 0
+ },
+ "err-review-source": {
+  "error": "裁判必须关联原任务",
+  "launched": 0
+ },
+ "err-reviewer": {
+  "error": "审查员或成本模式不合法",
+  "launched": 0
+ },
+ "err-role-type": {
+  "error": "角色必须是字符串",
+  "launched": 0
+ },
+ "err-saver-mcp": {
+  "error": "极致省额模式仅支持网页或 API 派发",
+  "launched": 0
+ },
+ "err-saver-worker": {
+  "error": "极致省额模式需要主控任务",
+  "launched": 0
+ },
+ "err-schedule-key": {
+  "error": "schedule_key 只能用于主控通过 MCP 派发的子任务",
+  "launched": 0
+ },
+ "err-schedule-type": {
+  "error": "schedule_key 必须是字符串",
+  "launched": 0
+ },
+ "err-stage": {
+  "error": "规划阶段参数只供 Hub 内部使用",
+  "launched": 0
+ },
+ "err-template": {
+  "error": "无效的任务模板",
+  "launched": 0
+ },
+ "err-template-name": {
+  "error": "无效的任务模板",
+  "launched": 0
+ },
+ "err-timeout": {
+  "error": "timeout_s 必须在 1 到 7200 之间",
+  "launched": 0
+ },
+ "err-unknown-worker": {
+  "error": "未知 worker: other，可选值: kiro, dsh, codex, workbuddy, claude",
+  "launched": 0
+ },
+ "mcp-auto": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     ".kiro",
+     "meta.json"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/homes/mcp-auto/tasks/<T0>/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": null,
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "目标项目目录：<TMP>/work\n请在目标目录执行，禁止派发。\n实现 hello"
+     ],
+     "budget": null,
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "auto",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "worker",
+     "route_reason": "编码优先 Kiro",
+     "run_dir": "<TMP>/homes/mcp-auto/tasks/<T0>",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "mcp",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 0,
+     "timeout_s": 1800,
+     "unit_id": "<T0>",
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "worker",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "mcp-dsh": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": null,
+     "agent_root": null,
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_worker.py",
+      "--profile",
+      "headless",
+      "--json",
+      "实现 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+     ],
+     "budget": null,
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "dsh",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "worker",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/work",
+     "runner_guard_version": 1,
+     "sandboxed": null,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "mcp",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 0,
+     "timeout_s": 1800,
+     "unit_id": "<T0>",
+     "worker": "dsh"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "worker",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "dsh"
+  }
+ },
+ "mcp-kiro-worker": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     ".kiro",
+     "meta.json"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/homes/mcp-kiro-worker/tasks/<T0>/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": null,
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "目标项目目录：<TMP>/work\n请在目标目录执行，禁止派发。\n实现 hello"
+     ],
+     "budget": null,
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "kiro-worker",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "worker",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/homes/mcp-kiro-worker/tasks/<T0>",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "mcp",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 0,
+     "timeout_s": 1800,
+     "unit_id": "<T0>",
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "worker",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "plan-auto": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "stdin.txt"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": null,
+     "agent_root": null,
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_codex.py",
+      "exec",
+      "--json",
+      "--sandbox",
+      "read-only",
+      "--skip-git-repo-check",
+      "-"
+     ],
+     "budget": null,
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "codex",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "claude",
+     "role": "planner",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/work",
+     "runner_guard_version": 1,
+     "sandboxed": null,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": {
+      "economy": false,
+      "preferred_worker": "auto",
+      "reviewer": "claude",
+      "route_reason": "手动选择",
+      "timeout_s": 1800,
+      "worker": "kiro"
+     },
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 0,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "codex"
+    },
+    "stdin": "你是 Agent Hub 规划者，只负责规划。目标项目目录：<TMP>/work。\n只读：可以阅读文件和 Git 记录，不修改、不创建任何文件，不运行会写文件的命令，不派发任务，不提交。\n规划完成后直接结束。Hub 随后启动监工 Kiro 按计划调度执行者 自动选择，最后由裁判 claude-bailian 独立终审。\n每一步都要写出可执行的验收命令或可检查的结果。最后输出且只在最后输出一个 ```json 代码块，格式：\n{\"summary\": \"一句话方案\", \"steps\": [{\"id\": \"S1\", \"title\": \"要做的事\", \"owner\": \"auto|dsh|codex|workbuddy|claude\", \"files\": [\"相对路径\"], \"depends_on\": [], \"acceptance\": \"验收命令或检查方法\"}], \"acceptance\": [\"整体验收命令\"], \"risks\": [\"风险或需要用户决定的事项\"]}\n\n用户任务：\n实现 hello\n"
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "planner",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "codex"
+  }
+ },
+ "plan-bailian": {
+  "error": "没有可用的不同家族审查模型，请检查审查命令和模型设置",
+  "launched": 0
+ },
+ "plan-codex-acceptance": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "stdin.txt"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": null,
+     "agent_root": null,
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_codex.py",
+      "exec",
+      "--json",
+      "--sandbox",
+      "read-only",
+      "--skip-git-repo-check",
+      "-"
+     ],
+     "budget": null,
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "codex",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "claude",
+     "role": "planner",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/work",
+     "runner_guard_version": 1,
+     "sandboxed": null,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": {
+      "acceptance": {
+       "items": [
+        {
+         "id": "A1",
+         "text": "A 完成"
+        }
+       ],
+       "reason": "",
+       "version": 1
+      },
+      "economy": false,
+      "preferred_worker": "auto",
+      "reviewer": "claude",
+      "route_reason": "手动选择",
+      "timeout_s": 1800,
+      "worker": "kiro"
+     },
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 0,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "codex"
+    },
+    "stdin": "你是 Agent Hub 规划者，只负责规划。目标项目目录：<TMP>/work。\n只读：可以阅读文件和 Git 记录，不修改、不创建任何文件，不运行会写文件的命令，不派发任务，不提交。\n规划完成后直接结束。Hub 随后启动监工 Kiro 按计划调度执行者 自动选择，最后由裁判 claude-bailian 独立终审。\n每一步都要写出可执行的验收命令或可检查的结果。最后输出且只在最后输出一个 ```json 代码块，格式：\n{\"summary\": \"一句话方案\", \"steps\": [{\"id\": \"S1\", \"title\": \"要做的事\", \"owner\": \"auto|dsh|codex|workbuddy|claude\", \"files\": [\"相对路径\"], \"depends_on\": [], \"acceptance\": \"验收命令或检查方法\"}], \"acceptance\": [\"整体验收命令\"], \"risks\": [\"风险或需要用户决定的事项\"]}\n\n用户任务：\n实现 hello\n\n用户验收清单（第 1 版，Hub 已冻结，不能自行删减或放宽）：\n- A1：A 完成\n执行计划不得删减或放宽上述清单。\n"
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "planner",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "codex"
+  }
+ },
+ "web-acceptance": {
+  "agents": [
+   "orchestrator-<T0>.json",
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan"
+    ],
+    "meta": {
+     "acceptance": {
+      "items": [
+       {
+        "id": "A1",
+        "text": "输出 hello"
+       },
+       {
+        "id": "A2",
+        "text": "测试通过"
+       }
+      ],
+      "reason": "",
+      "version": 1
+     },
+     "adopts": null,
+     "agent_file": "<TMP>/ws/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "【agent-hub 任务 <T0>】\n目标项目目录：<TMP>/work\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。\n\n用户验收清单（第 1 版，Hub 已冻结，不能自行删减或放宽）：\n- A1：输出 hello\n- A2：测试通过\n本轮结束前逐项重新取证，不要沿用以前轮次的结论。在输出最末尾单独输出一个 ```hub_acceptance JSON 代码块，覆盖清单中的每一项：{\"items\": [{\"id\": \"A1\", \"passed\": true, \"evidence\": \"本轮实际运行的命令及输出摘要或可检查的文件位置\"}]}。任何一项未通过或缺少证据时 Hub 不会判定完成。\n派发编码子任务时使用 worker=auto，由 Hub 按用户的执行策略分配。\n"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "kiro",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "lead",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/ws",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "web-auto-lead": {
+  "agents": [
+   "orchestrator-<T0>.json",
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/ws/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "【agent-hub 任务 <T0>】\n目标项目目录：<TMP>/work\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。\n派发编码子任务时使用 worker=auto，由 Hub 按用户的执行策略分配。\n"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "auto",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "lead",
+     "route_reason": "代码任务优先 Kiro",
+     "run_dir": "<TMP>/ws",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "web-auto-worker": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     ".kiro",
+     "meta.json"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/homes/web-auto-worker/tasks/<T0>/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": null,
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "目标项目目录：<TMP>/work\n请在目标目录执行，禁止派发。\n实现 hello"
+     ],
+     "budget": null,
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "auto-worker",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "worker",
+     "route_reason": "编码优先 Kiro",
+     "run_dir": "<TMP>/homes/web-auto-worker/tasks/<T0>",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": "<T0>",
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "worker",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "web-bailian-lead": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan",
+     "stdin.txt"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": null,
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_claude.py",
+      "-p",
+      "--output-format",
+      "json",
+      "--permission-mode",
+      "dontAsk",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{\"mcpServers\": {\"agent_hub\": {\"command\": \"<PY>\", \"args\": [\"-m\", \"agent_hub.server\"], \"cwd\": \"<REPO>\", \"env\": {\"AGENT_HUB_PARENT_TASK\": \"<T0>\", \"AGENT_HUB_HOME\": \"<TMP>/homes/web-bailian-lead\"}}}}",
+      "--tools",
+      "Read,Glob,Grep,Edit,Write,mcp__agent_hub__delegate_task,mcp__agent_hub__get_task,mcp__agent_hub__wait_task,mcp__agent_hub__release_worktree,mcp__agent_hub__decision_exchange,mcp__agent_hub__schedule_tasks",
+      "--allowedTools",
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit",
+      "Write",
+      "mcp__agent_hub__delegate_task",
+      "mcp__agent_hub__get_task",
+      "mcp__agent_hub__wait_task",
+      "mcp__agent_hub__release_worktree",
+      "mcp__agent_hub__decision_exchange",
+      "mcp__agent_hub__schedule_tasks",
+      "--model",
+      "qwen4-max"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "qwen4-max",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "claude-lead",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "lead",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/work",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "claude"
+    },
+    "stdin": "你是 Agent Hub 主控。任务复杂时使用 agent_hub 的 delegate_task 拆解派发，worker 可用 auto，cwd 传目标目录，隔离并行使用 isolate=true。用 wait_task 等待结果。优先让子任务只读分析，检查实际结果后在主目录整合，释放干净的子工作树。不得隐藏未完成的工作，报告格式为 ## 结论、## 验收、## 需要用户决定的事项（无则写无）。\n仅在 <TMP>/work 内操作。没有 shell 权限，不提交、不推送。\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。"
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "qwen4-max",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "claude"
+  }
+ },
+ "web-codex-lead": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan",
+     "stdin.txt"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": null,
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_codex.py",
+      "exec",
+      "--json",
+      "-c",
+      "mcp_servers.agent_hub={command=\"<PY>\",args=[\"-m\",\"agent_hub.server\"],cwd=\"<REPO>\",env={AGENT_HUB_PARENT_TASK=\"<T0>\",AGENT_HUB_HOME=\"<TMP>/homes/web-codex-lead\"},startup_timeout_sec=30,enabled_tools=[\"delegate_task\", \"wait_task\", \"get_task\", \"release_worktree\", \"decision_exchange\", \"schedule_tasks\"],tools={delegate_task={approval_mode=\"approve\"},wait_task={approval_mode=\"approve\"},get_task={approval_mode=\"approve\"},release_worktree={approval_mode=\"approve\"},decision_exchange={approval_mode=\"approve\"},schedule_tasks={approval_mode=\"approve\"}}}",
+      "--sandbox",
+      "workspace-write",
+      "-"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "codex-lead",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "lead",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/work",
+     "runner_guard_version": 1,
+     "sandboxed": null,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "codex"
+    },
+    "stdin": "你是 Agent Hub 主控。唯一目标项目为 <TMP>/work。只在这个目录内操作。小任务直接完成。独立子任务通过 agent_hub 的 delegate_task 派发，worker=auto 自动路由，用户点名时按指定 worker。cwd 传当前项目绝对路径。同仓并行时每个任务 isolate=true，提示词用相对路径。等待所有 wait_task 结束，检查返回的 cwd 的 diff 和新文件。默认不提交。优先让并行子任务只读分析，在主目录整合建议并测试，释放干净的子工作树。未经授权不执行 Git 提交，未整合、未验证或失败时明确报告，不能声称交付。禁止推送。不要自行发起审查，Hub 会独立审查。完成后用 ## 结论、## 验收、## 需要用户决定的事项（没有写无）汇报。\n用户任务：\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。"
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "codex"
+  }
+ },
+ "web-codex-worker": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "stdin.txt"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": null,
+     "agent_root": null,
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_codex.py",
+      "exec",
+      "--json",
+      "--sandbox",
+      "workspace-write",
+      "-"
+     ],
+     "budget": null,
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "codex",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "worker",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/work",
+     "runner_guard_version": 1,
+     "sandboxed": null,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": "<T0>",
+     "worker": "codex"
+    },
+    "stdin": "实现 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "worker",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "codex"
+  }
+ },
+ "web-dsh": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": null,
+     "agent_root": null,
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_worker.py",
+      "--profile",
+      "headless",
+      "--json",
+      "实现 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+     ],
+     "budget": null,
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "dsh",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "worker",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/work",
+     "runner_guard_version": 1,
+     "sandboxed": null,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": "<T0>",
+     "worker": "dsh"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "worker",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "dsh"
+  }
+ },
+ "web-economy-codex": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan",
+     "stdin.txt"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": null,
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_codex.py",
+      "exec",
+      "--json",
+      "-c",
+      "mcp_servers.agent_hub={command=\"<PY>\",args=[\"-m\",\"agent_hub.server\"],cwd=\"<REPO>\",env={AGENT_HUB_PARENT_TASK=\"<T0>\",AGENT_HUB_HOME=\"<TMP>/homes/web-economy-codex\"},startup_timeout_sec=30,enabled_tools=[\"delegate_task\", \"wait_task\", \"get_task\", \"release_worktree\", \"decision_exchange\", \"schedule_tasks\"],tools={delegate_task={approval_mode=\"approve\"},wait_task={approval_mode=\"approve\"},get_task={approval_mode=\"approve\"},release_worktree={approval_mode=\"approve\"},decision_exchange={approval_mode=\"approve\"},schedule_tasks={approval_mode=\"approve\"}}}",
+      "--sandbox",
+      "workspace-write",
+      "-c",
+      "model_reasoning_effort=\"low\"",
+      "-"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": true,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "codex-lead",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "lead",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/work",
+     "runner_guard_version": 1,
+     "sandboxed": null,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "codex"
+    },
+    "stdin": "你是 Agent Hub 主控。唯一目标项目为 <TMP>/work。只在这个目录内操作。小任务直接完成。独立子任务通过 agent_hub 的 delegate_task 派发，worker=auto 自动路由，用户点名时按指定 worker。cwd 传当前项目绝对路径。同仓并行时每个任务 isolate=true，提示词用相对路径。等待所有 wait_task 结束，检查返回的 cwd 的 diff 和新文件。默认不提交。优先让并行子任务只读分析，在主目录整合建议并测试，释放干净的子工作树。未经授权不执行 Git 提交，未整合、未验证或失败时明确报告，不能声称交付。禁止推送。不要自行发起审查，Hub 会独立审查。完成后用 ## 结论、## 验收、## 需要用户决定的事项（没有写无）汇报。节省模式，优先本地完成，整条任务链最多两次子任务派发。\n用户任务：\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。"
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "codex"
+  }
+ },
+ "web-kiro-lead": {
+  "agents": [
+   "orchestrator-<T0>.json",
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/ws/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "【agent-hub 任务 <T0>】\n目标项目目录：<TMP>/work\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。\n派发编码子任务时使用 worker=auto，由 Hub 按用户的执行策略分配。\n"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "kiro",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "lead",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/ws",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "web-kiro-worker": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     ".kiro",
+     "meta.json"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/homes/web-kiro-worker/tasks/<T0>/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": null,
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "目标项目目录：<TMP>/work\n请在目标目录执行，禁止派发。\n实现 hello"
+     ],
+     "budget": null,
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "kiro-worker",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "worker",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/homes/web-kiro-worker/tasks/<T0>",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": "<T0>",
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "worker",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "web-preferred-dsh": {
+  "agents": [
+   "orchestrator-<T0>.json",
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/ws/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "【agent-hub 任务 <T0>】\n目标项目目录：<TMP>/work\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n用户指定执行者 dsh，派发时只选它。\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。\n"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "dsh",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "kiro",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "lead",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/ws",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "web-preferred-kiro": {
+  "agents": [
+   "orchestrator-<T0>.json",
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/ws/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "【agent-hub 任务 <T0>】\n目标项目目录：<TMP>/work\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n用户指定执行者 kiro-worker，派发时只选它。\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。\n"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "kiro",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "auto",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "lead",
+     "route_reason": "代码任务优先 Kiro",
+     "run_dir": "<TMP>/ws",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "web-random-lead": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan",
+     "stdin.txt"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": null,
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_claude.py",
+      "-p",
+      "--output-format",
+      "json",
+      "--permission-mode",
+      "dontAsk",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{\"mcpServers\": {\"agent_hub\": {\"command\": \"<PY>\", \"args\": [\"-m\", \"agent_hub.server\"], \"cwd\": \"<REPO>\", \"env\": {\"AGENT_HUB_PARENT_TASK\": \"<T0>\", \"AGENT_HUB_HOME\": \"<TMP>/homes/web-random-lead\"}}}}",
+      "--tools",
+      "Read,Glob,Grep,Edit,Write,mcp__agent_hub__delegate_task,mcp__agent_hub__get_task,mcp__agent_hub__wait_task,mcp__agent_hub__release_worktree,mcp__agent_hub__decision_exchange,mcp__agent_hub__schedule_tasks",
+      "--allowedTools",
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit",
+      "Write",
+      "mcp__agent_hub__delegate_task",
+      "mcp__agent_hub__get_task",
+      "mcp__agent_hub__wait_task",
+      "mcp__agent_hub__release_worktree",
+      "mcp__agent_hub__decision_exchange",
+      "mcp__agent_hub__schedule_tasks",
+      "--model",
+      "qwen4-max"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "qwen4-max",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "random",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "lead",
+     "route_reason": "随机选择 claude（候选 kiro、claude）",
+     "run_dir": "<TMP>/work",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "claude"
+    },
+    "stdin": "你是 Agent Hub 主控。任务复杂时使用 agent_hub 的 delegate_task 拆解派发，worker 可用 auto，cwd 传目标目录，隔离并行使用 isolate=true。用 wait_task 等待结果。优先让子任务只读分析，检查实际结果后在主目录整合，释放干净的子工作树。不得隐藏未完成的工作，报告格式为 ## 结论、## 验收、## 需要用户决定的事项（无则写无）。\n仅在 <TMP>/work 内操作。没有 shell 权限，不提交、不推送。\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。"
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "qwen4-max",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "claude"
+  }
+ },
+ "web-random-worker": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "stdin.txt"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": null,
+     "agent_root": null,
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_worker.py",
+      "-p",
+      "--output-format",
+      "json",
+      "--permission-mode",
+      "acceptEdits"
+     ],
+     "budget": null,
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "random-worker",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "worker",
+     "route_reason": "随机选择 workbuddy（候选 kiro、claude、dsh、workbuddy）",
+     "run_dir": "<TMP>/work",
+     "runner_guard_version": 1,
+     "sandboxed": null,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": "<T0>",
+     "worker": "workbuddy"
+    },
+    "stdin": "实现 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "worker",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "workbuddy"
+  }
+ },
+ "web-saver": {
+  "agents": [
+   "orchestrator-<T0>.json",
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/ws/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "【agent-hub 任务 <T0>】\n目标项目目录：<TMP>/work\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n用户指定执行者 kiro-worker，派发时只选它。\n极致省额模式：锁定 Kiro 主控执行、百炼终审，禁止隐式调用 Codex。\n遇到问题先查本地知识库，普通问题自行处理，审批要求不变。\n连续三次失败时暂停，提供可复制的 Codex 交接摘要（包含任务 ID、当前进度、剩余工作）。\n\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。\n"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "kiro",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "kiro",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "claude",
+     "role": "lead",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/ws",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": true,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "web-template": {
+  "agents": [
+   "orchestrator-<T0>.json",
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/ws/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "【agent-hub 任务 <T0>】\n目标项目目录：<TMP>/work\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。\n派发编码子任务时使用 worker=auto，由 Hub 按用户的执行策略分配。\n"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "kiro",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "lead",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/ws",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": "daily-coding",
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "web-timeout-retries": {
+  "agents": [
+   "orchestrator-<T0>.json",
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/ws/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "【agent-hub 任务 <T0>】\n目标项目目录：<TMP>/work\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。\n派发编码子任务时使用 worker=auto，由 Hub 按用户的执行策略分配。\n"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "kiro",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "lead",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/ws",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 0,
+     "timeout_s": 120,
+     "unit_id": null,
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 120,
+   "worker": "kiro"
+  }
+ },
+ "web-workbuddy": {
+  "agents": [
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "stdin.txt"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": null,
+     "agent_root": null,
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_worker.py",
+      "-p",
+      "--output-format",
+      "json",
+      "--permission-mode",
+      "acceptEdits"
+     ],
+     "budget": null,
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "auto",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "workbuddy",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "auto",
+     "role": "worker",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/work",
+     "runner_guard_version": 1,
+     "sandboxed": null,
+     "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": null,
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": "<T0>",
+     "worker": "workbuddy"
+    },
+    "stdin": "实现 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "worker",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "workbuddy"
+  }
+ }
+}
