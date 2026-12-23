@@ -78,3 +78,18 @@ def test_stop_group_returns_quickly_when_group_exits(monkeypatch):
     started = time.monotonic()
     runner.stop_group(proc)
     assert not _group_alive(proc.pid) and time.monotonic() - started < 2
+
+
+def test_stop_group_tolerates_eperm(monkeypatch):
+    """KB-022：macOS 对只剩僵尸进程的组发信号返回 EPERM，不能抛出到取消信号处理器之外。"""
+    monkeypatch.setattr(runner, "KILL_GRACE_S", 3)
+    real = os.killpg
+
+    def killpg(pgid, sig):
+        real(pgid, sig)
+        if sig != 0:
+            raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(runner.os, "killpg", killpg)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+    runner.stop_group(proc)
+    assert proc.returncode is not None and not _group_alive(proc.pid)

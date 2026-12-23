@@ -27,6 +27,7 @@
 | [KB-019](entries/KB-019-isolated-recheck.md) | 修正隔离文件后续跑仍显示未合入 | 已确认 | 已修复 | 隔离, 续跑, 进度, 未合入 |
 | [KB-020](entries/KB-020-timeout-recovery.md) | 主控超时后没有重试 | 已确认 | 已增加有限恢复 | timeout, 超时, Kiro, 续跑, retry_pause |
 | [KB-021](entries/KB-021-timeout-group-race.md) | 超时停止后立即判定原进程组仍在运行 | 已确认 | 已修复 | 超时恢复, retry_pause, 进程组, stop_group |
+| [KB-022](entries/KB-022-cancel-handler-eperm.md) | 取消任务时 Runner 意外退出，任务没有结果 | 已确认 | 已修复 | cancel, PermissionError, killpg, 信号处理器 |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 

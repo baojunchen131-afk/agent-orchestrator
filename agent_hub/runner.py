@@ -36,6 +36,8 @@ def stop_group(proc: subprocess.Popen) -> None:
             os.killpg(proc.pid, sig)
         except ProcessLookupError:
             return
+        except PermissionError:
+            pass  # macOS：组内只剩未回收的僵尸进程时返回 EPERM，等组长回收后再判断（KB-022）
         if _group_exited(proc, time.monotonic() + wait):
             return
 
@@ -87,7 +89,10 @@ def run(task_dir: Path) -> int:
         nonlocal cancelled
         cancelled = True
         if proc is not None:
-            stop_group(proc)
+            try:
+                stop_group(proc)
+            except OSError:
+                pass  # 处理器内抛出的异常会打断主流程、丢失结果（KB-022）；主流程按 cancelled 标记继续收尾
 
     # 先装好处理器再写 pid：hub 只有读到 pid 才会发取消信号，这样信号不会落在空窗期
     signal.signal(signal.SIGTERM, on_cancel)
