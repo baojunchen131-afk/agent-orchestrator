@@ -1,5 +1,6 @@
 """派发锁内校验显式依赖。按逻辑子任务的当前执行判断，沿传递前置检查。"""
 from . import hub
+from .errors import ApprovalDenied
 from .tasks import ownership
 from .tasks import query
 
@@ -40,9 +41,9 @@ def check(settings, owner, parent, depends_on, unit=None, row=None, allowed=None
         if current is None:
             raise hub.HubError(f"依赖任务 {dep} 不存在或不属于当前主任务")
         if dep in waiting:
-            raise hub.HubError(f"依赖任务 {dep} 有待确认的人工决策")
+            raise ApprovalDenied(f"依赖任务 {dep} 有待确认的人工决策")
         if dep in denied:
-            raise hub.HubError(f"依赖任务 {dep} 被用户拒绝或要求追问")
+            raise ApprovalDenied(f"依赖任务 {dep} 被用户拒绝或要求追问")
         if dep in allowed and current["task_id"] == allowed[dep]["retry_of"]:
             raise hub.HubError(f"依赖任务 {dep} 尚未恢复")
         result = query.status(hub.task_path(current["task_id"], settings))

@@ -1,5 +1,6 @@
 """人工答复后按逻辑子任务限制重派。范围来自服务端决策快照。"""
 from . import hub
+from .errors import ApprovalDenied
 from .tasks import ownership
 from .tasks import query
 from .tasks import repository
@@ -58,7 +59,7 @@ def check_retry(settings, owner, parent, retry, isolate, cwd):
     from . import intervention
     store = intervention._load(intervention._path(settings, row["main_id"]))
     if uid in store.get("denied_units", {}).get(owner, []):
-        raise hub.HubError("用户拒绝或要求追问，该子任务不能重派")
+        raise ApprovalDenied("用户拒绝或要求追问，该子任务不能重派")
     spec = allowed[uid]
     source = hub.task_path(retry, settings)
     meta = ownership.safe_meta(source)

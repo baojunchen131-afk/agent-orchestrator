@@ -16,6 +16,7 @@ ROLES = ("lead", "worker", "planner", "reviewer")
 
 class AgentError(HubError):
     """适配器相关错误的基类，保留 HubError 的 HTTP 与 MCP 映射。"""
+    kind = "agent"
 
 
 class AgentNotRegistered(AgentError):
@@ -23,7 +24,7 @@ class AgentNotRegistered(AgentError):
 
 
 class AgentUnavailable(AgentError):
-    pass
+    kind = "agent_unavailable"
 
 
 class RoleNotSupported(AgentError):
@@ -31,7 +32,7 @@ class RoleNotSupported(AgentError):
 
 
 class ModelNotSupported(AgentError):
-    pass
+    kind = "model"
 
 
 class ResumeNotSupported(AgentError):

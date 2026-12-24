@@ -19,7 +19,8 @@ from types import SimpleNamespace
 
 from .. import (acceptance as accept, agents, bailian, budgets, codex, integration, lifecycle, main_tasks, patrol, review, routing,
                 sandbox, snapshot, stages, workspace)
-from ..errors import HubError
+from ..errors import (BudgetExceeded, CapacityExceeded, HubError, InvalidRequest, LaunchFailed,  # noqa: F401
+                      WorkspaceConflict)
 from ..tasks import repository
 from ..tasks.ownership import HANDOVER
 
@@ -42,11 +43,11 @@ def deps_of(namespace: dict) -> SimpleNamespace:
 def reserve(ctx, deps) -> None:
     """锁内复核规划取消和并发名额，生成任务编号，核对续跑会话、决策批次、接管与移交对象。"""
     if ctx.planned and (deps.tasks_dir(ctx.settings) / ctx.planned["task_id"] / "cancel_requested").exists():
-        raise HubError("规划任务已取消，不再启动监工")
+        raise InvalidRequest("规划任务已取消，不再启动监工")
     if (ctx.controller or ctx.stage) and deps.running_count(ctx.settings, kiro=True, exclude=(ctx.planned or {}).get("task_id")) >= ctx.settings.max_kiro_running:
-        raise HubError(f"百炼 / Codex / Kiro 主控共享并发已达上限 {ctx.settings.max_kiro_running}，请等待已有任务结束")
+        raise CapacityExceeded(f"百炼 / Codex / Kiro 主控共享并发已达上限 {ctx.settings.max_kiro_running}，请等待已有任务结束")
     if not ctx.controller and not ctx.stage and not ctx.review_of and deps.running_count(ctx.settings, kiro=False) >= ctx.settings.max_running:
-        raise HubError(f"同时运行的百炼 / Codex / dsh / WorkBuddy 任务已达上限 {ctx.settings.max_running}，请等待已有任务结束")
+        raise CapacityExceeded(f"同时运行的百炼 / Codex / dsh / WorkBuddy 任务已达上限 {ctx.settings.max_running}，请等待已有任务结束")
     ctx.task_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{ctx.worker}-{secrets.token_hex(3)}"
     ctx.task_dir = deps.tasks_dir(ctx.settings) / ctx.task_id
     ctx.project = Path((ctx.continue_info or {}).get("project", ctx.workdir))
@@ -67,9 +68,9 @@ def reserve(ctx, deps) -> None:
         elif deps._status(ctx.prior_dir)["status"] == "lost":
             from .. import takeover
             if ctx.continue_info.get("decision_batch") and not ctx.continue_info.get("manual_retry"):
-                raise HubError("主控已丢失，请核对后手动重投")
+                raise InvalidRequest("主控已丢失，请核对后手动重投")
             if ctx.source != "web" or not ctx.controller:
-                raise HubError("丢失的主控仅允许人工接管")
+                raise InvalidRequest("丢失的主控仅允许人工接管")
             ctx.recovery_scope, ctx.takeover_hint = takeover.prepare(
                 ctx.prior_dir, ctx.settings, ctx.continue_info.get("decision_batch"), ctx.recovery_scope)
             ctx.adopts = ctx.prior_dir.name
@@ -92,7 +93,7 @@ def check_budget(ctx, deps) -> None:
                 started = deps._safe_meta(deps.tasks_dir(ctx.settings) / ctx.planned["task_id"]).get("created_at") if ctx.planned else None
                 ctx.chain_budget = budgets.snapshot(ctx.settings.home, ctx.project, started)
             except (OSError, ValueError) as exc:
-                raise HubError(f"预算配置无效: {exc}") from exc
+                raise BudgetExceeded(f"预算配置无效: {exc}") from exc
         if ctx.continue_info:
             # 手动续跑、决策续跑、接管、自动返工都不能越过整链耗时；自动返工按整链实际派出次数限额
             try:
@@ -102,12 +103,12 @@ def check_budget(ctx, deps) -> None:
                 else:
                     budgets.check_duration(ctx.chain_budget, ctx.economy, "续跑")
             except ValueError as exc:
-                raise HubError(str(exc)) from exc
+                raise BudgetExceeded(str(exc)) from exc
     elif ctx.review_of:
         try:
             budgets.check_duration(deps._safe_meta(deps.task_path(ctx.review_of, ctx.settings)).get("budget"), ctx.economy, "独立审查")
         except ValueError as exc:
-            raise HubError(str(exc)) from exc
+            raise BudgetExceeded(str(exc)) from exc
 
 
 def check_parent(ctx, deps) -> None:
@@ -119,18 +120,18 @@ def check_parent(ctx, deps) -> None:
             ctx.parent = deps._safe_meta(deps.task_path(ctx.parent_id, ctx.settings))
             ctx.timeout_retries = ctx.parent.get("timeout_retries", ctx.timeout_retries)
             if not routing.lead(ctx.parent):
-                raise HubError("缺少有效主控")
+                raise InvalidRequest("缺少有效主控")
             if (ctx.task_dir.parent / ctx.parent_id / "closing").exists():
-                raise HubError("主控正在退出")
+                raise InvalidRequest("主控正在退出")
             if (ctx.task_dir.parent / ctx.parent_id / "cancel_requested").exists():
-                raise HubError("主控已请求取消")
+                raise InvalidRequest("主控已请求取消")
             if (ctx.parent.get("takeover") or (ctx.task_dir.parent / ctx.parent_id / "resumes.json").exists()) and not ctx.retry_of:
                 # MCP 请求可能已经成功，但断线时主控没有收到 task_id。
                 for tid, child in deps.owned_children(ctx.parent_id, ctx.task_dir.parent).items():
                     child_cwd = ctx.parent["cwd"] if child.get("isolated_child") else child.get("cwd")
                     if (child_cwd == str(ctx.workdir) and child.get("prompt", "").strip() == ctx.prompt.strip()
                             and deps._status(ctx.task_dir.parent / tid)["status"] in ("running", "succeeded")):
-                        raise HubError(f"续接前已派发相同任务 {tid}，请用 get_task 或 wait_task 核对，不要重复派发")
+                        raise InvalidRequest(f"续接前已派发相同任务 {tid}，请用 get_task 或 wait_task 核对，不要重复派发")
             dependencies = []
             for dependency in ctx.depends_on or []:
                 prior_meta = deps.check_owner(dependency, ctx.parent_id, ctx.settings)
@@ -144,9 +145,9 @@ def check_parent(ctx, deps) -> None:
                 if deps.child_owner(deps._safe_meta(prior), deps.tasks_dir(ctx.settings)) == ctx.parent_id:
                     paused = deps._status(prior).get("retry_pause")
                     if paused:
-                        raise HubError(paused["reason"] + "，已暂停重试，请主控核对")
+                        raise InvalidRequest(paused["reason"] + "，已暂停重试，请主控核对")
                     if any(m.get("retry_of") == ctx.retry_of for m in deps.owned_children(ctx.parent_id, deps.tasks_dir(ctx.settings)).values()):
-                        raise HubError("请使用该子任务最新一次执行的 ID 重试")
+                        raise InvalidRequest("请使用该子任务最新一次执行的 ID 重试")
             ctx.retry_spec = recovery.check_retry(ctx.settings, ctx.parent_id, ctx.parent, ctx.retry_of, ctx.isolate, ctx.workdir)
             if ctx.retry_spec is not None:
                 ctx.optional = ctx.retry_spec["optional"]
@@ -155,7 +156,7 @@ def check_parent(ctx, deps) -> None:
                 previous_meta = deps._safe_meta(prior)
                 if (not previous_meta.get("parent_id") or deps.child_owner(previous_meta, deps.tasks_dir(ctx.settings)) != ctx.parent_id
                         or deps._status(prior)["status"] in ("running", "succeeded")):
-                    raise HubError("只能重试同一主控已失败的子任务")
+                    raise InvalidRequest("只能重试同一主控已失败的子任务")
                 ctx.optional = previous_meta.get("optional", False)
                 ctx.depends_on = previous_meta.get("depends_on", [])
                 dep_rules.check(ctx.settings, ctx.parent_id, ctx.parent, ctx.depends_on, previous_meta.get("unit_id") or ctx.retry_of)
@@ -164,7 +165,7 @@ def check_parent(ctx, deps) -> None:
                 count = sum(1 for d in repository.iter_task_dirs(ctx.settings.home / "tasks")
                             if deps._safe_meta(d).get("budget_root") == key)
                 if count >= 2:
-                    raise HubError("节省模式已派发两次，请主控自行完成剩余任务")
+                    raise BudgetExceeded("节省模式已派发两次，请主控自行完成剩余任务")
             if not ctx.review_of:
                 key = ctx.parent.get("agent_root") or ctx.parent_id
                 chain = [{"worker": m.get("worker"), "status": deps._status(d)["status"]} for d in repository.iter_task_dirs(ctx.settings.home / "tasks")
@@ -172,14 +173,14 @@ def check_parent(ctx, deps) -> None:
                 try:
                     budgets.check_dispatch(ctx.parent.get("budget"), ctx.economy, chain, ctx.worker)
                 except ValueError as exc:
-                    raise HubError(str(exc)) from exc
+                    raise BudgetExceeded(str(exc)) from exc
             if ctx.parent and deps._status(deps.task_path(ctx.parent_id, ctx.settings))["status"] != "running":
-                raise HubError("父任务已结束")
+                raise InvalidRequest("父任务已结束")
             if ctx.parent.get("project") != ctx.parent.get("cwd") and ctx.parent.get("project"):
                 if not ctx.workdir.is_relative_to(Path(ctx.parent["cwd"])):
-                    raise HubError("子任务必须在父任务独立工作树内执行")
+                    raise InvalidRequest("子任务必须在父任务独立工作树内执行")
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        raise HubError(f"无法准备工作区或验收配置: {exc}") from exc
+        raise WorkspaceConflict(f"无法准备工作区或验收配置: {exc}") from exc
 
 
 def check_isolation(ctx, deps) -> None:
@@ -187,21 +188,21 @@ def check_isolation(ctx, deps) -> None:
     try:
         if ctx.isolate and (not ctx.parent or not routing.lead(ctx.parent) or
                         ctx.workdir != Path(ctx.parent["cwd"]) or ctx.worker not in agents.names()):
-            raise HubError("隔离派发需要运行中的主控，cwd 必须是主控项目根目录")
+            raise InvalidRequest("隔离派发需要运行中的主控，cwd 必须是主控项目根目录")
         if ctx.schedule_key:
             # 锁内检查：同一主控下同一调度键只能派发一次，调度器据此精确认领
             for other in repository.iter_task_dirs(ctx.settings.home / "tasks"):
                 m = deps._safe_meta(other) if other.name != ctx.task_id else {}
                 if m.get("schedule_key") == ctx.schedule_key and m.get("parent_id") and (
                         m["parent_id"] == ctx.parent_id or deps.child_owner(m, deps.tasks_dir(ctx.settings)) == ctx.parent_id):
-                    raise HubError(f"调度键 {ctx.schedule_key} 已由子任务 {other.name} 认领，不能重复派发")
+                    raise InvalidRequest(f"调度键 {ctx.schedule_key} 已由子任务 {other.name} 认领，不能重复派发")
         if ctx.parent_id:
             for sibling, existing in deps.owned_children(ctx.parent_id, deps.tasks_dir(ctx.settings)).items():
                 if (bool(existing.get("isolated_child")) != ctx.isolate
                         and deps._status(deps.tasks_dir(ctx.settings) / sibling)["status"] == "running"):
-                    raise HubError("同一主控不能混用并行隔离和共享写入，请等当前批次结束")
+                    raise WorkspaceConflict("同一主控不能混用并行隔离和共享写入，请等当前批次结束")
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        raise HubError(f"无法准备工作区或验收配置: {exc}") from exc
+        raise WorkspaceConflict(f"无法准备工作区或验收配置: {exc}") from exc
 
 
 def prepare_workspace(ctx, deps, rollback) -> None:
@@ -211,17 +212,17 @@ def prepare_workspace(ctx, deps, rollback) -> None:
         if ctx.isolate or (ctx.cfg.get("worktree") and not ctx.continue_info):
             manual.check(ctx.settings, ctx.workdir, workspace.root_of(ctx.workdir), None)
             if any(ctx.workdir.is_relative_to(r) for r in ctx.settings.read_only_roots):
-                raise HubError("不能从只读目录创建工作树")
+                raise InvalidRequest("不能从只读目录创建工作树")
             target = workspace.destination(ctx.workdir, ctx.task_id, ctx.isolate)
             if not any(target.is_relative_to(r) for r in ctx.settings.allowed_roots):
-                raise HubError("独立工作树目录需要在 allowed_roots 内")
+                raise InvalidRequest("独立工作树目录需要在 allowed_roots 内")
             deps.check_not_protected(target, ctx.settings, ctx.worker)
             if any(target.is_relative_to(r) for r in ctx.settings.read_only_roots):
-                raise HubError("工作树位于只读目录")
+                raise InvalidRequest("工作树位于只读目录")
             root = ctx.workdir
             head = workspace.current_commit(root)
             if head is None:
-                raise HubError("独立工作树需要仓库已有首次提交，请先提交或关闭工作树隔离")
+                raise WorkspaceConflict("独立工作树需要仓库已有首次提交，请先提交或关闭工作树隔离")
             ctx.workdir = workspace.create(root, ctx.task_id, ctx.isolate)
             rollback.callback(deps._rollback_tree, root, ctx.task_id, ctx.workdir, ctx.isolate, head)
         ctx.git_root = workspace.root_of(ctx.workdir)
@@ -272,7 +273,7 @@ def prepare_workspace(ctx, deps, rollback) -> None:
                     continue
                 if ctx.source == "autofix" and active.get("review_of") == ctx.continue_info["task_id"]:
                     continue
-                raise HubError(f"Git 工作区正由 {other.name} 使用，请等待或使用独立工作树")
+                raise WorkspaceConflict(f"Git 工作区正由 {other.name} 使用，请等待或使用独立工作树")
         if ctx.controller and not ctx.git_base:
             ctx.git_base = review.baseline(ctx.workdir)
         if ctx.parent_id and ctx.git_root and (ctx.isolate or ctx.workdir == Path(ctx.parent["cwd"])):
@@ -281,7 +282,7 @@ def prepare_workspace(ctx, deps, rollback) -> None:
             except (OSError, ValueError, subprocess.SubprocessError):
                 ctx.git_base = None  # 无法定位文件时由主控核对
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        raise HubError(f"无法准备工作区或验收配置: {exc}") from exc
+        raise WorkspaceConflict(f"无法准备工作区或验收配置: {exc}") from exc
 
 
 def prepare_files(ctx, deps, rollback) -> None:
@@ -341,8 +342,10 @@ def prepare_files(ctx, deps, rollback) -> None:
             ctx.sandboxed = True
         if ctx.stdin_text is not None:
             (ctx.task_dir / "stdin.txt").write_text(ctx.stdin_text, encoding="utf-8")
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise HubError(f"无法准备任务文件：{exc}") from exc
+    except OSError as exc:
+        raise WorkspaceConflict(f"无法准备任务文件：{exc}") from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        raise InvalidRequest(f"无法准备任务文件：{exc}") from exc
 
 
 def publish(ctx, deps) -> None:
@@ -397,8 +400,10 @@ def publish(ctx, deps) -> None:
                 ctx.meta["acceptance_history"] = history
         ctx.meta.update(main_tasks.identity(ctx.meta, ctx.task_dir.parent))
         repository.write_meta(ctx.task_dir, ctx.meta)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise HubError(f"无法准备任务文件：{exc}") from exc
+    except OSError as exc:
+        raise WorkspaceConflict(f"无法准备任务文件：{exc}") from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        raise InvalidRequest(f"无法准备任务文件：{exc}") from exc
 
 
 def start_runner(ctx, deps, rollback) -> None:
@@ -430,7 +435,8 @@ def start_runner(ctx, deps, rollback) -> None:
         )
     except Exception as exc:
         deps._dispatch_failed(ctx.task_dir, exc, step)
-        raise HubError(f"{step}：{exc}") from exc
+        error = type(exc) if isinstance(exc, HubError) else LaunchFailed  # 保留原分类，其余按启动失败可重试
+        raise error(f"{step}：{exc}") from exc
 
 
 def reply(ctx) -> dict:

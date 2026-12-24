@@ -13,6 +13,7 @@ import json
 import time
 
 from . import config, hub, main_detail, main_tasks
+from .errors import ApprovalDenied
 from .infrastructure.locking import exclusive_lock
 from .tasks import ownership
 from .tasks import query
@@ -224,7 +225,7 @@ def _answer(item, body):
     answer = answer.strip()
     if item["level"] == "L3" and action not in ("ask", "reject", "defer"):
         if action != "answer" or body.get("confirmed") is not True:
-            raise hub.HubError("操作审批需要手写授权并确认")
+            raise ApprovalDenied("操作审批需要手写授权并确认")
         # L3 决策不记录到偏好设置
         scope = SCOPE_SESSION
     if action == "accept":

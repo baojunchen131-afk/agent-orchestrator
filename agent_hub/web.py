@@ -25,6 +25,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from .errors import describe, redact
 from . import agents, config, hub, main_tasks, models, main_detail, intervention, policy_api
 from .infrastructure.storage import atomic_write
 
@@ -74,8 +75,13 @@ class Guard(BaseHTTPMiddleware):
         return response
 
 
-def _err(msg: str, code: int = 400) -> JSONResponse:
-    return JSONResponse({"error": msg}, status_code=code)
+def _err(msg, code: int = 400) -> JSONResponse:
+    """错误响应：正文保持 {"error": ...} 并脱敏；HubError 的分类和可重试标识放在响应头。"""
+    if not isinstance(msg, BaseException):
+        return JSONResponse({"error": redact(msg)}, status_code=code)
+    info = describe(msg)
+    return JSONResponse({"error": info["error"]}, status_code=code,
+                        headers={"X-Hub-Error-Kind": info["kind"], "X-Hub-Retryable": str(info["retryable"]).lower()})
 
 
 async def _json(request: Request) -> dict:
@@ -101,7 +107,9 @@ def handler(fn):
             return JSONResponse(await fn(request, config.load_settings()))
         except policy_api.ConflictError as exc:
             return _err(str(exc), 409)
-        except (hub.HubError, ValueError) as exc:  # ConfigError 是 ValueError 的子类
+        except hub.HubError as exc:
+            return _err(exc)
+        except ValueError as exc:  # ConfigError 是 ValueError 的子类
             return _err(str(exc))
     return wrapped
 
@@ -411,7 +419,9 @@ async def task_cancel(request: Request):
     try:
         settings = config.load_settings()
         return JSONResponse(await run_in_threadpool(hub.cancel, request.path_params["task_id"], settings))
-    except (hub.HubError, config.ConfigError) as exc:
+    except hub.HubError as exc:
+        return _err(exc)
+    except config.ConfigError as exc:
         return _err(str(exc))
 
 

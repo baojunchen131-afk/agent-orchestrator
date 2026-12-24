@@ -96,6 +96,9 @@ def write_result(task_dir: Path, result: dict) -> None:
         check_result(result)
     except StateError as exc:
         raise RepositoryError(str(exc)) from exc
+    if isinstance(result.get("error"), str):  # 错误原文可能带有命令行或环境中的凭据
+        from ..errors import redact
+        result = {**result, "error": redact(result["error"])}
     atomic_write(task_dir / "result.json", json.dumps(result, ensure_ascii=False, indent=2))
 
 

@@ -13,6 +13,7 @@ import os
 from mcp.server.mcpserver import MCPServer
 
 from . import hub, models
+from .errors import describe, redact
 from .config import ConfigError, load_settings
 
 mcp = MCPServer("agent-hub")
@@ -50,8 +51,10 @@ def _safe(fn, *args, **kwargs) -> str:
             _check_task(args[0], settings)
         result = fn(*args, settings=settings, **kwargs)
         return _dump(_with_alerts(result, settings) if fn is hub.get else result)
-    except (hub.HubError, ConfigError) as exc:
-        return _dump({"error": str(exc)})
+    except hub.HubError as exc:  # 返回格式保持 {"error": ...}，只脱敏
+        return _dump({"error": describe(exc)["error"]})
+    except ConfigError as exc:
+        return _dump({"error": redact(str(exc))})
 
 
 @mcp.tool()
@@ -111,8 +114,10 @@ async def schedule_tasks(tasks: list[dict] | None = None, wait_s: int = 30) -> s
     from . import scheduler
     try:
         return _dump(await scheduler.schedule(load_settings(), tasks=tasks, wait_s=wait_s))
-    except (hub.HubError, ConfigError) as exc:
-        return _dump({"error": str(exc)})
+    except hub.HubError as exc:  # 返回格式保持 {"error": ...}，只脱敏
+        return _dump({"error": describe(exc)["error"]})
+    except ConfigError as exc:
+        return _dump({"error": redact(str(exc))})
 
 
 @mcp.tool()
@@ -159,8 +164,10 @@ async def wait_task(task_id: str, wait_s: int = 45) -> str:
                 result = dict(hub.get(new_id, settings), retry_of=task_id,
                               fallback_reason="原执行程序无启动权限，已切换 Worker，请使用新 task_id")
         return _dump(_with_alerts(result, settings))
-    except (hub.HubError, ConfigError) as exc:
-        return _dump({"error": str(exc)})
+    except hub.HubError as exc:  # 返回格式保持 {"error": ...}，只脱敏
+        return _dump({"error": describe(exc)["error"]})
+    except ConfigError as exc:
+        return _dump({"error": redact(str(exc))})
 
 
 @mcp.tool()
