@@ -1,5 +1,6 @@
 """Hub-managed Git worktrees. Call creation and release under the dispatch lock."""
 import hashlib
+import re
 import subprocess
 from pathlib import Path
 
@@ -84,10 +85,17 @@ def _file_state(path: Path):
 TEXT_TOLERANCE_LIMIT = 1 << 20  # 超过 1 MiB 的文件不读入内存，一律按摘要严格比对
 
 
+# 合法 UTF-8 也可能是二进制数据（例如灰度像素）。未知格式始终按字节核对。
+_TEXT_SUFFIXES = frozenset({
+    ".py", ".js", ".cjs", ".mjs", ".ts", ".tsx", ".jsx", ".css", ".html", ".sh",
+    ".md", ".rst", ".txt", ".toml", ".json", ".yaml", ".yml", ".ini", ".sql",
+})
+
+
 def _integrated(child: Path, main: Path) -> bool:
     """子工作树中的文件是否已整合到主工作区（KB-030、KB-033）。
 
-    默认按类型、执行位和 SHA-256 严格比对。唯一的放宽：两边都是 1 MiB 以内的 UTF-8 文本（不含 NUL），
+    默认按类型、执行位和 SHA-256 严格比对。唯一的放宽：已知文本后缀且两边都是 1 MiB 以内的 UTF-8 文本，
     其中一边恰好比另一边在末尾多一个换行（\n 或 \r\n），且较短的一边原本不以换行结尾。
     二进制、无法确定为文本、多个末尾换行、换行风格不同或其他任何差异都算未整合；符号链接、删除和执行位照旧严格判断。
     """
@@ -96,17 +104,22 @@ def _integrated(child: Path, main: Path) -> bool:
         return True
     if not (a and b and a[0] == b[0] == "file" and a[1] == b[1]):
         return False
+    if child.suffix.lower() not in _TEXT_SUFFIXES:
+        return False
     sizes = child.stat().st_size, main.stat().st_size
     if abs(sizes[0] - sizes[1]) not in (1, 2) or max(sizes) > TEXT_TOLERANCE_LIMIT:
-        return False  # 先按大小排除，不读文件内容
+        return False  # 摘要已流式计算，无需再次读取
     short, long = sorted((child.read_bytes(), main.read_bytes()), key=len)
     if not (_is_text(short) and _is_text(long)) or short.endswith((b"\n", b"\r")):
         return False
     return long in (short + b"\n", short + b"\r\n")
 
 
+_NON_TEXT = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
 def _is_text(data: bytes) -> bool:
-    if b"\0" in data:
+    if _NON_TEXT.search(data):
         return False
     try:
         data.decode("utf-8")

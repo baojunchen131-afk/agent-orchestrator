@@ -126,3 +126,15 @@ def test_no_full_read_when_sizes_rule_out_tolerance(repo, monkeypatch):
         (root / name).write_bytes((tree / name).read_bytes())
     reads.clear()
     assert _check(repo, b"x = 1\n", b"x = 1", name="ok.py") is True and sorted(reads) == ["ok.py", "ok.py"]
+
+
+@pytest.mark.parametrize("name,data,ok", [
+    ("pixel.pgm", b"P5\n2 1\n255\nA\n", False),  # 第二个像素的灰度值为 10
+    ("data.bin", b"abc\n", False),
+    ("unknown", b"abc\n", False),
+    ("data.txt", b"\x01abc\n", False),
+    ("notes.md", "订单\n".encode(), True),
+])
+def test_eof_requires_known_text(repo, name, data, ok):
+    assert _check(repo, data, data[:-1], name) is ok
+    assert _check(repo, data, data, name)
