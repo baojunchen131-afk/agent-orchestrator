@@ -956,9 +956,21 @@ def _record(settings, number, worker="dsh", result=None, **extra):
     return directory
 
 
+def _live_lead(settings, number, worker="kiro", **extra):
+    """模拟运行中的主控：测试进程充当它的 Runner（runner.pid 指向存活进程）。
+
+    只有记录、没有 PID 的任务只在 30 秒启动宽限期内算运行中（KB-029），测试较慢时会变为失联，
+    子任务派发随即报“父任务已结束”。需要父任务一直存活的用例用这个夹具。
+    """
+    import os
+    directory = _record(settings, number, worker, **extra)
+    (directory / "runner.pid").write_text(str(os.getpid()))
+    return directory
+
+
 async def test_required_optional_and_retry(settings, monkeypatch):
     from agent_hub import runner
-    parent = _record(settings, 1, "kiro")
+    parent = _live_lead(settings, 1)
     monkeypatch.setenv(hub.PARENT_ENV, parent.name)
     async def dispatch(prompt, **kw):
         task = hub.delegate("dsh", prompt, workdir(settings), None, settings, **kw)
@@ -973,6 +985,23 @@ async def test_required_optional_and_retry(settings, monkeypatch):
     assert not runner._finish_children(parent)
     with pytest.raises(hub.HubError, match="正在退出"):
         await dispatch("late")
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_parent_after_startup_grace(settings, monkeypatch, live):
+    """KB-029：超过 30 秒启动宽限期后，没有 PID 的父任务判为失联并拒绝派发；有存活 Runner 的父任务不受影响。"""
+    import os
+    parent = (_live_lead if live else lambda s, n: _record(s, n, "kiro"))(settings, 1)
+    old = time.time() - 31  # 确定性地模拟“已超过宽限期”，不依赖测试运行快慢
+    os.utime(parent, (old, old))
+    monkeypatch.setenv(hub.PARENT_ENV, parent.name)
+    assert hub._status(parent)["status"] == ("running" if live else "lost")
+    if live:
+        child = hub.delegate("dsh", "ok", workdir(settings), None, settings)
+        assert hub._read_meta(hub.task_path(child["task_id"], settings))["parent_id"] == parent.name
+    else:
+        with pytest.raises(hub.HubError, match="父任务已结束"):
+            hub.delegate("dsh", "ok", workdir(settings), None, settings)
 
 
 @pytest.mark.parametrize("unintegrated", [False, True])
@@ -2085,7 +2114,7 @@ async def test_mcp_live_decision_round_trip(settings):
 
 async def test_child_repeated_failure_stops_only_its_own_retries(settings, monkeypatch):
     from agent_hub import main_detail
-    lead = _record(settings, 1, "kiro")
+    lead = _live_lead(settings, 1)
     monkeypatch.setenv(hub.PARENT_ENV, lead.name)
     chain = []
     for index in range(3):
