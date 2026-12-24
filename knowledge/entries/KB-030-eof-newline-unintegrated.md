@@ -29,4 +29,4 @@ env -u AGENT_HUB_PARENT_TASK .venv/bin/python -m pytest -q tests/test_integratio
 
 ## 未解决风险
 
-二进制文件末尾恰好只差换行字节时也会视为已整合，概率很低。
+本条的放宽过宽（二进制、多个末尾换行也会放行），已在 KB-033 收紧。

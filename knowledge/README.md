@@ -38,6 +38,7 @@
 | [KB-030](entries/KB-030-eof-newline-unintegrated.md) | 主控已复制文件，交付仍报尚未整合（只差末尾换行） | 已确认 | 已修复 | 尚未整合, 末尾换行, verify_integration |
 | [KB-031](entries/KB-031-cross-round-retry.md) | 续跑主控无法重做上一轮判为未整合的子任务 | 已确认 | 已修复 | 尚未整合, retry_of, 续跑 |
 | [KB-032](entries/KB-032-failed-round-integrated-children.md) | 续跑后交付与终审都通过，主任务仍显示异常 | 已确认 | 已修复 | abnormal, 续跑, unintegrated_children |
+| [KB-033](entries/KB-033-eof-tolerance-too-loose.md) | 末尾换行放宽过宽，二进制和多个换行差异被判已整合 | 已确认 | 已修复 | _integrated, 末尾换行, 二进制 |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 
