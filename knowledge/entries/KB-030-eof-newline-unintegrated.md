@@ -15,7 +15,7 @@ Plan2 F5 加强版真实验收：六个子任务全部成功，主控写入主�
 
 ## 处理
 
-已修复：比较时内容相同、执行位相同，仅文件末尾换行（`\n`、`\r\n`）不同也算已整合；内容中任何其他差异（包括行内空格、首行空格、数值）仍判为未整合。修复前遇到时，可让主控用 `cp` 原样复制后续跑。
+已修复：执行位相同、内容只差末尾换行时算已整合。最初的实现放宽过宽，现行规则以 KB-033 为准：只放过 1 MiB 以内的 UTF-8 文本恰好差单个末尾换行（`\n` 或 `\r\n`），其他差异一律严格比对。修复前遇到时，可让主控用 `cp` 原样复制后续跑。
 
 ## 验证命令
 
@@ -25,7 +25,7 @@ env -u AGENT_HUB_PARENT_TASK .venv/bin/python -m pytest -q tests/test_integratio
 
 ## 回归证据
 
-`test_trailing_newline_difference_counts_as_integrated`：去掉、增加末尾换行和 CRLF 视为已整合，改数值、行尾空格、行首空格仍阻断。在 F5 第一次运行的现场数据上复核：六个指标中五个判为已整合，只有故意多留说明文件的 max_sale 仍被指出 `max_sale_notes.md` 未整合。
+`test_trailing_newline_tolerance_in_real_worktree`（KB-033 重写，覆盖正反场景）。在 F5 第一次运行的现场数据上复核：六个指标中五个判为已整合，只有故意多留说明文件的 max_sale 仍被指出 `max_sale_notes.md` 未整合。
 
 ## 未解决风险
 
