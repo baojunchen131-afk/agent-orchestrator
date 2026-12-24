@@ -238,7 +238,8 @@ def report(facts, label, out: Path | None):
         data = {"label": label, "kind": "真实多 Agent 验收", "facts": facts,
                 "checks": [{"name": n, "passed": ok, "evidence": e} for n, ok, e in checks],
                 "result": "PASS" if not failed else "FAIL",
-                "reproduce": "scripts/live_plan2_strict.py --evidence " + str(out)}
+                "reproduce": "scripts/live_plan2_strict.py --evidence " + (
+                    str(out.relative_to(ROOT)) if out.is_relative_to(ROOT) else out.name)}
         out.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
     return not failed
 

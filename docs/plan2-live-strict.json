@@ -432,5 +432,5 @@
     }
   ],
   "result": "PASS",
-  "reproduce": "scripts/live_plan2_strict.py --evidence /Users/baojun.chen/baojun/workspace/agent-orchestrator/docs/plan2-live-strict.json"
+  "reproduce": "scripts/live_plan2_strict.py --evidence docs/plan2-live-strict.json"
 }
