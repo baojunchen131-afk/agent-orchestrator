@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .dsh import DshAdapter
+from .workbuddy import WorkBuddyAdapter
 from .base import (Adapter, AgentNotRegistered, AgentUnavailable, Capabilities, LegacyAdapter, ModelNotSupported,
                    Prepared, ResumeNotSupported, RoleNotSupported)
 
@@ -81,8 +82,6 @@ _BUILTIN = {a.name: a for a in (
     LegacyAdapter(name="kiro", label="Kiro", command_field="kiro_cmd", resume_argv=_kiro_resume,
                   prepare_roles=("lead", "worker"),
                   capabilities=Capabilities(lead=True, worker=True, resume_roles=("lead",))),  # 会话经 --list-sessions 查找
-    LegacyAdapter(name="workbuddy", label="WorkBuddy", command_field="wb_cmd",
-                  capabilities=Capabilities(worker=True, model_per_task=True, session_ids=True, reports_usage=True)),
     LegacyAdapter(name="codex", label="Codex", command_field="codex_cmd", resume_argv=_codex_resume,
                   prepare_roles=("worker",),  # 主控、规划、只读审查命令分别由 codex、stages、launch 生成
                   capabilities=Capabilities(lead=True, worker=True, planner=True, reviewer=True, resume_roles=("lead", "worker"),
@@ -93,5 +92,6 @@ _BUILTIN = {a.name: a for a in (
                                             model_per_task=True, session_ids=True, reports_usage=True)),
 )}
 _BUILTIN["dsh"] = DshAdapter()  # C2 已迁移
+_BUILTIN["workbuddy"] = WorkBuddyAdapter()
 for _name in ("kiro", "dsh", "codex", "workbuddy", "claude"):
     register(_BUILTIN[_name])

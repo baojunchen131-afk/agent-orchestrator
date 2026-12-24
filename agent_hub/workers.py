@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from .agents.common import REPORT_FOOTER, git_add_dirs as _git_add_dirs, git_dirs_outside  # noqa: F401
+from .agents.workbuddy import result as _wb_result
 from .agents.dsh import event_text as dsh_event_text, read_events as _dsh_events, model_patch as dsh_model_patch  # noqa: F401
 from .config import Settings
 
@@ -176,37 +177,9 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
         from .agents import dsh
         return dsh.command(prompt, settings, cwd)
     if worker == "workbuddy":
-        # codebuddy -p：非交互模式，prompt 走 stdin，避免超长参数；json 输出便于解析。
-        argv = [
-            *settings.wb_cmd,
-            "-p",
-            "--output-format",
-            "json",
-            "--permission-mode",
-            settings.wb_permission_mode,
-        ]
-        if settings.wb_model:
-            argv += ["--model", settings.wb_model]
-        extra = _git_add_dirs(cwd, settings)
-        if extra:
-            argv += ["--add-dir", *extra]
-        return argv, full_prompt
+        from .agents import workbuddy
+        return workbuddy.command(prompt, settings, cwd)
     raise ValueError(f"未知 worker: {worker}，可选值: {', '.join(WORKERS)}")
-
-
-def _wb_result(data) -> dict | None:
-    """从 codebuddy 的输出里找最终结果：可能是单个对象，也可能是消息数组（完整版 CLI）。"""
-    items = data if isinstance(data, list) else [data]
-    for item in reversed(items):
-        if isinstance(item, dict) and "result" in item:
-            extra = {k: item[k] for k in ("is_error", "session_id", "total_cost_usd", "num_turns") if k in item}
-            if isinstance(item.get("usage"), dict):
-                usage = item["usage"]
-                extra["usage"] = {"input_tokens": usage.get("input_tokens", 0),
-                                  "output_tokens": usage.get("output_tokens", 0),
-                                  "cached_input_tokens": usage.get("cache_read_input_tokens", 0)}
-            return {"text": str(item["result"]), "extra": extra}
-    return None
 
 
 def parse_verdict(text: str) -> dict | None:
@@ -285,17 +258,6 @@ def parse_output(worker: str, stdout: str) -> dict:
         parsed["extra"]["verdict"] = parse_verdict(parsed["text"])
         return parsed
     if worker == "workbuddy":
-        try:
-            parsed = _wb_result(json.loads(stdout))
-            if parsed:
-                return parsed
-        except json.JSONDecodeError:
-            pass
-        for line in reversed(stdout.strip().splitlines()):
-            try:
-                parsed = _wb_result(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-            if parsed:
-                return parsed
+        from .agents import workbuddy
+        return workbuddy.parse(stdout)
     return {"text": stdout, "extra": {}}
