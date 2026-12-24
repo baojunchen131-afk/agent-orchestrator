@@ -182,6 +182,20 @@ Kiro 通过 `.kiro/settings/mcp.json` 与 `.kiro/agents/orchestrator.json` 中�
 .venv/bin/python scripts/mcp_check.py --sandbox  # 在主控同类沙箱中启动
 ```
 
+## 重启网页服务
+
+网页服务只提供页面和接口。Runner 是独立进程（新会话启动），调度器由主控调用 `schedule_tasks` 驱动，自动续跑与超时恢复在 Runner 内完成，所以重启网页不会中断运行中的任务。重启前仍建议确认没有运行中的任务：
+
+```bash
+lsof -tiTCP:8765 -sTCP:LISTEN                          # 当前服务进程
+.venv/bin/python -c "from agent_hub import config, hub; s=config.load_settings(); print([t['task_id'] for t in hub.list_tasks(s, limit=5000) if t['status']=='running'])"
+kill -TERM <进程号>
+env -u http_proxy -u https_proxy -u all_proxy nohup uv run --no-sync agent-hub-web > ~/.agent-hub/web.log 2>&1 &
+node scripts/web_smoke_check.cjs                       # 只读逐页检查，记录脚本错误和失败的请求
+```
+
+访问令牌保存在 `~/.agent-hub/web-token`，重启后不变。
+
 ## 验收命令
 
 ```bash
