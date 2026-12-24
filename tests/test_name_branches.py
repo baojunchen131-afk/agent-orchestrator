@@ -3,12 +3,13 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "agent_hub"
-CORE = ["hub.py", "runner.py", "timeout_recovery.py", "routing.py", "orchestration", "execution", "tasks"]
+CORE = ["hub.py", "runner.py", "orchestration", "execution", "tasks"]
 NAMES = {"kiro", "dsh", "codex", "workbuddy", "claude"}
 # C3 完成时的数量。去掉分支后同步调小；数量增加说明有新的 Worker 特例写进了核心流程。
 # C2 完成时（5887184）为 hub.py 9、timeout_recovery.py 6、routing.py 4、orchestration 26、execution 14、tasks 17。
-LIMITS = {"hub.py": 9, "runner.py": 0, "timeout_recovery.py": 6, "routing.py": 3, "orchestration": 23,
-          "execution": 5, "tasks": 10}
+# D4 目录迁移后按文件重新归类，总数不变：orchestration = 原 23 + routing 3 + stages 6 + failover 2，
+# execution = 原 5 + timeout_recovery 6，tasks = 原 10 + timeline 1（其余迁入的模块没有名字判断）。
+LIMITS = {"hub.py": 9, "runner.py": 0, "orchestration": 34, "execution": 11, "tasks": 11}
 
 
 def _files(entry):

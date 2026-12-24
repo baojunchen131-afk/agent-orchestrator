@@ -4,9 +4,14 @@ from pathlib import Path
 
 
 def knowledge(prompt):
-    try:
-        lines = (Path(__file__).parent.parent / "knowledge/README.md").read_text().splitlines()
-    except (OSError, UnicodeError):
+    here = Path(__file__).parent
+    for index in (here.parent / "knowledge/README.md", here / "knowledge/README.md"):  # 源码目录与安装包
+        try:
+            lines = index.read_text().splitlines()
+            break
+        except (OSError, UnicodeError):
+            continue
+    else:
         return ""
     words = set(re.findall(r"[a-z0-9_-]{2,}", prompt.lower()) + re.findall(r"(?=([一-龥]{2}))", prompt))
     def score(line):

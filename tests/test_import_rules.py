@@ -14,26 +14,51 @@ from scripts.plan2_baseline import scan
 ROOT = Path(__file__).resolve().parents[1]
 
 PACKAGE = ROOT / "agent_hub"
-ENTRY = {f"agent_hub.{n}" for n in ("hub", "runner", "server", "web")}
+ENTRY = {"agent_hub.hub", "agent_hub.runner", "agent_hub.api.server", "agent_hub.api.web"}  # D4 起 server、web 在 api 包
 LAYERS = ("agent_hub.agents", "agent_hub.tasks", "agent_hub.orchestration", "agent_hub.execution",
           "agent_hub.infrastructure", "agent_hub.errors")
 
 # A0 快照（docs/plan2-baseline.json）有 20 个，D3 时 18 个，D4 迁移前去掉分层模块的依赖后为下列 13 个。
-HUB_IMPORTERS = {
-    "agent_hub.changes", "agent_hub.checkpoints", "agent_hub.feedback", "agent_hub.intervention",
-    "agent_hub.live_decisions", "agent_hub.manual", "agent_hub.recovery", "agent_hub.runner", "agent_hub.scheduler",
-    "agent_hub.server", "agent_hub.takeover", "agent_hub.web", "agent_hub.worker_fallback",
+HUB_IMPORTERS = {  # D4 起按迁移后的真实模块名记录；兼容入口不计
+    "agent_hub.api.server", "agent_hub.api.web", "agent_hub.decisions.changes",
+    "agent_hub.decisions.intervention", "agent_hub.decisions.live_decisions", "agent_hub.decisions.manual",
+    "agent_hub.decisions.recovery", "agent_hub.decisions.takeover", "agent_hub.quality.feedback",
+    "agent_hub.runner", "agent_hub.scheduler", "agent_hub.worker_fallback", "agent_hub.workspace.checkpoints",
 }
 ENTRY_IMPORTERS = {  # 导入 runner、server、web 的模块
     "agent_hub.runner": {"agent_hub.hub"},
-    "agent_hub.server": set(),
-    "agent_hub.web": set(),
+    "agent_hub.api.server": set(),
+    "agent_hub.api.web": set(),
 }
+
+
+def _aliases():
+    """D4 兼容入口：旧模块名经 sys.modules 指向迁移后的模块。依赖图按真实模块计算。"""
+    import re
+    out = {}
+    for path in PACKAGE.glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        m = re.search(r"^from \.(\w+) import (\w+) as _module$", text, re.M)
+        if m and "sys.modules[__name__] = _module" in text:
+            out[f"agent_hub.{path.stem}"] = f"agent_hub.{m.group(1)}.{m.group(2)}"
+    return out
+
+
+def _collapse(graph, aliases):
+    real = lambda n: aliases.get(n, n)  # noqa: E731
+    out = {}
+    for name, deps in graph.items():
+        if name in aliases:
+            continue
+        out.setdefault(real(name), set()).update(real(d) for d in deps if real(d) != real(name))
+    return out
 
 
 def _graph():
     data = scan(PACKAGE)
-    return data, {name: set(deps) for name, deps in data["imports"].items()}
+    aliases = _aliases()
+    data = {**data, "hub_importers": sorted({aliases.get(n, n) for n in data["hub_importers"]} - set(aliases))}
+    return data, _collapse({name: set(deps) for name, deps in data["imports"].items()}, aliases)
 
 
 def _cycles(graph):
@@ -128,7 +153,8 @@ def _module_level_graph():
                 deps.add(base)
                 deps.update(f"{base}.{a.name}" for a in node.names)
         graph[name] = deps
-    return {name: {d for d in deps if d in graph and d != name} for name, deps in graph.items()}
+    graph = {name: {d for d in deps if d in graph and d != name} for name, deps in graph.items()}
+    return _collapse(graph, _aliases())
 
 
 def test_no_import_time_cycles():
@@ -141,18 +167,21 @@ def test_no_import_time_cycles():
 # 只能从集合中删除；新模块加入环（即使同时有模块退出）说明出现了新的反向依赖。
 LAZY_CYCLE_MEMBERS = {
     "agent_hub.agents", "agent_hub.agents.bailian", "agent_hub.agents.base", "agent_hub.agents.codex",
-    "agent_hub.agents.common", "agent_hub.agents.dsh", "agent_hub.agents.kiro", "agent_hub.agents.registry",
-    "agent_hub.agents.workbuddy", "agent_hub.bailian", "agent_hub.budgets", "agent_hub.changes",
-    "agent_hub.checkpoints", "agent_hub.codex", "agent_hub.codex_recovery", "agent_hub.config",
-    "agent_hub.dependencies", "agent_hub.errors", "agent_hub.execution.finish",
-    "agent_hub.execution.supervisor", "agent_hub.feedback", "agent_hub.hub", "agent_hub.intervention",
-    "agent_hub.live_decisions", "agent_hub.main_detail", "agent_hub.main_tasks", "agent_hub.manual",
-    "agent_hub.models", "agent_hub.orchestration.dispatch", "agent_hub.orchestration.launch",
-    "agent_hub.patrol", "agent_hub.plan", "agent_hub.preferences", "agent_hub.recovery", "agent_hub.routing",
-    "agent_hub.runner", "agent_hub.runner_guard", "agent_hub.scheduler", "agent_hub.stages",
-    "agent_hub.takeover", "agent_hub.tasks.ownership", "agent_hub.tasks.query", "agent_hub.tasks.repository",
-    "agent_hub.tasks.states", "agent_hub.template_stats", "agent_hub.timeline", "agent_hub.timeout_recovery",
-    "agent_hub.worker_fallback", "agent_hub.workers",
+    "agent_hub.agents.codex_recovery", "agent_hub.agents.common", "agent_hub.agents.dsh",
+    "agent_hub.agents.kiro", "agent_hub.agents.models", "agent_hub.agents.registry",
+    "agent_hub.agents.workbuddy", "agent_hub.agents.workers", "agent_hub.bailian", "agent_hub.codex",
+    "agent_hub.decisions.changes", "agent_hub.decisions.intervention", "agent_hub.decisions.live_decisions",
+    "agent_hub.decisions.manual", "agent_hub.decisions.preferences", "agent_hub.decisions.recovery",
+    "agent_hub.decisions.takeover", "agent_hub.errors", "agent_hub.execution.finish",
+    "agent_hub.execution.patrol", "agent_hub.execution.runner_guard", "agent_hub.execution.supervisor",
+    "agent_hub.execution.timeout_recovery", "agent_hub.hub", "agent_hub.infrastructure.config",
+    "agent_hub.orchestration.budgets", "agent_hub.orchestration.dependencies",
+    "agent_hub.orchestration.dispatch", "agent_hub.orchestration.launch", "agent_hub.orchestration.routing",
+    "agent_hub.orchestration.stages", "agent_hub.quality.feedback", "agent_hub.runner", "agent_hub.scheduler",
+    "agent_hub.tasks.main_detail", "agent_hub.tasks.main_tasks", "agent_hub.tasks.ownership",
+    "agent_hub.tasks.plan", "agent_hub.tasks.query", "agent_hub.tasks.repository", "agent_hub.tasks.states",
+    "agent_hub.tasks.timeline", "agent_hub.template_stats", "agent_hub.worker_fallback",
+    "agent_hub.workspace.checkpoints",
 }
 
 

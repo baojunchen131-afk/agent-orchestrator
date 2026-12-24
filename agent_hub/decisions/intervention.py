@@ -1,0 +1,347 @@
+"""主任务人工决策。读时投影，写时按主任务互斥，派发前持久化批次。
+
+D3 业务决策记忆：
+- 决策卡正常回答可选仅本次/本任务/本项目
+- 历史匹配按问题和项目、范围、有效期显示建议、来源
+- 可撤销
+- L3 不套用历史决策
+- 兼容旧数据
+"""
+from contextlib import contextmanager
+import hashlib
+import json
+import time
+
+from .. import config, hub, main_detail, main_tasks
+from ..errors import ApprovalDenied
+from ..infrastructure.locking import exclusive_lock
+from ..tasks import ownership
+from ..tasks import query
+from ..tasks import repository
+
+OPEN = {"pending", "deferred", "failed"}
+ACTIONS = {"accept": "采纳", "choose": "选择", "answer": "答复", "ask": "追问",
+           "reject": "拒绝", "defer": "搁置", "retry": "重新投递"}
+
+# 决策范围
+SCOPE_SESSION = "session"
+SCOPE_TASK = "task"
+SCOPE_PROJECT = "project"
+VALID_SCOPES = (SCOPE_SESSION, SCOPE_TASK, SCOPE_PROJECT)
+
+
+def _hash(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:32]
+
+
+def _path(settings, main):
+    if not isinstance(main, str) or not repository.TASK_ID_RE.fullmatch(main):
+        raise hub.HubError("主任务编号无效")
+    return settings.home / "decisions" / (main + ".json")
+
+
+@contextmanager
+def locked(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with exclusive_lock(path.with_suffix(".lock")):
+        yield
+
+
+def save(path, store, target, title, detail):
+    store["events"].append(dict(id=f"decision:{target}:{len(store['events'])}", at=time.time(),
+                                task_id=target, kind="decision", title=title, detail=detail))
+    # 历史建议仅供当前页面参考，不能复制进其他决策的持久化记录。
+    stored = {key: {k: v for k, v in item.items() if k != "matched_decision"}
+              for key, item in store["items"].items()}
+    config._atomic_write(path, json.dumps({**store, "items": stored}, ensure_ascii=False))
+
+
+def choices(group):
+    return [{k: i[k] for k in ("question", "unit_ids", "level", "response", "answer")} for i in group]
+
+
+def received(settings, meta):
+    """只向本轮审查提供主控已确认的答复。"""
+    owner = meta.get("id")
+    if not owner:
+        return []
+    store = _load(_path(settings, meta.get("main_id") or owner))
+    return choices([i for i in store["items"].values() if i.get("received_by") == owner
+                    and i.get("state") == "dispatched"])
+
+
+def _busy(row):
+    return any(a["status"] == "running" for a in row["attempts"])
+
+
+def _load(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"items": {}, "requests": {}, "events": []}
+
+
+def _questions(row, settings):
+    if not row["needs_attention"] or any(
+        a["task_id"] == row["current_id"] and a["status"] == "cancelled" for a in row["attempts"]
+    ):
+        return {}
+    target = row["current_id"]
+    members = {a["task_id"]: a for a in row["attempts"]}
+    units = {u["unit_id"] for u in row["units"]}
+    found = {}
+    reports = {}
+
+    def normalized(text):
+        return " ".join(text.casefold().split()).rstrip("。?？")
+
+    for unit in row["units"]:
+        child = unit["task_id"]
+        result = query.status(settings.home / "tasks" / child)
+        for report in result.get("hub_issues", []):
+            if report.get("action") == "report":
+                reports.setdefault(normalized(report["question"]), []).append((child, unit["unit_id"], report))
+
+    def add(tid, issue):
+        key = normalized(issue["question"])
+        if key in found and (issue.get("level") != "L3" or found[key]["level"] == "L3"):
+            return
+        found[key] = dict({"level": "L2", "options": []}, **issue, task_id=tid)
+        found[key]["unit_ids"] = [u for u in issue.get("unit_ids", []) if u in units]
+    tid = row["lead_id"] or target
+    seen = set()
+    while tid in members and tid not in seen:
+        seen.add(tid)
+        try:
+            info = hub.get(tid, settings, tail_chars=0)
+        except (hub.HubError, KeyError, OSError, ValueError):
+            info = query.status(settings.home / "tasks" / tid)
+            info.update(worker=members[tid]["worker"], role=members[tid]["role"])
+        for issue in info.get("hub_issues", []):
+            if issue["action"] in ("user", "approval") or issue["level"] == "L3":
+                add(tid, issue)
+        rid = info.get("review_id")
+        if rid not in members:
+            info.pop("review_id", None)
+        for old in hub.human_items(tid, info, settings):
+            source = rid if old["source"] == "独立审查" and rid in members else tid
+            add(source, {"question": old["text"], "reason": old["source"],
+                         **{key: old[key] for key in ("unit_ids", "evidence") if key in old}})
+        if tid == target or rid not in members:
+            break
+        tid = query.status(settings.home / "tasks" / rid).get("autofix_id")
+    if not found:
+        add(target, {"question": "原始问题缺失，请查看执行记录并补充说明或要求主控重新汇报。",
+                     "reason": "当前执行或审查标记了人工处理，未找到问题正文。"})
+    items = {}
+    for question, issue in found.items():
+        for child, uid, report in reports.get(question, []):
+            issue.setdefault("sources", []).append(child)
+            if uid not in issue["unit_ids"]:
+                issue["unit_ids"].append(uid)
+            for field in ("evidence", "tried", "impact"):
+                if report.get(field) and not issue.get(field):
+                    issue[field] = report[field]
+            if report.get("level") == "L3":
+                issue["level"] = "L3"
+        key = _hash([row["main_id"], target, issue])
+        items[key] = dict(issue, decision_id=key, main_id=row["main_id"], main_title=row["prompt"],
+                          target=target, revision=1, state="pending")
+    return items
+
+
+def _project(row, settings, store):
+    active = _questions(row, settings)
+    items = {**active, **store["items"]}
+    resumes = {}
+    for key, item in items.items():
+        if item["state"] in ("queued", "failed") and item.get("batch"):
+            if not resumes:
+                for attempt in row["attempts"]:
+                    tid = attempt["task_id"]
+                    meta = ownership.safe_meta(settings.home / "tasks" / tid)
+                    if meta.get("decision_batch"):
+                        resumes[meta["decision_batch"]] = tid
+            if item["batch"] in resumes:
+                item.update(state="dispatched", resume_id=resumes[item["batch"]], error="")
+        if item["state"] == "queued" and key in active and not _busy(row):
+            item.update(state="failed", error="主控已退出，尚未确认答复，可重投原答复")
+        if key not in active and item["state"] in OPEN | {"answered", "queued"}:
+            items[key] = dict(item, state="closed")
+    from ..preferences import find_matching_decision
+    for item in items.values():
+        item.pop("matched_decision", None)
+        if item.get("level") != "L3" and item["state"] in OPEN:
+            match = find_matching_decision(settings, item["question"], row["project"], row["main_id"])
+            if match:
+                item["matched_decision"] = match
+    return items, active
+
+
+def view(row, settings):
+    store = _load(_path(settings, row["main_id"]))
+    items, _ = _project(row, settings, store)
+    return list(items.values()), store["events"]
+
+
+def inbox(settings):
+    return [item for row in main_tasks.rebuild(settings)["tasks"] if not row["archived"] and row["needs_attention"]
+            for item in view(row, settings)[0] if item["state"] in OPEN]
+
+
+def check_target(settings, target, batch):
+    """由 delegate 在派发锁内复查，防止手动续接或另一进程抢先派发。"""
+    for row in main_tasks.rebuild(settings)["tasks"]:
+        if row["current_id"] != target or not row["needs_attention"]:
+            continue
+        store = _load(_path(settings, row["main_id"]))
+        keys = {key for key, item in store["items"].items() if item.get("batch") == batch}
+        if not keys or keys != set(_questions(row, settings)):
+            raise hub.HubError("待办内容已更新，请刷新后重新处理")
+        if _busy(row):
+            raise hub.HubError("执行或审查仍在进行，结束后可重新投递")
+        if (settings.home / "tasks" / target / "cancel_requested").exists():
+            raise hub.HubError("任务已取消")
+        if any(ownership.safe_meta(settings.home / "tasks" / a["task_id"]).get("decision_batch") == batch
+               for a in row["attempts"]):
+            raise hub.HubError("该批答复已投递")
+        from .. import recovery
+        return recovery.scope(row, [store["items"][key] for key in keys])
+    raise hub.HubError("主控已变更，请刷新")
+
+
+def _answer(item, body):
+    action = body.get("action")
+    answer = body.get("answer", "")
+    scope = body.get("scope", SCOPE_SESSION)
+    if not isinstance(action, str) or action not in ACTIONS or not isinstance(answer, str):
+        raise hub.HubError("答复格式错误")
+    if scope not in VALID_SCOPES:
+        raise hub.HubError(f"scope 必须是 {VALID_SCOPES} 之一")
+    if (action == "retry") != (item["state"] == "failed"):
+        raise hub.HubError("只有投递失败时可重投原答复")
+    if action == "retry":
+        return
+    answer = answer.strip()
+    if item["level"] == "L3" and action not in ("ask", "reject", "defer"):
+        if action != "answer" or body.get("confirmed") is not True:
+            raise ApprovalDenied("操作审批需要手写授权并确认")
+        # L3 决策不记录到偏好设置
+        scope = SCOPE_SESSION
+    if action == "accept":
+        answer = item.get("recommendation", "")
+    if action == "choose" and answer not in item["options"]:
+        raise hub.HubError("选项无效")
+    if not answer and action not in ("defer", "reject"):
+        raise hub.HubError("答复不能为空")
+    item.update(response=action, answer=answer, state="deferred" if action == "defer" else "answered")
+    # 记录决策范围
+    if action in ("accept", "choose", "answer") and scope != SCOPE_SESSION:
+        item["scope"] = scope
+
+
+def respond(settings, decision_id, body):
+    main = body.get("main_id")
+    path = _path(settings, main)
+    request = body.get("request_id")
+    if not isinstance(request, str) or not 1 <= len(request.strip()) <= 128:
+        raise hub.HubError("请求编号无效")
+    with locked(path):
+        row = main_detail.find(settings, main)
+        store = _load(path)
+        items, active = _project(row, settings, store)
+        digest = _hash([decision_id, body])
+        if request in store["requests"]:
+            if store["requests"][request] != digest:
+                raise hub.HubError("请求编号已用于其他答复")
+            return items[decision_id]
+        item = items.get(decision_id)
+        if decision_id not in active or item["state"] not in OPEN:
+            raise hub.HubError("事项已处理或主控已变更，请刷新")
+        if type(body.get("revision")) is not int or body["revision"] != item["revision"]:
+            raise hub.HubError("事项版本已变化，请刷新")
+        if (settings.home / "tasks" / item["target"] / "cancel_requested").exists():
+            raise hub.HubError("任务已取消，答复失效")
+        item.pop("matched_decision", None)
+        _answer(item, body)
+        item["revision"] += 1
+        store["items"][decision_id] = item
+        store["requests"][request] = digest
+        group = [items[key] for key in active]
+
+        title = "人工" + ACTIONS[body["action"]]
+        detail = item["question"] + " " + item["answer"]
+
+        # 记录决策到偏好设置（L2 业务决策且非 session 范围）
+        if item.get("scope") and item.get("level") != "L3" and body.get("action") in ("accept", "choose", "answer"):
+            try:
+                from .. import preferences
+                preferences.record_decision(
+                    settings,
+                    question=item["question"],
+                    answer=item["answer"],
+                    scope=item["scope"],
+                    project=row.get("project"),
+                    main_id=main,
+                    source="user",
+                )
+            except Exception:
+                item["memory_warning"] = "决策记忆保存失败，本次答复仍按原流程处理"
+                detail += " · " + item["memory_warning"]
+
+        if any(i["state"] in ("pending", "deferred") for i in group):
+            save(path, store, item["target"], title, detail)
+            return item
+        batch = _hash([main, item["target"], sorted(active), choices(group)])
+        for i in group:
+            i.update(batch=batch, state="queued", error="")
+        save(path, store, item["target"], title, detail)
+        # 退出钩子可能在首次写入之前已经检查过队列，锁内重新查询一次。
+        target = settings.home / "tasks" / item["target"]
+        if query.status(target)["status"] == "lost" and body["action"] != "retry":
+            for i in group:
+                i.update(state="failed", error="主控进程丢失，请核对后手动重投")
+            save(path, store, item["target"], "等待人工接管", batch)
+        elif not _busy(row) or not _busy(main_detail.find(settings, main)):
+            _launch(settings, path, store, group, manual_retry=body["action"] == "retry")
+        return item
+
+
+def _launch(settings, path, store, group, *, manual_retry=False):
+    target, batch = group[0]["target"], group[0]["batch"]
+    prompt = ("请按下列人工答复继续原任务。ask 只补充说明，reject 拒绝原方案，两者均未授权执行。"
+              "L3 仅限 answer 明确许可的操作。仅恢复受影响的子任务，保留已通过成果，重新验收并终审。\n"
+              + json.dumps(choices(group), ensure_ascii=False))
+    try:
+        result = hub.continue_task(target, prompt, None, settings, decision_batch=batch, manual_retry=manual_retry)
+    except (hub.HubError, ValueError, OSError, KeyError) as exc:
+        for item in group:
+            item.update(state="failed", error=str(exc))
+        save(path, store, target, "投递失败", str(exc))
+    else:
+        for item in group:
+            item.update(state="dispatched", resume_id=result["task_id"], error="")
+        save(path, store, target, "已投递主控", result["task_id"])
+
+
+def drain(settings, main):
+    """最后一个执行退出后领取未交付的批次。GET 不触发续跑。"""
+    path = _path(settings, main)
+    if not path.exists():
+        return
+    with locked(path):
+        store = _load(path)
+        if not any(i["state"] == "queued" for i in store["items"].values()):
+            return
+        row = main_detail.find(settings, main)
+        if _busy(row) or not row["needs_attention"]:
+            return
+        active = _questions(row, settings)
+        group = [store["items"].get(key, {}) for key in active]
+        if (not group or any(i.get("state") != "queued" for i in group)
+                or len({i["batch"] for i in group}) != 1):
+            return
+        if any(a["status"] in ("cancelled", "lost", "timeout") for a in row["attempts"]
+               if a["task_id"] in (row["current_id"], row.get("review_id"))):
+            return
+        _launch(settings, path, store, group)

@@ -1,6 +1,6 @@
 # Plan2 · agent-orchestrator 架构重构
 
-**状态**　D3 已验收，下一批 D4；B4、C3 真实验收待用户决定 Kiro 模型；B4 真实验收待验收（三次未通过，待用户决定 Kiro 模型）（共 17 个计划批次，另加补充批次 A3.1）　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
+**状态**　D4 已验收，下一批 E1；B4、C3 真实验收待用户决定 Kiro 模型；B4 真实验收待验收（三次未通过，待用户决定 Kiro 模型）（共 17 个计划批次，另加补充批次 A3.1）　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
 
 本期目标是让维护者能单独修改派发规则、执行流程或某个 Worker，并通过测试证明其他流程保持原有行为。先固定外部行为，逐步迁移实现。每一步都应能独立交付和回退。
 
@@ -325,6 +325,16 @@ B4、C3 和最终交付时在临时 Git 仓库复验。复用 [Plan1 订单验�
 - 百炼审查 `20261224-112000-claude-0ea601` 首轮判定 1 项阻塞：写记录检查漏掉经变量、复制、改名和其他写模式的写入。已补全并在样例中逐一验证。同时采纳 5 条建议：文档不夸大检查范围、如实说明 A0 之后的反向依赖变化、说明 CI 现状、顶层 try 与 if 块中的导入计入导入时依赖、改用包式导入与迭代实现以免全局副作用。
 - Python 全量 857 项、Node 53 项通过。
 
+### D4 已验收
+
+- 前置 `a82625e`：codex_recovery、dependencies、main_detail、main_tasks、plan 改为依赖 tasks、errors、infrastructure，直接导入 hub 的模块从 18 个收紧到 13 个。
+- 按第 2 节迁移目录，归属与偏离见 [plan2-layout.md](docs/plan2-layout.md)。模块原样移入 api、orchestration、agents、execution、tasks、decisions、quality、workspace、infrastructure，只调整相对导入层级与配置、静态目录的路径；workspace.py、decisions.py 成为同名包的 `__init__`。旧模块名保留兼容入口，经 `sys.modules` 指向同一模块对象，旧导入、测试替换点和 `python -m` 入口不变。scheduler、worker_fallback 直接调用派发入口，暂留顶层。
+- 依赖检查与名字判断计数按迁移后的真实模块名归类，数量不变。排障知识库随安装包发布，省额模式在安装环境中也能查询。
+- [安装与升级检查](scripts/plan2_install_check.py)：构建 wheel 并在源码目录之外安装运行，`agent-hub-web` 与 `python -m agent_hub.web`、`agent-hub-mcp` 与 `python -m agent_hub.server`、`python -m agent_hub.runner` 均可用，静态文件与知识库随包安装；复制到临时目录的 30 条旧任务记录（31 次执行）都能读出详情，24 条可续跑判断为真，主任务列表可用。scripts 下 11 个脚本均可导入。
+- 百炼审查 `20261224-122123-claude-256594` 结论通过，无阻塞（审查任务因超时自动恢复一次后完成）。采纳 2 条建议：安装检查覆盖 `python -m agent_hub.web` 与续跑判断的取值。包内经兼容入口的导入与 README 模块表更新留到 E2。
+- 回归中 `test_required_optional_and_retry` 偶发失败一次（“父任务已结束”），单独重跑 3 次与全量重跑均通过，记为待观察。
+- Python 全量 857 项、Node 53 项通过。
+
 ### 指标记录
 
 用 `scripts/plan2_metrics.py` 对各提交的 `agent_hub` 统计。基线 `097ce72` 为 Plan2 起点，`87b76a0` 为 A3 开始前。
@@ -346,4 +356,5 @@ B4、C3 和最终交付时在临时 Git 仓库复验。复用 [Plan1 订单验�
 | `9317ea8` | C3 | 798 | 53 | 31 | 26 | 18 | 71 / 12909 |
 | `33295ca` | D1 | 801 | 53 | 31 | 26 | 18 | 72 / 12994 |
 | `c822273` | D2 | 801 | 53 | 31 | 26 | 18 | 72 / 13106 |
-| D3 提交 | D3 | 801 | 53 | 31 | 26 | 18 | 72 / 13106 |
+| `35571df` | D3 | 801 | 53 | 31 | 26 | 18 | 72 / 13106 |
+| D4 提交 | D4 | 801 | 53 | 31 | 26 | 13 | 111 / 13343（含 37 个兼容入口） |
