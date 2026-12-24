@@ -704,8 +704,11 @@ def backfill_sessions(settings: Settings) -> dict:
                 res["session_id"] = sid
         if sid:
             used.add(sid)
+            try:
+                repository.write_result(d, res)
+            except repository.RepositoryError:
+                continue  # 旧记录的结果不完整时跳过，不影响其他任务
             filled[meta["worker"]] += 1
-            repository.write_result(d, res)
     return filled
 
 

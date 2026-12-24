@@ -88,9 +88,14 @@ def write_meta(task_dir: Path, meta: dict) -> None:
 
 
 def write_result(task_dir: Path, result: dict) -> None:
-    """原子写入 result.json。"""
+    """原子写入 result.json。只接受终态（见 tasks/states.py）。"""
     if task_dir.is_symlink():
         raise RepositoryError("任务目录不能是符号链接")
+    from .states import StateError, check_result
+    try:
+        check_result(result)
+    except StateError as exc:
+        raise RepositoryError(str(exc)) from exc
     atomic_write(task_dir / "result.json", json.dumps(result, ensure_ascii=False, indent=2))
 
 

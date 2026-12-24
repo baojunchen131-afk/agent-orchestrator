@@ -218,6 +218,45 @@ def _finish_children(task_dir: Path) -> dict:
     return {key: value for key, value in outcomes.items() if value}
 
 
+def _prior_units(task_dir: Path, verified=()) -> list[str]:
+    """用户手动续跑的轮次收尾时，主任务中仍未解决、且不由本轮负责的必需单元（KB-026）。
+
+    只检查网页发起的普通续跑：接管续跑（adopts）、自动返工与决策恢复（带恢复范围）、人工归还由移交与恢复范围核对，
+    范围外的单元本来就不允许在这些轮次重派。verified 是本轮收尾已复核整合的历史隔离成果（reverified_children）。
+    隔离单元的当前执行已成功时直接核对其成果是否已在主工作区，上一轮主控失败不影响已整合的成果。
+    主任务无法确定时返回空列表；其他异常向上抛出，由收尾步骤记录。
+    """
+    from dataclasses import replace
+    from .config import load_settings
+    from .errors import HubError
+    from .tasks.ownership import owned_children
+    from . import main_detail, workspace
+    meta = read_meta(task_dir)
+    if (meta.get("source") != "web" or not meta.get("continue_of") or meta.get("adopts") or not meta.get("main_id")
+            or meta.get("recovery") is not None or meta.get("decision_batch")):
+        return []
+    try:
+        row = main_detail.find(replace(load_settings(), home=task_dir.parent.parent), meta["main_id"])
+    except HubError:
+        return []
+    owned = set(owned_children(task_dir.name, task_dir.parent))
+    unresolved = []
+    for unit in row.get("units", []):
+        tid = unit.get("task_id")
+        if unit.get("optional") or unit.get("done") or unit.get("status") == "running" or tid in owned or tid in set(verified):
+            continue
+        child = task_dir.parent / tid
+        child_meta = read_meta(child, strict=False)
+        if unit.get("status") == "succeeded" and child_meta.get("isolated_child") and not unit.get("needs_human"):
+            try:  # 已成功的隔离成果：以主工作区的实际内容为准
+                workspace.verify_integration(Path(meta["cwd"]), child, Path(child_meta["cwd"]))
+                continue
+            except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+                pass
+        unresolved.append(unit["unit_id"])
+    return sorted(unresolved)
+
+
 def _schedule_incomplete(task_dir: Path) -> list[str]:
     """主控目录有 schedule.json 时，由调度器给出未成功的节点；没有文件不导入调度器。"""
     if not (task_dir / "schedule.json").exists():

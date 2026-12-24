@@ -18,7 +18,7 @@ from ..errors import HubError
 HOOKS = ("review_stale", "after_review", "start_review")
 # runner 模块中被收尾步骤调用的名字；测试通过替换 runner 的这些名字注入故障
 DEPS = (
-    "_auth_failed", "_final_snapshot", "_find_kiro_session", "_finish_children", "_finish_planning",
+    "_auth_failed", "_final_snapshot", "_find_kiro_session", "_finish_children", "_finish_planning", "_prior_units",
     "_schedule_incomplete", "_startup_offline", "_transient_error", "_wait", "read_result", "write_result",
 )
 
@@ -202,6 +202,16 @@ def close_children(ctx, deps) -> None:
         if children.get("unintegrated_children") and ctx.result["status"] == "succeeded":
             reasons = "；".join(f"{name}：{msg}" for name, msg in children["unintegrated_children"].items())
             ctx.result.update(status="failed", error="无法确认子任务已整合：" + reasons)
+        if ctx.result["status"] == "succeeded":
+            # KB-026：续跑轮次也要核对之前轮次未解决的必需单元；本轮已复核整合的历史成果不算
+            try:
+                unresolved = deps._prior_units(ctx.task_dir, ctx.result.get("reverified_children") or [])
+            except Exception as exc:  # noqa: BLE001  核对出错不能让结果写不出来，记录后交给主任务视图与终审
+                unresolved = []
+                ctx.result["prior_units_skipped"] = f"无法核对之前轮次的子任务：{type(exc).__name__}: {exc}"
+            if unresolved:
+                ctx.result.update(status="failed", unresolved_units=unresolved,
+                                  error="之前轮次的必需子任务仍未成功，请按原编号用 retry_of 重派：" + ", ".join(unresolved))
         incomplete = deps._schedule_incomplete(ctx.task_dir)
         if incomplete:
             ctx.result["incomplete_nodes"] = incomplete
