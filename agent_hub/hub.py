@@ -346,22 +346,9 @@ def release_worktree(task_id: str, settings: Settings) -> dict:
 
 
 def _claude_path_env(base: dict[str, str]) -> dict[str, str]:
-    """claude-bailian 是 `exec claude` 的脚本；claude 装在 nvm 目录下，网页服务的 PATH 不一定包含它。"""
-    import glob
-    import shutil
-    dirs = [os.path.dirname(p) for p in [shutil.which("claude", path=base.get("PATH"))] if p]
-    dirs += sorted(os.path.dirname(p) for p in glob.glob(os.path.expanduser("~/.nvm/versions/node/*/bin/claude")))
-    if not dirs:
-        # npm 原生包在更新时可能已安装二进制，但 bin/claude 链接尚未生成。
-        import platform
-        arch = {"arm64": "arm64", "x86_64": "x64"}.get(platform.machine())
-        if arch and platform.system() == "Darwin":
-            native = ("~/.nvm/versions/node/*/lib/node_modules/@anthropic-ai/claude-code/"
-                      f"node_modules/@anthropic-ai/claude-code-darwin-{arch}/claude")
-            dirs.extend(os.path.dirname(p) for p in sorted(glob.glob(os.path.expanduser(native)), reverse=True)
-                        if os.path.isfile(p) and os.access(p, os.X_OK))
-    path = os.pathsep.join(dict.fromkeys([*dirs, *base.get("PATH", "").split(os.pathsep)]))
-    return {**base, "PATH": path}
+    """claude-bailian 的 PATH 补全，实现见 agents/bailian.py。"""
+    from .agents.bailian import path_env
+    return path_env(base)
 
 
 def _review_requirement(settings, meta):

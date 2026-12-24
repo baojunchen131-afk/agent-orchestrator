@@ -1,5 +1,5 @@
 {
- "baseline": "3b4d201",
+ "baseline": "6dc4d84",
  "commands": {
   "default/claude-lead": [
    [
@@ -508,6 +508,72 @@
     "acceptEdits",
     "--model",
     "hy4std"
+   ],
+   "写 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+  ],
+  "worktree/claude-review": [
+   [
+    "claude-bailian",
+    "-p",
+    "--output-format",
+    "json",
+    "--add-dir",
+    "<TMP>/repo/.git",
+    "--model",
+    "qwen4-max",
+    "--strict-mcp-config",
+    "--tools",
+    "Read,Grep,Glob,Bash",
+    "--permission-mode",
+    "dontAsk",
+    "--allowedTools",
+    "Read",
+    "Grep",
+    "Glob",
+    "Bash(git diff:*)",
+    "Bash(git log:*)",
+    "Bash(git show:*)",
+    "Bash(git status:*)",
+    "Bash(ls:*)",
+    "Bash(pytest:*)",
+    "Bash(python3 -m pytest:*)",
+    "Bash(python3 -m unittest:*)",
+    "Bash(uv run pytest:*)",
+    "Bash(npm test:*)",
+    "Bash(go test:*)",
+    "Bash(cargo test:*)",
+    "Bash(.venv/bin/python -m pytest:*)",
+    "Bash(.venv/bin/pytest:*)",
+    "Bash(.venv/bin/python -m unittest:*)",
+    "Bash(uv run python -m pytest:*)",
+    "Bash(node --test:*)",
+    "Bash(npx vitest run:*)",
+    "Bash(npx jest:*)"
+   ],
+   "审查"
+  ],
+  "worktree/dsh": [
+   [
+    "dsh",
+    "--profile",
+    "headless",
+    "--json",
+    "--add-dir",
+    "<TMP>/repo/.git",
+    "写 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
+   ],
+   null
+  ],
+  "worktree/workbuddy": [
+   [
+    "codebuddy",
+    "-p",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "acceptEdits",
+    "--add-dir",
+    "<TMP>/repo/.git"
    ],
    "写 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
   ]

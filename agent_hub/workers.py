@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 from pathlib import Path
 from typing import Literal
 
-from .agents.common import REPORT_FOOTER, git_add_dirs as _git_add_dirs, git_dirs_outside  # noqa: F401
-from .agents.workbuddy import result as _wb_result
+from .agents.common import (REPORT_FOOTER, REVIEW_ALLOWED, REVIEW_TOOLS, VERDICT_RE, git_add_dirs as _git_add_dirs,  # noqa: F401
+                            git_dirs_outside, parse_verdict)
+from .agents.workbuddy import result as _wb_result  # noqa: F401  兼容旧引用
 from .agents.dsh import event_text as dsh_event_text, read_events as _dsh_events, model_patch as dsh_model_patch  # noqa: F401
 from .config import Settings
 
@@ -18,18 +18,6 @@ WORKERS: tuple[str, ...] = ("kiro", "dsh", "codex", "workbuddy", "claude")
 # MCP 派发的 Kiro 仅作执行者，不挂载主控工具。
 SUB_WORKERS = WORKERS
 KIRO_AGENT = "orchestrator"
-# 审查员只读：只开放读取工具和不会改文件的 git 命令，以及常见的测试命令（运行项目自己的测试）
-REVIEW_TOOLS = "Read,Grep,Glob,Bash"
-REVIEW_ALLOWED = [
-    "Read", "Grep", "Glob",
-    "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)", "Bash(ls:*)",
-    "Bash(pytest:*)", "Bash(python3 -m pytest:*)", "Bash(python3 -m unittest:*)", "Bash(uv run pytest:*)",
-    "Bash(npm test:*)", "Bash(go test:*)", "Bash(cargo test:*)",
-    # 项目自带的虚拟环境和 node 测试（审查员常用，之前被拒导致“只能静态推演”）
-    "Bash(.venv/bin/python -m pytest:*)", "Bash(.venv/bin/pytest:*)", "Bash(.venv/bin/python -m unittest:*)",
-    "Bash(uv run python -m pytest:*)", "Bash(node --test:*)", "Bash(npx vitest run:*)", "Bash(npx jest:*)",
-]
-VERDICT_RE = re.compile(r"```json\s*(.*?)\s*```", re.S)
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 
@@ -162,13 +150,8 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
             argv += ["--model", settings.kiro_model]
         return [*argv, prompt], None
     if worker == "claude":
-        # dontAsk：没有预先放行的工具调用直接拒绝；prompt 走 stdin
-        extra = _git_add_dirs(cwd, settings)  # 审查员要读 worktree 的 git 元数据才能 git diff / log
-        argv = [*settings.claude_cmd, "-p", "--output-format", "json", *(["--add-dir", *extra] if extra else []),
-                *(["--model", settings.review_model] if settings.review_model else []),
-                "--strict-mcp-config", "--tools", REVIEW_TOOLS,
-                "--permission-mode", "dontAsk", "--allowedTools", *REVIEW_ALLOWED]
-        return argv, prompt
+        from .agents import bailian
+        return bailian.review_command(prompt, settings, cwd)
     full_prompt = prompt.rstrip() + REPORT_FOOTER
     if worker == "codex":
         from .codex import command
@@ -180,37 +163,6 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
         from .agents import workbuddy
         return workbuddy.command(prompt, settings, cwd)
     raise ValueError(f"未知 worker: {worker}，可选值: {', '.join(WORKERS)}")
-
-
-def parse_verdict(text: str) -> dict | None:
-    """取审查输出里最后一个 ```json 代码块，规范成 {verdict, summary, issues}。"""
-    blocks = VERDICT_RE.findall(text or "")
-    if not blocks:
-        return None
-    try:
-        data = json.loads(blocks[-1])
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(data, dict) or not isinstance(data.get("issues"), list):
-        return None
-    verdict = str(data.get("verdict", "")).strip().lower()
-    if verdict not in ("pass", "fail"):
-        return None
-    issues = data["issues"]
-    for i in issues:
-        if not isinstance(i, dict):
-            return None
-        severity = str(i.get("severity", "")).strip().lower()
-        if severity not in ("high", "medium", "low"):
-            return None
-        i["severity"] = severity
-        nh = i.get("needs_human")
-        i["needs_human"] = nh is True or str(nh).lower() in ("true", "1", "yes")
-    # 有 high / medium 问题就不能算通过，防止审查员自相矛盾
-    if any(i["severity"] in ("high", "medium") for i in issues):
-        verdict = "fail"
-    return {"verdict": verdict,
-            "summary": str(data.get("summary", "")), "issues": issues}
 
 
 def strip_ansi(text: str) -> str:
@@ -248,15 +200,8 @@ def parse_output(worker: str, stdout: str) -> dict:
                 text = text[:last.start()] + text[last.start(1):]
         return {"text": text, "extra": {"report_found": False}}
     if worker == "claude":
-        try:
-            data = json.loads(stdout)
-        except json.JSONDecodeError:
-            return {"text": stdout, "extra": {}}
-        parsed = _wb_result(data) or {"text": stdout, "extra": {}}
-        if isinstance(data, dict) and data.get("modelUsage"):
-            parsed["extra"]["models"] = list(data["modelUsage"])
-        parsed["extra"]["verdict"] = parse_verdict(parsed["text"])
-        return parsed
+        from .agents import bailian
+        return bailian.parse(stdout)
     if worker == "workbuddy":
         from .agents import workbuddy
         return workbuddy.parse(stdout)

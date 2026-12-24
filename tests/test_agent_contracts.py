@@ -17,7 +17,7 @@ from agent_hub.config import Settings
 
 TESTS = Path(__file__).parent
 GOLDEN = TESTS / "fixtures" / "agent_contracts.json"
-BASELINE = "3b4d201"  # 生成基线时的代码版本（WorkBuddy、百炼、Codex、Kiro 迁移前；DSH 已在 5e32eb7 基线上验证），重新生成必须在该版本的副本中进行
+BASELINE = "6dc4d84"  # 生成基线时的代码版本（百炼、Codex、Kiro 迁移前；DSH、WorkBuddy 已分别在 5e32eb7、3b4d201 基线上验证），重新生成必须在该版本的副本中进行
 DSH_JSON = [sys.executable, str(TESTS / "fake_dsh_json.py")]
 FAKE = [sys.executable, str(TESTS / "fake_worker.py")]
 SECRET = "sk-plan2-contract-secret-0000"
@@ -54,7 +54,14 @@ PARSE = {
                   json.dumps([{"type": "message"}, {"type": "assistant"}]),
                   json.dumps({"result": 42, "usage": "unknown"})],
     "claude": ["纯文本", json.dumps({"result": "审查\n```json\n" + json.dumps({"verdict": "pass", "summary": "s", "issues": []})
-                                     + "\n```", "session_id": "c1", "is_error": False, "modelUsage": {"qwen4-max": {}}})],
+                                     + "\n```", "session_id": "c1", "is_error": False, "modelUsage": {"qwen4-max": {}}}),
+               json.dumps([{"type": "message"}, {"result": "数组结果", "session_id": "c2"}]),
+               json.dumps({"type": "message", "text": "没有 result"}),
+               json.dumps({"result": "多模型", "modelUsage": {"qwen4-max": {}, "qwen3.8-flash": {}}, "total_cost_usd": 0.3}),
+               json.dumps({"result": "```json\n" + json.dumps({"verdict": "PASS", "issues": [
+                   {"severity": "Medium", "problem": "x", "needs_human": "yes"}]}) + "\n```"}),
+               json.dumps({"result": "```json\n" + json.dumps({"verdict": "pass", "issues": [{"severity": "critical"}]}) + "\n```"}),
+               "日志\n" + json.dumps({"result": "末行"})],
     "codex": ["纯文本", "\n".join(json.dumps(e) for e in (
         {"type": "thread.started", "thread_id": "01a27dd3-2b7c-7793-b6ca-ea9d6a5ca061"},
         {"type": "item.completed", "item": {"type": "agent_message", "text": "完成"}},

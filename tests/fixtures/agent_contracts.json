@@ -1,5 +1,5 @@
 {
- "baseline": "3b4d201",
+ "baseline": "6dc4d84",
  "parse": {
   "claude": [
    {
@@ -20,6 +20,56 @@
      }
     },
     "text": "审查\n```json\n{\"verdict\": \"pass\", \"summary\": \"s\", \"issues\": []}\n```"
+   },
+   {
+    "extra": {
+     "session_id": "c2",
+     "verdict": null
+    },
+    "text": "数组结果"
+   },
+   {
+    "extra": {
+     "verdict": null
+    },
+    "text": "{\"type\": \"message\", \"text\": \"\\u6ca1\\u6709 result\"}"
+   },
+   {
+    "extra": {
+     "models": [
+      "qwen4-max",
+      "qwen3.8-flash"
+     ],
+     "total_cost_usd": 0.3,
+     "verdict": null
+    },
+    "text": "多模型"
+   },
+   {
+    "extra": {
+     "verdict": {
+      "issues": [
+       {
+        "needs_human": true,
+        "problem": "x",
+        "severity": "medium"
+       }
+      ],
+      "summary": "",
+      "verdict": "fail"
+     }
+    },
+    "text": "```json\n{\"verdict\": \"PASS\", \"issues\": [{\"severity\": \"Medium\", \"problem\": \"x\", \"needs_human\": \"yes\"}]}\n```"
+   },
+   {
+    "extra": {
+     "verdict": null
+    },
+    "text": "```json\n{\"verdict\": \"pass\", \"issues\": [{\"severity\": \"critical\"}]}\n```"
+   },
+   {
+    "extra": {},
+    "text": "日志\n{\"result\": \"\\u672b\\u884c\"}"
    }
   ],
   "codex": [

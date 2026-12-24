@@ -1,6 +1,8 @@
 """各适配器共用的提示尾注与 Git 元数据目录查找（从 workers.py 迁入，workers 保留同名导出）。"""
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -46,3 +48,48 @@ def git_add_dirs(cwd: Path | None, settings) -> list[str]:
     prot = protected_dirs(settings)
     return [d for d in git_dirs_outside(cwd)
             if not any(Path(d) == p or Path(d).is_relative_to(p) for p in prot)]
+
+
+# 审查员只读：只开放读取工具和不会改文件的 git 命令，以及常见的测试命令（运行项目自己的测试）
+REVIEW_TOOLS = "Read,Grep,Glob,Bash"
+REVIEW_ALLOWED = [
+    "Read", "Grep", "Glob",
+    "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)", "Bash(ls:*)",
+    "Bash(pytest:*)", "Bash(python3 -m pytest:*)", "Bash(python3 -m unittest:*)", "Bash(uv run pytest:*)",
+    "Bash(npm test:*)", "Bash(go test:*)", "Bash(cargo test:*)",
+    # 项目自带的虚拟环境和 node 测试（审查员常用，之前被拒导致“只能静态推演”）
+    "Bash(.venv/bin/python -m pytest:*)", "Bash(.venv/bin/pytest:*)", "Bash(.venv/bin/python -m unittest:*)",
+    "Bash(uv run python -m pytest:*)", "Bash(node --test:*)", "Bash(npx vitest run:*)", "Bash(npx jest:*)",
+]
+VERDICT_RE = re.compile(r"```json\s*(.*?)\s*```", re.S)
+
+
+def parse_verdict(text: str) -> dict | None:
+    """取审查输出里最后一个 ```json 代码块，规范成 {verdict, summary, issues}。"""
+    blocks = VERDICT_RE.findall(text or "")
+    if not blocks:
+        return None
+    try:
+        data = json.loads(blocks[-1])
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("issues"), list):
+        return None
+    verdict = str(data.get("verdict", "")).strip().lower()
+    if verdict not in ("pass", "fail"):
+        return None
+    issues = data["issues"]
+    for i in issues:
+        if not isinstance(i, dict):
+            return None
+        severity = str(i.get("severity", "")).strip().lower()
+        if severity not in ("high", "medium", "low"):
+            return None
+        i["severity"] = severity
+        nh = i.get("needs_human")
+        i["needs_human"] = nh is True or str(nh).lower() in ("true", "1", "yes")
+    # 有 high / medium 问题就不能算通过，防止审查员自相矛盾
+    if any(i["severity"] in ("high", "medium") for i in issues):
+        verdict = "fail"
+    return {"verdict": verdict,
+            "summary": str(data.get("summary", "")), "issues": issues}

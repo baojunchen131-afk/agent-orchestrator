@@ -17,7 +17,7 @@ from agent_hub.config import Settings
 TESTS = Path(__file__).parent
 ROOT = TESTS.parent
 GOLDEN = TESTS / "fixtures" / "agent_commands.json"
-BASELINE = "3b4d201"
+BASELINE = "6dc4d84"
 
 
 @pytest.fixture
@@ -61,10 +61,26 @@ def _normalize(value, tmp):
     return json.loads(re.sub(r"<REPO>[^\"]*?/agent_hub", "<REPO>/agent_hub", text))
 
 
+def _git_worktree(root):
+    import subprocess
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+                    "-m", "init"], check=True)
+    subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", str(root / "wt")], check=True)
+    return root / "wt"
+
+
 def test_commands_match_baseline(settings, tmp_path):
     cwd = tmp_path / "work"
     cwd.mkdir()
-    data = {"baseline": BASELINE, "commands": _normalize(_commands(settings, cwd), tmp_path)}
+    commands = _commands(settings, cwd)
+    worktree = _git_worktree(tmp_path / "repo")  # Git 工作树：审查、DSH、WorkBuddy 需要 --add-dir 访问 Git 元数据
+    for name, call in (("claude-review", lambda: workers.build_command("claude", "审查", settings, cwd=worktree)),
+                       ("dsh", lambda: workers.build_command("dsh", "写 hello", settings, cwd=worktree)),
+                       ("workbuddy", lambda: workers.build_command("workbuddy", "写 hello", settings, cwd=worktree))):
+        commands[f"worktree/{name}"] = call()
+    data = {"baseline": BASELINE, "commands": _normalize(commands, tmp_path)}
     if os.environ.get("UPDATE_AGENT_COMMANDS"):
         GOLDEN.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     expected = json.loads(GOLDEN.read_text(encoding="utf-8"))

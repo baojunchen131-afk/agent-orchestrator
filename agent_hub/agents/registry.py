@@ -1,6 +1,7 @@
 """Agent 注册表与能力表（Plan2 C1）。能力数值与迁移前的实现一致，由 tests/test_agents.py 对照固定。"""
 from __future__ import annotations
 
+from .bailian import BailianAdapter
 from .dsh import DshAdapter
 from .workbuddy import WorkBuddyAdapter
 from .base import (Adapter, AgentNotRegistered, AgentUnavailable, Capabilities, LegacyAdapter, ModelNotSupported,
@@ -72,9 +73,6 @@ def _codex_resume(argv, session_id, prompt):
     return Prepared(argv=resume_argv(argv, session_id), stdin=prompt)
 
 
-def _claude_resume(argv, session_id, prompt):
-    return Prepared(argv=list(argv) if "--resume" in argv else [*argv, "--resume", session_id], stdin=prompt)
-
 
 # 注册顺序与 workers.WORKERS 一致。能力来源：主控 web.task_create 的 controller 取值；规划者 stages.PLANNERS；裁判 routing.reviewer；
 # 按任务指定模型 hub.resolve_model；续跑 query.detail 的 can_continue 与 timeout_recovery.command。
@@ -86,12 +84,9 @@ _BUILTIN = {a.name: a for a in (
                   prepare_roles=("worker",),  # 主控、规划、只读审查命令分别由 codex、stages、launch 生成
                   capabilities=Capabilities(lead=True, worker=True, planner=True, reviewer=True, resume_roles=("lead", "worker"),
                                             model_per_task=True, session_ids=True, reports_usage=True)),
-    LegacyAdapter(name="claude", label="claude-bailian", command_field="claude_cmd", resume_argv=_claude_resume,
-                  prepare_roles=("reviewer",),  # workers.build_command 只生成百炼的只读审查命令
-                  capabilities=Capabilities(lead=True, worker=True, planner=True, reviewer=True, resume_roles=("lead", "worker"),
-                                            model_per_task=True, session_ids=True, reports_usage=True)),
 )}
 _BUILTIN["dsh"] = DshAdapter()  # C2 已迁移
 _BUILTIN["workbuddy"] = WorkBuddyAdapter()
+_BUILTIN["claude"] = BailianAdapter()
 for _name in ("kiro", "dsh", "codex", "workbuddy", "claude"):
     register(_BUILTIN[_name])

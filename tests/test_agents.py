@@ -100,10 +100,18 @@ def test_parse_and_capabilities_agree(name):
 
 @pytest.mark.parametrize("name", workers.WORKERS)
 def test_prepare_matches_workers_for_covered_roles(settings, tmp_path, name):
+    from agent_hub import bailian
     adapter = agents.get(name)
+    legacy = {  # 迁移前各角色的命令入口（仍作为兼容入口保留）
+        ("claude", "lead"): lambda: bailian.command(settings, "写 hello", tmp_path, "T1", True, None),
+        ("claude", "worker"): lambda: bailian.command(settings, "写 hello", tmp_path, "T1", False, None),
+        ("claude", "planner"): lambda: stages.command("claude", settings, "写 hello"),
+    }
     for role in adapter.prepare_roles:
-        prepared = adapter.prepare("写 hello", settings, role=role, cwd=tmp_path)
-        assert (prepared.argv, prepared.stdin) == workers.build_command(name, "写 hello", settings, cwd=tmp_path)
+        extra = {"task_id": "T1"} if name == "claude" else {}
+        prepared = adapter.prepare("写 hello", settings, role=role, cwd=tmp_path, **extra)
+        expected = legacy.get((name, role), lambda: workers.build_command(name, "写 hello", settings, cwd=tmp_path))()
+        assert (prepared.argv, prepared.stdin) == expected, role
     legacy = isinstance(adapter, base.LegacyAdapter)
     for role in set(base.ROLES) - set(adapter.prepare_roles):
         expected = (NotImplementedError, "C2") if legacy else (agents.RoleNotSupported, "不支持作为")

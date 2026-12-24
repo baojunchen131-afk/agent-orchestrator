@@ -110,11 +110,6 @@ def command(worker: str, settings, prompt: str) -> tuple[list[str], str]:
         argv[-1:] = ["--skip-git-repo-check", "-"]  # 只读规划不要求 Git 仓库
         return argv, prompt
     if worker == "claude":
-        tools = ["Read", "Glob", "Grep"]
-        argv = [*settings.claude_cmd, "-p", "--output-format", "json", "--permission-mode", "dontAsk",
-                "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {}}),
-                "--tools", ",".join(tools), "--allowedTools", *tools]
-        if settings.claude_model:
-            argv += ["--model", settings.claude_model]
-        return argv, prompt
+        from .agents.bailian import planner_command
+        return planner_command(settings, prompt)
     raise ValueError(f"不支持的规划者: {worker}")
