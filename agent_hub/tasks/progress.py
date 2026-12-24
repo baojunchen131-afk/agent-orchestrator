@@ -177,4 +177,5 @@ def _merged(tid, meta, results, successor):
     if not isinstance(pending, dict) or tid in pending:
         reason = pending.get(tid) if isinstance(pending, dict) else None
         return False, str(reason)[:300] if reason else None
-    return lead["status"] == "succeeded", None
+    # 主控因其他子任务未整合而失败时，收尾核对已覆盖全部成功的隔离子任务，未被列出的已整合（KB-032）
+    return lead["status"] == "succeeded" or bool(pending), None

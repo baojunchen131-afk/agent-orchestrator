@@ -37,6 +37,7 @@
 | [KB-029](entries/KB-029-fixture-parent-grace.md) | 全量回归偶发“父任务已结束” | 已确认 | 已修复 | 父任务已结束, 启动宽限期, runner.pid, 测试夹具 |
 | [KB-030](entries/KB-030-eof-newline-unintegrated.md) | 主控已复制文件，交付仍报尚未整合（只差末尾换行） | 已确认 | 已修复 | 尚未整合, 末尾换行, verify_integration |
 | [KB-031](entries/KB-031-cross-round-retry.md) | 续跑主控无法重做上一轮判为未整合的子任务 | 已确认 | 已修复 | 尚未整合, retry_of, 续跑 |
+| [KB-032](entries/KB-032-failed-round-integrated-children.md) | 续跑后交付与终审都通过，主任务仍显示异常 | 已确认 | 已修复 | abnormal, 续跑, unintegrated_children |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 

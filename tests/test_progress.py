@@ -107,6 +107,13 @@ def test_isolated_child_counts_only_after_controller_check():
     assert isolated["error"] == "old.py 尚未整合到主工作区"
     assert "passed" not in isolated.values()
 
+    # KB-032：同一轮里其他隔离子任务已通过核对，主控失败只因 iso 未整合
+    base.append(_row("iso2", prompt="另一个隔离改动", isolated=True, status="succeeded"))
+    partial = _run(base, {"lead": {"status": "failed", "unintegrated_children": {child: "old.py 尚未整合到主工作区"}}})
+    assert {u["unit_id"]: u["done"] for u in partial["units"]} == {child: False, "iso2": True, other: True}
+    crashed = _run(base, {"lead": {"status": "failed"}})  # 没有核对结果时不能算已整合
+    assert {u["unit_id"]: u["done"] for u in crashed["units"]}["iso2"] is False
+
 
 def test_handover_uses_latest_finished_controller_and_skips_unverified_optional():
     child = "iso"
