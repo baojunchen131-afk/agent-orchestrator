@@ -206,4 +206,25 @@ git diff --check
 .venv/bin/python scripts/plan2_metrics.py            # 代码指标
 .venv/bin/python scripts/plan2_install_check.py      # 打包安装与升级
 node scripts/plan2_browser_check.cjs                 # 桌面与窄屏的页面操作
+.venv/bin/python scripts/mcp_check.py --sandbox      # 按 Kiro 配置启动 MCP 并列出工具
+node scripts/web_smoke_check.cjs                     # 只读巡检正在运行的 8765 网页
 ```
+
+## 真实多 Agent 验收（加强版）
+
+`scripts/live_plan2_strict.py` 在临时 Git 仓库里跑订单报表场景：Kiro 主控加至少 7 个 Kiro Worker，百炼经 Hub 正式审查链路终审，不调用 Codex。用 Kiro 命令外包脚本注入两种故障：导出子任务第一次执行挂起至超时，max_sale 子任务成功后在工作树多留一个文件。
+
+- 并发按 Runner 写入 result.json 的 `timing.worker_started_at` / `worker_exited_at` 计算，峰值需在 2 到并发上限之间，纯串行判失败。
+- 隔离逐个核对子任务工作目录唯一、不是主仓库、位于 `<项目>/.agent-hub-worktrees/` 下，并由 `git worktree list` 或 `agent/<编号>` 分支证明。
+- 未合入阻断：首轮主控必须失败并指出 max_sale 子任务的说明文件；测试程序按 Hub 给出的原因续跑，续跑后集成测试和终审重新生效。
+
+判定是纯函数 `evaluate(facts)`，`tests/test_live_strict_checks.py` 覆盖正反样例。结果写入 `docs/plan2-live-strict.json`（不覆盖历史的 `docs/plan2-live-final.json`），失败时退出码为 1。
+
+```bash
+caffeinate -i env -u AGENT_HUB_PARENT_TASK .venv/bin/python scripts/live_plan2_strict.py --label F5
+.venv/bin/python scripts/live_plan2_strict.py --verify <临时目录>              # 现场复核
+.venv/bin/python scripts/live_plan2_strict.py --evidence docs/plan2-live-strict.json  # 凭证据复核
+.venv/bin/python scripts/live_plan2_strict.py --resume <临时目录>              # 测试程序中断后续跑
+```
+
+运行期间系统不能睡眠，睡眠会冻结计时，让超时恢复和模型连接失效。

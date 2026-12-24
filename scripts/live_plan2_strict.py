@@ -13,7 +13,8 @@
 新结果写入 docs/plan2-live-strict.json，不覆盖 docs/plan2-live-final.json。
 
 用法：
-  .venv/bin/python scripts/live_plan2_strict.py --label F5               # 真实运行（Kiro 主控与 Worker，百炼终审）
+  caffeinate -i .venv/bin/python scripts/live_plan2_strict.py --label F5   # 真实运行（Kiro 主控与 Worker，百炼终审）
+  运行约 20 分钟，期间系统不能睡眠：睡眠会冻结计时，使超时恢复与模型连接失效（F5 第三次运行因此作废）。
   .venv/bin/python scripts/live_plan2_strict.py --verify <临时目录>      # 现场复核（不调用 CLI）
   .venv/bin/python scripts/live_plan2_strict.py --evidence <证据文件>    # 凭证据复核（工作树已清理时）
 """
@@ -37,7 +38,9 @@ WRAPPER = f'''import os, subprocess, sys, time
 argv = sys.argv[1:]
 prompt = argv[-1] if argv else ""
 worker = "禁止派发" in prompt and "上一轮执行超时" not in prompt
-if worker and "export.py" in prompt:  # 导出子任务首次执行挂起至超时
+marker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "export_hung")
+if worker and "export.py" in prompt and not os.path.exists(marker):  # 只让导出子任务的第一次执行挂起至超时
+    open(marker, "w").close()
     print("live_plan2_strict: 模拟导出子任务挂起", file=sys.stderr, flush=True)
     time.sleep(100000)
 if worker and "{INJECT_METRIC}.py" in prompt and "export.py" not in prompt:
@@ -326,6 +329,7 @@ if __name__ == "__main__":
     parser.add_argument("--label", default="F5")
     parser.add_argument("--verify", type=Path, help="现场复核之前的临时目录，不调用任何 CLI")
     parser.add_argument("--evidence", type=Path, help="凭证据文件复核（工作树已清理时）")
+    parser.add_argument("--write", action="store_true", help="--verify 时把复核结果写入证据文件")
     parser.add_argument("--resume", type=Path, help="测试程序中断后，在原临时目录上按最近一次阻断继续并完成验收")
     args = parser.parse_args()
     if args.evidence:
@@ -353,7 +357,7 @@ if __name__ == "__main__":
         os.environ["AGENT_HUB_HOME"] = str(base_dir / "hub")
         settings = config.load_settings()
         main, = [p.stem for p in (settings.home / "decisions").glob("*.json")]
-        ok = report(collect(settings, base_dir / "project", main), args.label, None)
+        ok = report(collect(settings, base_dir / "project", main), args.label, EVIDENCE if args.write else None)
     else:
         ok = run(args.label)
     sys.exit(0 if ok else 1)
