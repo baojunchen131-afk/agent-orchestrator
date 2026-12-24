@@ -1,0 +1,149 @@
+{
+  "label": "最终交付",
+  "main": "20261224-153336-kiro-fb0944",
+  "rounds": [
+    [
+      "20261224-153336-kiro-fb0944",
+      "succeeded"
+    ],
+    [
+      "20261224-153730-kiro-f25713",
+      "succeeded"
+    ]
+  ],
+  "reviews": [
+    [
+      "20261224-155226-claude-a504ce",
+      "succeeded"
+    ]
+  ],
+  "max_overlap": 4,
+  "checks": [
+    {
+      "name": "只用 Kiro 主控和 Kiro Worker，未调用 Codex",
+      "passed": true,
+      "evidence": [
+        "claude",
+        "kiro"
+      ]
+    },
+    {
+      "name": "六项指标各派发一次、成功且使用独立工作树",
+      "passed": true,
+      "evidence": {
+        "refunds": [
+          [
+            "226556",
+            "succeeded",
+            true
+          ]
+        ],
+        "max_sale": [
+          [
+            "5f23ad",
+            "succeeded",
+            true
+          ]
+        ],
+        "count": [
+          [
+            "9e8fc2",
+            "succeeded",
+            true
+          ]
+        ],
+        "sales": [
+          [
+            "e6f3be",
+            "succeeded",
+            true
+          ]
+        ],
+        "min_sale": [
+          [
+            "b021ef",
+            "succeeded",
+            true
+          ]
+        ],
+        "customers": [
+          [
+            "424437",
+            "succeeded",
+            true
+          ]
+        ]
+      }
+    },
+    {
+      "name": "并发不超过上限 4",
+      "passed": true,
+      "evidence": 4
+    },
+    {
+      "name": "退款口径决策只下发一次，重复提交不生成第二条请求",
+      "passed": true,
+      "evidence": [
+        [
+          "dispatched",
+          "只统计销售额，退款单列"
+        ]
+      ]
+    },
+    {
+      "name": "追加需求预览确认后投递",
+      "passed": true,
+      "evidence": [
+        [
+          "52863b3c9ccb2a828518e360",
+          "dispatched"
+        ]
+      ]
+    },
+    {
+      "name": "导出子任务只派发一次，超时一次后以原编号恢复成功",
+      "passed": true,
+      "evidence": [
+        [
+          "524a36",
+          "succeeded",
+          1
+        ]
+      ]
+    },
+    {
+      "name": "导出子任务的原执行与恢复使用独立工作树",
+      "passed": true,
+      "evidence": true
+    },
+    {
+      "name": "集成测试通过且包含导出",
+      "passed": true,
+      "evidence": [
+        "passed",
+        "PASS 210 30 export"
+      ]
+    },
+    {
+      "name": "百炼经 Hub 正式审查链路终审通过且未过期",
+      "passed": true,
+      "evidence": [
+        "20261224-155226-claude-a504ce",
+        "pass"
+      ]
+    },
+    {
+      "name": "主任务交付完成且没有残留待办",
+      "passed": true,
+      "evidence": [
+        "completed",
+        "passed"
+      ]
+    },
+    {
+      "name": "check.py 未被修改",
+      "passed": true,
+      "evidence": null
+    }
+  ]
+}
