@@ -154,8 +154,7 @@ def check_parent(ctx, deps) -> None:
             elif ctx.retry_of:
                 prior = deps.task_path(ctx.retry_of, ctx.settings)
                 previous_meta = deps._safe_meta(prior)
-                if (not previous_meta.get("parent_id") or deps.child_owner(previous_meta, deps.tasks_dir(ctx.settings)) != ctx.parent_id
-                        or deps._status(prior)["status"] in ("running", "succeeded")):
+                if not _retryable(ctx, deps, prior, previous_meta):
                     raise InvalidRequest("只能重试同一主控已失败的子任务")
                 ctx.optional = previous_meta.get("optional", False)
                 ctx.depends_on = previous_meta.get("depends_on", [])
@@ -181,6 +180,34 @@ def check_parent(ctx, deps) -> None:
                     raise InvalidRequest("子任务必须在父任务独立工作树内执行")
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         raise WorkspaceConflict(f"无法准备工作区或验收配置: {exc}") from exc
+
+
+def _retryable(ctx, deps, prior, previous_meta) -> bool:
+    """retry_of 的目标：本主控已失败的子任务；或同一主控链上一轮留下、已失败或成果被判未整合的子任务（KB-031）。
+
+    跨轮重做时要求原主控已结束、该编号尚未被重做过，以免与仍在运行的上一轮或另一次重做冲突。
+    """
+    root = deps.tasks_dir(ctx.settings)
+    status = deps._status(prior)
+    owner = deps.child_owner(previous_meta, root) if previous_meta.get("parent_id") else None
+    if not owner or status["status"] == "running":
+        return False
+    if owner == ctx.parent_id:
+        return status["status"] != "succeeded"
+    chain = ctx.parent.get("agent_root") or ctx.parent_id
+    if previous_meta.get("budget_root") != chain or deps._status(root / owner)["status"] == "running":
+        return False
+    for d in repository.iter_task_dirs(root):
+        meta = deps._safe_meta(d)
+        if meta.get("retry_of") == ctx.retry_of:
+            return False  # 应使用最新一次执行的编号
+    if status["status"] != "succeeded":
+        return True
+    for d in repository.iter_task_dirs(root):  # 成功但被某轮主控判为未整合（成果有误或未合入）
+        meta = deps._safe_meta(d)
+        if (meta.get("agent_root") or d.name) == chain and ctx.retry_of in (deps._status(d).get("unintegrated_children") or {}):
+            return True
+    return False
 
 
 def check_isolation(ctx, deps) -> None:

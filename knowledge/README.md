@@ -36,6 +36,7 @@
 | [KB-028](entries/KB-028-uv-resync-in-sandbox.md) | 更新 Hub 代码后 Kiro 主控调用不到 agent-hub MCP 工具 | 已确认 | 已修复 | MCP, uv run, 沙箱, pyproject |
 | [KB-029](entries/KB-029-fixture-parent-grace.md) | 全量回归偶发“父任务已结束” | 已确认 | 已修复 | 父任务已结束, 启动宽限期, runner.pid, 测试夹具 |
 | [KB-030](entries/KB-030-eof-newline-unintegrated.md) | 主控已复制文件，交付仍报尚未整合（只差末尾换行） | 已确认 | 已修复 | 尚未整合, 末尾换行, verify_integration |
+| [KB-031](entries/KB-031-cross-round-retry.md) | 续跑主控无法重做上一轮判为未整合的子任务 | 已确认 | 已修复 | 尚未整合, retry_of, 续跑 |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 

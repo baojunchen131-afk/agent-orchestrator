@@ -2405,3 +2405,38 @@ def test_continuation_checks_previous_unmerged_worktree(settings):
     assert verified == {"reverified_children":[child.name]}
     (third/"result.json").write_text(json.dumps(dict(status="succeeded",**verified)))
     assert main_tasks.rebuild(settings)["tasks"][0]["progress"]["done"] == 1
+
+
+async def test_unintegrated_child_redone_in_continuation(settings, monkeypatch):
+    """KB-031：上一轮判为未整合的成功子任务，续跑主控可用 retry_of 按原隔离方式重做；
+    重做成功后旧成果不再阻断，同一编号不能重做两次，未被阻断的成功子任务不能重派。"""
+    import json
+    from agent_hub import runner, workspace
+    root = settings.allowed_roots[0]
+    _git_repo(root)
+    first = _record(settings, 1, "kiro", role="lead")
+    (first / "meta.json").write_text(json.dumps(dict(hub._read_meta(first), main_id=first.name)))
+    child = _record(settings, 2, result={"status": "succeeded"}, parent_id=first.name, isolated_child=True,
+                    budget_root=first.name)
+    other = _record(settings, 3, result={"status": "succeeded"}, parent_id=first.name, budget_root=first.name)
+    tree = workspace.create(root, child.name, True)
+    (child / "meta.json").write_text(json.dumps(dict(hub._read_meta(child), cwd=str(tree))))
+    (tree / "c.py").write_text("wrong\n")
+    (root / "c.py").write_text("fixed\n")  # 主控在主仓库改过并提交，子任务成果有误
+    import subprocess
+    subprocess.run(["git", "-C", str(root), "add", "c.py"], check=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"], check=True)
+    (first / "result.json").write_text(json.dumps(dict(status="failed", **runner._finish_children(first))))
+    assert child.name in hub._status(first)["unintegrated_children"]
+    second = _live_lead(settings, 4, role="lead", main_id=first.name, continue_of=first.name, agent_root=first.name)
+    assert child.name in dict(runner._pending_integrations(second))
+    monkeypatch.setenv(hub.PARENT_ENV, second.name)
+    with pytest.raises(hub.HubError, match="只能重试"):
+        hub.delegate("dsh", "重做 other", str(root), None, settings, retry_of=other.name)
+    redo = hub.delegate("dsh", "ok 重做 c.py", str(root), None, settings, retry_of=child.name, isolate=True)
+    meta = hub._read_meta(hub.task_path(redo["task_id"], settings))
+    assert meta["retry_of"] == child.name and meta.get("unit_id") == child.name and meta["isolated_child"] and meta["cwd"] != str(root)
+    with pytest.raises(hub.HubError, match="只能重试"):
+        hub.delegate("dsh", "再次重做", str(root), None, settings, retry_of=child.name, isolate=True)
+    await finish(redo["task_id"], settings)
+    assert child.name not in dict(runner._pending_integrations(second))

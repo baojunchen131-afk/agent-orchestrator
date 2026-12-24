@@ -142,14 +142,26 @@ def _pending_integrations(task_dir):
         if isinstance(missing, dict):
             pending.update(missing.keys() - checked)
         prior = meta.get("continue_of")
+    redone = _redone(task_dir.parent, pending)
     for name in pending:
-        if not TASK_ID_RE.fullmatch(name):
+        if not TASK_ID_RE.fullmatch(name) or name in redone:  # 已按原编号重做成功的旧成果不再核对（KB-031）
             continue
         child = task_dir.parent / name
         meta = _safe_meta(child)
         if (meta.get("parent_id") in ancestors and meta.get("isolated_child")
                 and not meta.get("optional") and _status(child)["status"] == "succeeded"):
             yield name, meta
+
+
+def _redone(root: Path, names) -> set:
+    """names 中已有以 retry_of 指向它、并且执行成功的重做任务的那些编号。"""
+    from .tasks import repository
+    from .tasks.query import safe_meta as _safe_meta, status as _status
+    names = set(names)
+    if not names:
+        return set()
+    return {meta["retry_of"] for d in repository.iter_task_dirs(root)
+            if (meta := _safe_meta(d)).get("retry_of") in names and _status(d)["status"] == "succeeded"}
 
 
 def _finish_children(task_dir: Path) -> dict:
