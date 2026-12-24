@@ -48,8 +48,11 @@ if worker and "{INJECT_METRIC}.py" in prompt and "export.py" not in prompt:
     sys.exit(code)
 os.execv(argv[0], argv)
 '''
-INTEGRATE = ("上一轮被 Hub 阻断：{reasons}。只把这些文件从对应子任务的 cwd 原样复制到主仓库并提交，"
-             "不要重派任何子任务，不要改动其他文件，重跑 python3 -B check.py，最终按要求输出 hub_acceptance。")
+INTEGRATE = ("上一轮被 Hub 阻断：{reasons}。逐个处理：子任务工作树里多出的文件，原样复制（cp）到主仓库；"
+             "如果主仓库里的同名文件是你修正过的（子任务成果有误），不要再改主仓库，改用 delegate_task(retry_of=该子任务编号,"
+             "isolate=true,worker=kiro-worker) 让子任务按正确实现重做，wait_task 到成功后再原样复制。"
+             "不要重派其他子任务，重跑 python3 -B check.py 并提交，最终按要求输出 hub_acceptance。")
+MAX_RESUMES = 3  # 测试程序因阻断代为续跑的上限，超过则停止并如实判定
 
 
 # ---------- 判定（纯函数） ----------
@@ -84,12 +87,22 @@ def evaluate(facts: dict) -> list[tuple[str, bool, object]]:
     by_kind = {}
     for w in metrics:
         by_kind.setdefault(w["kind"], []).append(w)
-    add("六项指标各派发一次且成功", set(by_kind) == set(base.METRICS) and all(
-        len(v) == 1 and v[0].get("status") == "succeeded" for v in by_kind.values()),
-        {k: [(w["task_id"][-6:], w.get("status")) for w in v] for k, v in by_kind.items()})
+    blocked_ids = {tid for l in leads for tid in (l.get("unintegrated") or {})}
+
+    def metric_ok(runs):
+        # 未被阻断的指标只能执行一次；被指出成果未整合的指标可以按原编号重做，最新一次必须成功
+        latest = runs[-1]
+        retries_ok = all(r.get("retry_of") in blocked_ids or r is runs[0] for r in runs)
+        return latest.get("status") == "succeeded" and (len(runs) == 1 or (retries_ok and runs[0]["task_id"] in blocked_ids))
+    add("六项指标各派发一次且成功（仅被阻断的指标可按原编号重做）", set(by_kind) == set(base.METRICS) and all(
+        metric_ok(sorted(v, key=lambda w: w.get("created_at") or 0)) for v in by_kind.values()),
+        {k: [(w["task_id"][-6:], w.get("status"), (w.get("retry_of") or "")[-6:]) for w in v] for k, v in by_kind.items()})
 
     spans, timeline = [], {}
-    for w in metrics:
+    first_runs = {}
+    for w in sorted(metrics, key=lambda w: w.get("created_at") or 0):
+        first_runs.setdefault(w["kind"], w)  # 并发按首轮六个指标计算
+    for w in first_runs.values():
         t = w.get("timing") or {}
         start, end = t.get("worker_started_at"), t.get("worker_exited_at")
         timeline[w["task_id"][-6:]] = {"排队": t.get("runner_started_at") and w.get("created_at") and
@@ -97,7 +110,7 @@ def evaluate(facts: dict) -> list[tuple[str, bool, object]]:
                                        "执行开始": start, "执行结束": end}
         if isinstance(start, (int, float)) and isinstance(end, (int, float)) and end > start:
             spans.append((start, end))
-    peak = _peak(spans) if len(spans) == len(metrics) and metrics else 0
+    peak = _peak(spans) if len(spans) == len(first_runs) and first_runs else 0
     add(f"真实并发：至少两个指标子任务同时执行且不超过上限 {limit}",
         isinstance(limit, int) and 2 <= peak <= limit, {"峰值": peak, "执行阶段": timeline})
 
@@ -181,6 +194,7 @@ def collect(settings, project: Path, main: str) -> dict:
             kind = "export" if "export.py" in meta.get("prompt", "")[:300] else base._metric_of(meta)
             cwd = meta.get("cwd")
             item.update(kind=kind, isolated=bool(meta.get("isolated_child")), cwd=cwd, timing=result.get("timing"),
+                        retry_of=meta.get("retry_of"),
                         resumes=result.get("resumes") or [], worktree_registered=cwd in worktrees,
                         branch_exists=f"agent/{folder.name}" in branches)
             workers.append(item)
@@ -239,8 +253,7 @@ def _note_injection(settings, main, project):
             print("injected", tid, INJECT_FILE, flush=True)
 
 
-def monitor(settings, main, project):
-    answered = changed = False
+def monitor(settings, main, project, *, answered=False, changed=False):
     resumed = set()
     idle, previous, start = 0, None, time.monotonic()
     while time.monotonic() - start < 7200:
@@ -273,7 +286,7 @@ def monitor(settings, main, project):
                     changes.reject_change(main, pending["id"], settings)
         leads = [a for a in row["attempts"] if a["role"] == "lead"]
         last = leads[-1] if leads else None
-        if last and last["status"] == "failed" and last["task_id"] not in resumed:
+        if last and last["status"] == "failed" and last["task_id"] not in resumed and len(resumed) < MAX_RESUMES:
             result = hub._status(settings.home / "tasks" / last["task_id"])
             pending = result.get("unintegrated_children") or {}
             if pending:  # 未合入成果被阻断：按 Hub 指出的任务和文件续跑整合
@@ -313,9 +326,27 @@ if __name__ == "__main__":
     parser.add_argument("--label", default="F5")
     parser.add_argument("--verify", type=Path, help="现场复核之前的临时目录，不调用任何 CLI")
     parser.add_argument("--evidence", type=Path, help="凭证据文件复核（工作树已清理时）")
+    parser.add_argument("--resume", type=Path, help="测试程序中断后，在原临时目录上按最近一次阻断继续并完成验收")
     args = parser.parse_args()
     if args.evidence:
         ok = report(json.loads(args.evidence.read_text(encoding="utf-8"))["facts"], args.label, None)
+    elif args.resume:
+        import os
+        base_dir = args.resume.resolve(strict=True)
+        os.environ["AGENT_HUB_HOME"] = str(base_dir / "hub")
+        settings = config.load_settings()
+        main, = [p.stem for p in (settings.home / "decisions").glob("*.json")]
+        row = main_detail.find(settings, main)
+        leads = [a for a in row["attempts"] if a["role"] == "lead"]
+        if leads and leads[-1]["status"] in ("failed", "cancelled"):  # 测试程序中断时最后一轮被取消：按最近一次阻断续跑
+            blocked = next((hub._status(settings.home / "tasks" / a["task_id"]).get("unintegrated_children")
+                            for a in reversed(leads) if hub._status(settings.home / "tasks" / a["task_id"])
+                            .get("unintegrated_children")), {})
+            reasons = "；".join(f"{tid}：{msg}" for tid, msg in blocked.items()) or "上一轮未完成"
+            reply = hub.continue_task(leads[-1]["task_id"], INTEGRATE.format(reasons=reasons), 3600, settings)
+            print("resumed", reply["task_id"], reasons, flush=True)
+        monitor(settings, main, base_dir / "project", answered=True, changed=True)
+        ok = report(collect(settings, base_dir / "project", main), args.label, EVIDENCE)
     elif args.verify:
         import os
         base_dir = args.verify.resolve(strict=True)

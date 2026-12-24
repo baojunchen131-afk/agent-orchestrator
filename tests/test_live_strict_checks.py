@@ -127,6 +127,18 @@ def test_bad_facts_fail(break_it, expected):
     assert any(expected in name for name in bad), bad
 
 
+def test_blocked_metric_may_be_redone_by_retry():
+    facts = good()
+    blocked = facts["workers"][5]
+    facts["leads"][0]["unintegrated"][blocked["task_id"]] = "customers.py 尚未整合到主工作区"
+    blocked["status"] = "succeeded"
+    facts["workers"].append({**copy.deepcopy(blocked), "task_id": "20261224-100800-kiro-redo01", "created_at": 500,
+                             "retry_of": blocked["task_id"], "cwd": f"{PROJECT}/.agent-hub-worktrees/redo01"})
+    assert failed(facts) == set()
+    facts["workers"][-1]["retry_of"] = None  # 不是按原编号重做
+    assert any("六项指标" in n for n in failed(facts))
+
+
 def test_exit_code_and_evidence_file(tmp_path, capsys):
     out = tmp_path / "e.json"
     assert strict.report(good(), "t", out) is True
