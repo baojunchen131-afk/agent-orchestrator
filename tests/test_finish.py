@@ -131,3 +131,14 @@ def test_finish_does_not_import_entrypoints():
         elif isinstance(node, ast.Import):
             names = [p for a in node.names for p in a.name.split(".")]
         assert not {"hub", "runner", "server", "web"} & set(names), ast.dump(node)
+
+
+def test_result_records_phase_timing(tmp_path):
+    """F4：结果记录排队、准备、执行、收尾的分界时间，真实验收据此计算实际并发。"""
+    folder = _task(tmp_path, tid="20261223-130000-dsh-eeeeee", code="import time; time.sleep(0.3)",
+                   role="worker", created_at=__import__("time").time())
+    runner.run(folder)
+    result = _result(folder)
+    t = result["timing"]
+    assert t["runner_started_at"] <= t["worker_started_at"] < t["worker_exited_at"] <= result["finished_at"]
+    assert t["worker_exited_at"] - t["worker_started_at"] >= 0.3

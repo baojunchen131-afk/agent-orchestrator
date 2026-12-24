@@ -40,6 +40,10 @@ def settle_status(ctx, deps) -> None:
     ctx.result = {
         "status": ctx.status, "exit_code": ctx.exit_code,
         "duration_s": round(time.time() - ctx.started, 1), "finished_at": time.time(),
+        # 各阶段时间：派发到 runner_started_at 为排队，到 worker_started_at 为准备，到 worker_exited_at 为执行（含续接与
+        # 超时恢复），之后到 finished_at 为收尾。真实验收按执行阶段计算并发。
+        "timing": {"runner_started_at": ctx.started, "worker_started_at": ctx.launched_at,
+                   "worker_exited_at": ctx.exited_at},
     }
     if ctx.resumes:
         ctx.result["resumes"] = ctx.resumes

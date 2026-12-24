@@ -125,6 +125,7 @@ def supervise(sup: Supervisor, task_dir: Path, meta: dict, lead: bool):
         open(stdin_file if stdin_file.exists() else os.devnull, "rb") as inp,
     ):
         try:
+            launched_at = time.time()  # worker 进程启动：此前为 Runner 准备阶段
             sup.proc = sup.groups.start(
                 meta["argv"], cwd=meta.get("run_dir") or meta["cwd"], stdin=inp, stdout=out, stderr=err
             )
@@ -158,7 +159,8 @@ def supervise(sup: Supervisor, task_dir: Path, meta: dict, lead: bool):
         exit_code, timed_out, deadline, pause_reason, session_id = _timeout_retry(
             sup, task_dir, meta, lead, started, deadline, patrol_tick, resumes, out, err, exit_code, timed_out,
             session_id, stream)
-    return SimpleNamespace(started=started, deadline=deadline, exit_code=exit_code, timed_out=timed_out,
+    return SimpleNamespace(started=started, launched_at=launched_at, exited_at=time.time(), deadline=deadline,
+                           exit_code=exit_code, timed_out=timed_out,
                            resumes=resumes, recovery_error=recovery_error, pause_reason=pause_reason,
                            session_id=session_id, patrol_tick=patrol_tick, sid=sid)
 
