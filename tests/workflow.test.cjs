@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const appSrc = fs.readFileSync(path.join(__dirname, "../agent_hub/static/app.js"), "utf8");
+const appSrc = require("./app_source.cjs").appSource();
 const mdSrc = fs.readFileSync(path.join(__dirname, "../agent_hub/static/main-detail.js"), "utf8");
 const css = fs.readFileSync(path.join(__dirname, "../agent_hub/static/main-detail.css"), "utf8");
 

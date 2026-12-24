@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const source = fs.readFileSync(path.join(__dirname, "../agent_hub/static/app.js"), "utf8");
+const source = require("./app_source.cjs").appSource();
 const apiSource = source.slice(source.indexOf("async function api("), source.indexOf("let toastTimer"));
 function request(status, body) {
   const fetch = async () => ({ok: status === 200, status, json: async () => body});

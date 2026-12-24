@@ -213,5 +213,5 @@ test("样式：面板防横向溢出", () => {
 test("页面接入：index.html 引入、app.js 嵌入配置页", () => {
   const html = fs.readFileSync(path.join(dir, "index.html"), "utf8");
   assert.ok(html.indexOf("policies.js") < html.indexOf("app.js") && html.includes("policies.css"));
-  assert.match(fs.readFileSync(path.join(dir, "app.js"), "utf8"), /app\.append\(pcView\(\)\)/);
+  assert.match(require("./app_source.cjs").appSource(), /app\.append\(pcView\(\)\)/);
 });

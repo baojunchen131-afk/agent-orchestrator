@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const source = fs.readFileSync(require.resolve("../agent_hub/static/app.js"), "utf8");
+const source = require("./app_source.cjs").appSource();
 
 function h(tag, attrs, ...children) {
   return {tag,...attrs,children:children.flat(),replaceChildren(...kids){this.children=kids;}};
