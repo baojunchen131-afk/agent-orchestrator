@@ -1,14 +1,13 @@
 """Agent 适配器接口（Plan2 C1）。
 
-每个 CLI 一个适配器，声明能力并负责命令、输入、输出解析和会话恢复。派发与执行流程只通过注册表
+每个 CLI 一个适配器，声明能力并负责命令、输入、输出解析和会话恢复。派发与执行流程通过注册表
 取适配器，遇到未注册、命令不可用、不支持的角色、不支持按任务指定模型或不支持续跑时给出明确错误，
-不做静默替换。C1 先用适配器包装现有实现，C2 逐个迁移，C3 去掉核心流程里按名字判断的分支。
+不做静默替换。C2 已把五个 Agent 的实现迁入各自模块，C3 去掉核心流程里按名字判断的分支。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 from ..errors import HubError
 
@@ -121,34 +120,3 @@ class Adapter:
     def resume(self, argv: list[str], session_id: str, prompt: str) -> Prepared:
         """在原会话续跑：返回新命令和标准输入。多次调用不会重复追加续跑参数。"""
         raise ResumeNotSupported(f"{self.label or self.name} 不支持续跑原会话")
-
-
-@dataclass
-class LegacyAdapter(Adapter):
-    """包装 workers.build_command / parse_output 的现有实现，行为与迁移前一致。"""
-    name: str = ""
-    label: str = ""
-    capabilities: Capabilities = Capabilities()
-    command_field: str = ""
-    resume_argv: Callable[[list[str], str, str], Prepared] | None = None
-    # C2 迁移前，包装的 workers.build_command 只覆盖这些角色；其他角色的命令仍由派发流程分别生成
-    prepare_roles: tuple[str, ...] = ("worker",)
-
-    def prepare(self, prompt, settings, *, role="worker", cwd=None, **options) -> Prepared:
-        from ..workers import build_command
-        if role not in self.prepare_roles:
-            raise NotImplementedError(f"{self.label or self.name} 的{role}命令尚未迁入适配器（Plan2 C2）")
-        argv, stdin = build_command(self.name, prompt, settings, cwd=cwd, **options)
-        return Prepared(argv=argv, stdin=stdin)
-
-    def parse_result(self, stdout) -> Parsed:
-        from ..workers import parse_output
-        parsed = parse_output(self.name, stdout)
-        return Parsed(text=parsed["text"], extra=parsed["extra"])
-
-    def resume(self, argv, session_id, prompt):
-        if not self.capabilities.resume or self.resume_argv is None:
-            return super().resume(argv, session_id, prompt)
-        if not session_id:
-            raise ResumeNotSupported(f"{self.label or self.name} 没有可续跑的会话标识")
-        return self.resume_argv(argv, session_id, prompt)

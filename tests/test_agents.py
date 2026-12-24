@@ -122,11 +122,10 @@ def test_prepare_matches_workers_for_covered_roles(settings, tmp_path, name):
         prepared = adapter.prepare("写 hello", settings, role=role, cwd=tmp_path, **extra)
         expected = legacy.get((name, role), lambda: workers.build_command(name, "写 hello", settings, cwd=tmp_path))()
         assert (prepared.argv, prepared.stdin) == expected, role
-    legacy = isinstance(adapter, base.LegacyAdapter)
     for role in set(base.ROLES) - set(adapter.prepare_roles):
-        expected = (NotImplementedError, "C2") if legacy else (agents.RoleNotSupported, "不支持作为")
-        with pytest.raises(expected[0], match=expected[1]):
+        with pytest.raises(agents.RoleNotSupported, match="不支持作为"):
             adapter.prepare("写 hello", settings, role=role, cwd=tmp_path)
+    assert {r for r in base.ROLES if adapter.capabilities.supports(r)} == set(adapter.prepare_roles)
 
 
 def test_resume_matches_existing_rules_and_is_idempotent():

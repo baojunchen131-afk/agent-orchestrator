@@ -1,6 +1,6 @@
 # Plan2 · agent-orchestrator 架构重构
 
-**状态**　C2 进行中（DSH、WorkBuddy、百炼、Codex 已迁移）；B4 真实验收待验收（三次未通过，待用户决定 Kiro 模型）（共 17 个计划批次，另加补充批次 A3.1）　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
+**状态**　C2 已验收，下一批 C3；B4 真实验收待验收（三次未通过，待用户决定 Kiro 模型）（共 17 个计划批次，另加补充批次 A3.1）　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
 
 本期目标是让维护者能单独修改派发规则、执行流程或某个 Worker，并通过测试证明其他流程保持原有行为。先固定外部行为，逐步迁移实现。每一步都应能独立交付和回退。
 
@@ -283,7 +283,7 @@ B4、C3 和最终交付时在临时 Git 仓库复验。复用 [Plan1 订单验�
 - 百炼审查 `20261223-225250-claude-d48fbc` 结论通过，无阻塞。采纳 10 条建议中的 9 条：prepare 增加角色参数、resume 返回命令和标准输入、Kiro 续跑去重、续跑能力按角色声明、空白模型视为未指定、测试从源码取值、补会话与用量样本、补续跑幂等用例、改为检查传递导入。Codex 未报告用量时写入空字典的问题留到 C2 迁移 Codex 时处理。
 - Python 全量 801 项、Node 53 项通过。
 
-### C2 进行中
+### C2 已验收
 
 - 迁移前在 `5e32eb7` 生成 [端到端基线](tests/fixtures/agent_contracts.json)，[对照测试](tests/test_agent_contracts.py) 用假 CLI 跑 14 个用例：DSH、WorkBuddy 的成功、失败、结构化错误、未登录，DSH 的 `--json` 事件流（按任务模型的 `--patch`、Git 工作树的 `--add-dir`、无 final、final 报错），Codex、百炼、Kiro 的成功执行。记录状态、错误、会话、用量、费用、输出和实时日志，检查密钥不写入任务目录，并固定各 Worker 的输出解析和 DSH 实时日志转换样本。
 - DSH：命令、`--json` 事件解析、按任务模型的 patch 和实时日志转换迁入 [agents/dsh.py](agent_hub/agents/dsh.py)，共用的提示尾注与 Git 元数据目录查找迁入 [agents/common.py](agent_hub/agents/common.py)，workers.py 保留同名导出并委托。已迁移的适配器对不支持的角色抛 `RoleNotSupported`。百炼审查 `20261223-232321-claude-b9cca0` 结论通过，采纳 5 条建议：补 DSH 事件流端到端用例、补解析分支样本、固定实时日志转换、基线记录生成版本、更新文档字段名。另 1 条（假 CLI 不回显环境变量，无法模拟 Worker 自身泄漏密钥）记为已知限制。Python 全量 803 项、Node 53 项通过。
@@ -291,6 +291,7 @@ B4、C3 和最终交付时在临时 Git 仓库复验。复用 [Plan1 订单验�
 - WorkBuddy：命令与 JSON 结果解析迁入 [agents/workbuddy.py](agent_hub/agents/workbuddy.py)，结果解析函数供百炼复用。百炼审查 `20261224-075321-claude-22c438` 结论通过，4 条建议均已采纳（缓存用量样本、命令变体、解析边界、去掉多余的 noqa）。Python 全量 804 项、Node 53 项通过。
 - claude-bailian：主控与执行者命令、只读规划、只读审查、输出解析和 PATH 补全迁入 [agents/bailian.py](agent_hub/agents/bailian.py)，裁判结论解析与审查工具清单迁入 agents/common.py，bailian.py、stages.py、workers.py、hub.py 保留同名入口。迁移前在 `6dc4d84` 重新生成两份基线，补百炼的消息数组、无结果、多模型、结论大小写与严重度规范化、无效严重度、末行等解析样本，以及 Git 工作树下审查、DSH、WorkBuddy 的 `--add-dir` 命令。百炼审查 `20261224-080415-claude-7565d0` 结论通过，采纳 5 条建议：删除重复的续跑函数、清理未使用的导入、仓库根目录单一来源、补解析样本、补 Git 工作树命令。PATH 补全与百炼主控超时续跑的覆盖不足属迁移前已有的空白，记为待补。Python 全量 804 项、Node 53 项通过。
 - Codex：codex.py 全部内容迁入 [agents/codex.py](agent_hub/agents/codex.py)，新增只读规划、只读审查命令与适配器，codex.py、stages.py、workers.py 保留兼容入口。为避免 config → codex → agents → config 的导入环，Codex 与百炼的 MCP server 启动目录改为调用时读取 `config.HUB_ROOT`。迁移前在 `fb20fdd` 重新生成基线，补 Codex 裁判命令和带结论、本轮失败、只有中间消息的事件流样本。百炼审查 `20261224-085048-claude-cc1c37` 结论通过，采纳 4 条建议：删除重复的续跑函数、仓库根目录单一来源、补裁判命令基线、补解析样本。各适配器 `environment` 签名统一留到 C3。Python 全量 804 项、Node 53 项通过。
+- Kiro：命令、任务级 Agent 配置、主控与返工及续跑提示词、续跑命令、网络错误识别和输出解析迁入 [agents/kiro.py](agent_hub/agents/kiro.py)，终端控制码清理迁入 agents/common.py，workers.py 只保留兼容导出。五个 Agent 全部迁移，注册表直接注册各适配器，删除包装旧实现的 LegacyAdapter 与重复的续跑函数。迁移前在 `d262e14` 重新生成命令基线，补 Kiro 提示词和任务级 Agent 配置（主控与执行者，默认、只写目标目录加只读目录、可写全部允许目录三种配置）。迁移中漏改的函数内相对导入由派发矩阵发现并修正。百炼审查 `20261224-091950-claude-553fbe` 结论通过，采纳 3 条建议：更新接口文档、更新 workers 模块说明、补可写全部允许目录的配置基线。Python 全量 804 项、Node 53 项通过。
 
 ### 指标记录
 
@@ -308,4 +309,5 @@ B4、C3 和最终交付时在临时 Git 仓库复验。复用 [Plan1 订单验�
 | `d412670` | B3 | 795 | 52 | 31 | 244 | 18 | 61 / 12131 |
 | `4fdab7f` | B4 | 795 | 52 | 31 | 26 | 18 | 62 / 12256 |
 | `badf33d` | C1 | 795 | 52 | 31 | 26 | 18 | 65 / 12516 |
-| C2 DSH 提交 | C2 DSH | 795 | 52 | 31 | 26 | 18 | 67 / 12565 |
+| `3b4d201` | C2 DSH | 795 | 52 | 31 | 26 | 18 | 67 / 12565 |
+| C2 Kiro 提交 | C2 全部 | 782 | 52 | 31 | 26 | 18 | 71 / 12756 |

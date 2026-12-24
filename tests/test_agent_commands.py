@@ -17,7 +17,7 @@ from agent_hub.config import Settings
 TESTS = Path(__file__).parent
 ROOT = TESTS.parent
 GOLDEN = TESTS / "fixtures" / "agent_commands.json"
-BASELINE = "fb20fdd"
+BASELINE = "d262e14"
 
 
 @pytest.fixture
@@ -65,9 +65,38 @@ def _commands(settings, cwd):
     return out
 
 
+def _kiro_texts_and_agents(settings, tmp):
+    """Kiro 的提示词与任务级 Agent 配置（主控与执行者、可写范围和只读目录两种配置）。"""
+    base = {"name": "orchestrator", "prompt": "主控", "tools": ["read", "write", "shell", "@agent-hub"],
+            "allowedTools": ["read", "grep", "write", "@agent-hub/get_task"],
+            "mcpServers": {"agent-hub": {"command": "uv", "autoApprove": ["get_task"]}},
+            "toolsSettings": {"write": {"deniedPaths": ["/etc/**"]}, "shell": {"deniedCommands": ["rm -rf .*"]}}}
+    (settings.kiro_workspace / ".kiro/agents/orchestrator.json").write_text(json.dumps(base))
+    issues = [{"severity": "high", "problem": "空指针", "file": "a.py", "line": 3, "evidence": "e", "unit_id": "U1"}]
+    out = {"kiro_prompt": workers.kiro_prompt("实现登录", "/p", "T1"),
+           "kiro_fix_prompt": workers.kiro_fix_prompt(issues, [dict(issues[0], needs_human=True)], 2, "R1"),
+           "kiro_continue_prompt": workers.kiro_continue_prompt("补充", "/p"),
+           "kiro_continue_interrupted": workers.kiro_continue_prompt("", "/p", interrupted=True),
+           "task_agent_name": workers.task_agent_name("T1")}
+    settings = replace(settings, protected_roots=(tmp / "protected",))  # 固定受保护目录，基线不依赖仓库位置
+    home_ro = Path.home() / "plan2-readonly-sample"
+    narrow = replace(settings, kiro_write_scope="target", read_only_roots=(tmp / "ro", home_ro))
+    wide = replace(settings, kiro_write_scope="allowed")
+    for label, s in (("default", settings), ("target-readonly", narrow), ("allowed-roots", wide)):
+        lead = workers.write_task_agent(s, "T1", tmp / "project", "ROOT1")
+        out[f"agent/{label}/lead"] = json.loads(lead.read_text(encoding="utf-8"))
+        folder = tmp / f"worker-{label}"
+        folder.mkdir()
+        worker = workers.write_task_agent(s, "T2", tmp / "project", worker_dir=folder)
+        out[f"agent/{label}/worker"] = json.loads(worker.read_text(encoding="utf-8"))
+    return out
+
+
 def _normalize(value, tmp):
     text = json.dumps(value, ensure_ascii=False, sort_keys=True)
-    text = text.replace(str(tmp), "<TMP>").replace(sys.executable, "<PY>").replace(str(ROOT), "<REPO>")
+    for path in {str(tmp), str(tmp.resolve())}:  # 拒绝命令里的路径经过正则转义
+        text = text.replace(json.dumps(re.escape(path), ensure_ascii=False)[1:-1], "<TMP>")
+    text = text.replace(str(tmp.resolve()), "<TMP>").replace(str(tmp), "<TMP>").replace(sys.executable, "<PY>").replace(str(ROOT), "<REPO>")
     return json.loads(re.sub(r"<REPO>[^\"]*?/agent_hub", "<REPO>/agent_hub", text))
 
 
@@ -90,7 +119,12 @@ def test_commands_match_baseline(settings, tmp_path):
                        ("dsh", lambda: workers.build_command("dsh", "写 hello", settings, cwd=worktree)),
                        ("workbuddy", lambda: workers.build_command("workbuddy", "写 hello", settings, cwd=worktree))):
         commands[f"worktree/{name}"] = call()
-    data = {"baseline": BASELINE, "commands": _normalize(commands, tmp_path)}
+    commands.update(_kiro_texts_and_agents(settings, tmp_path))
+    data = {"baseline": BASELINE, "commands": _normalize(commands, tmp_path).copy()}
+    text = json.dumps(data["commands"], ensure_ascii=False)
+    home = str(Path.home())
+    text = text.replace(json.dumps(re.escape(home), ensure_ascii=False)[1:-1], "<HOME>").replace(home, "<HOME>")
+    data["commands"] = json.loads(text)
     if os.environ.get("UPDATE_AGENT_COMMANDS"):
         GOLDEN.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     expected = json.loads(GOLDEN.read_text(encoding="utf-8"))

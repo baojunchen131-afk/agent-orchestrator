@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from .bailian import BailianAdapter
 from .codex import CodexAdapter
+from .kiro import KiroAdapter
 from .dsh import DshAdapter
 from .workbuddy import WorkBuddyAdapter
-from .base import (Adapter, AgentNotRegistered, AgentUnavailable, Capabilities, LegacyAdapter, ModelNotSupported,
-                   Prepared, ResumeNotSupported, RoleNotSupported)
+from .base import (Adapter, AgentNotRegistered, AgentUnavailable, ModelNotSupported, ResumeNotSupported,
+                   RoleNotSupported)
 
 ROLE_LABELS = {"lead": "主控", "worker": "执行者", "planner": "规划者", "reviewer": "裁判"}
 _REGISTRY: dict[str, Adapter] = {}
@@ -59,28 +60,7 @@ def capability_table() -> dict[str, dict]:
             for name, a in _REGISTRY.items()}
 
 
-def _kiro_resume(argv, session_id, prompt):
-    """去掉旧的 --resume-id 后插入新的，替换末尾的提示词（与 timeout_recovery.command 一致）。"""
-    from ..workers import kiro_resume_argv
-    argv = list(argv)
-    if "--resume-id" in argv:
-        i = argv.index("--resume-id")
-        del argv[i:i + 2]
-    return Prepared(argv=kiro_resume_argv(argv, session_id, prompt))
-
-
-
-
-# 注册顺序与 workers.WORKERS 一致。能力来源：主控 web.task_create 的 controller 取值；规划者 stages.PLANNERS；裁判 routing.reviewer；
-# 按任务指定模型 hub.resolve_model；续跑 query.detail 的 can_continue 与 timeout_recovery.command。
-_BUILTIN = {a.name: a for a in (
-    LegacyAdapter(name="kiro", label="Kiro", command_field="kiro_cmd", resume_argv=_kiro_resume,
-                  prepare_roles=("lead", "worker"),
-                  capabilities=Capabilities(lead=True, worker=True, resume_roles=("lead",))),  # 会话经 --list-sessions 查找
-)}
-_BUILTIN["dsh"] = DshAdapter()  # C2 已迁移
-_BUILTIN["workbuddy"] = WorkBuddyAdapter()
-_BUILTIN["claude"] = BailianAdapter()
-_BUILTIN["codex"] = CodexAdapter()
-for _name in ("kiro", "dsh", "codex", "workbuddy", "claude"):
-    register(_BUILTIN[_name])
+# 注册顺序与 workers.WORKERS 一致。能力来源：主控 web.task_create 的 controller 取值；规划者 stages.PLANNERS；
+# 裁判 routing.reviewer；按任务指定模型 hub.resolve_model；续跑 query.detail 的 can_continue 与 timeout_recovery.command。
+for _adapter in (KiroAdapter(), DshAdapter(), CodexAdapter(), WorkBuddyAdapter(), BailianAdapter()):
+    register(_adapter)

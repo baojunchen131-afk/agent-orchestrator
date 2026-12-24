@@ -6,6 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
+
 REPORT_FOOTER = """
 
 ---
@@ -52,6 +53,8 @@ def git_add_dirs(cwd: Path | None, settings) -> list[str]:
 
 # 审查员只读：只开放读取工具和不会改文件的 git 命令，以及常见的测试命令（运行项目自己的测试）
 REVIEW_TOOLS = "Read,Grep,Glob,Bash"
+
+
 REVIEW_ALLOWED = [
     "Read", "Grep", "Glob",
     "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)", "Bash(ls:*)",
@@ -61,6 +64,8 @@ REVIEW_ALLOWED = [
     "Bash(.venv/bin/python -m pytest:*)", "Bash(.venv/bin/pytest:*)", "Bash(.venv/bin/python -m unittest:*)",
     "Bash(uv run python -m pytest:*)", "Bash(node --test:*)", "Bash(npx vitest run:*)", "Bash(npx jest:*)",
 ]
+
+
 VERDICT_RE = re.compile(r"```json\s*(.*?)\s*```", re.S)
 
 
@@ -93,3 +98,10 @@ def parse_verdict(text: str) -> dict | None:
         verdict = "fail"
     return {"verdict": verdict,
             "summary": str(data.get("summary", "")), "issues": issues}
+
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI_RE.sub("", text).replace("\r", "")

@@ -1,8 +1,6 @@
-"""每个 worker 的命令行拼装和输出解析。新增 worker 只需要改这个文件。"""
+"""Worker 命令与输出的兼容入口。各 Agent 的实现在 agents/ 包，新增 Worker 实现适配器并注册即可（见 docs/plan2-agents.md）。"""
 from __future__ import annotations
 
-import json
-import re
 from pathlib import Path
 from typing import Literal
 
@@ -10,6 +8,9 @@ from .agents.common import (REPORT_FOOTER, REVIEW_ALLOWED, REVIEW_TOOLS, VERDICT
                             git_dirs_outside, parse_verdict)
 from .agents.workbuddy import result as _wb_result  # noqa: F401  兼容旧引用
 from .agents.dsh import event_text as dsh_event_text, read_events as _dsh_events, model_patch as dsh_model_patch  # noqa: F401
+from .agents.common import ANSI_RE, strip_ansi  # noqa: F401
+from .agents.kiro import (KIRO_AGENT, KIRO_TRANSIENT_RE, SESSION_TAG, kiro_continue_prompt, kiro_fix_prompt,  # noqa: F401
+                          kiro_prompt, kiro_resume_argv, task_agent_name, write_task_agent)
 from .config import Settings
 
 Worker = Literal["kiro", "dsh", "codex", "workbuddy", "claude"]
@@ -17,138 +18,14 @@ Worker = Literal["kiro", "dsh", "codex", "workbuddy", "claude"]
 WORKERS: tuple[str, ...] = ("kiro", "dsh", "codex", "workbuddy", "claude")
 # MCP 派发的 Kiro 仅作执行者，不挂载主控工具。
 SUB_WORKERS = WORKERS
-KIRO_AGENT = "orchestrator"
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
-
-
-def task_agent_name(task_id: str) -> str:
-    return f"{KIRO_AGENT}-{task_id}"
-
-
-def write_task_agent(settings: Settings, task_id: str, project_dir: Path, agent_task_id: str | None = None, *, worker_dir: Path | None = None) -> Path:
-    """基于 .kiro/agents/orchestrator.json 生成本任务专用的 agent，按配置收紧写入范围和只读目录。
-
-    文件写在 <kiro_workspace>/.kiro/agents/ 下（Kiro 只从这里加载工作区 agent），任务结束后由 runner 删除。
-    """
-    agents = settings.kiro_workspace / ".kiro/agents"
-    base = json.loads((agents / f"{KIRO_AGENT}.json").read_text(encoding="utf-8"))
-    if worker_dir is not None:
-        agents = worker_dir / ".kiro/agents"
-        agents.mkdir(parents=True, exist_ok=True)
-        local = ["read", "write", "shell", "grep", "glob", "code", "todo_list"]
-        base.update(prompt="你是 Kiro 执行者。自己完成任务并测试，禁止派发子任务。用 ## 结论 汇报结果。",
-                    description="独立执行任务", tools=local, mcpServers={},
-                    allowedTools=[t for t in base.get("allowedTools", []) if t in local])
-    else:
-        # 主控批量调度需要无人值守续调：把 schedule_tasks 加入 agent-hub 的自动批准白名单
-        hub_server = (base.get("mcpServers") or {}).get("agent-hub")
-        if isinstance(hub_server, dict):
-            approve = hub_server.setdefault("autoApprove", [])
-            if isinstance(approve, list) and "schedule_tasks" not in approve:
-                approve.append("schedule_tasks")
-    tools = base.setdefault("toolsSettings", {})
-    write = tools.setdefault("write", {})
-    shell = tools.setdefault("shell", {})
-    if settings.kiro_write_scope == "target":
-        writable = [str(project_dir)]
-    else:
-        writable = [str(r) for r in settings.allowed_roots]
-    write["allowedPaths"] = [f"{p}/**" for p in writable]
-    denied = list(write.get("deniedPaths") or [])
-    denied_cmds = list(shell.get("deniedCommands") or [])
-    from .config import protected_dirs
-    home = str(Path.home())
-    for ro in [*settings.read_only_roots, *protected_dirs(settings)]:
-        if f"{ro}/**" not in denied:
-            denied.append(f"{ro}/**")
-        # shell 不受 write 的路径限制；凡是提到这些目录的命令一律拒绝，防止 sed -i / cp 之类绕过。
-        # 同时覆盖 ~/ 和 $HOME/ 写法。这只是正则，换写法（cd 相对路径等）仍能绕过，真正的隔离要靠系统沙箱。
-        forms = {str(ro)}
-        if str(ro).startswith(home + "/"):
-            rel = str(ro)[len(home) + 1:]
-            forms |= {f"~/{rel}", f"$HOME/{rel}", f"${{HOME}}/{rel}"}
-        for form in sorted(forms):
-            pat = f".*{re.escape(form)}.*"
-            if pat not in denied_cmds:
-                denied_cmds.append(pat)
-    write["deniedPaths"] = denied
-    shell["deniedCommands"] = denied_cmds
-    # 继续任务时沿用原任务的 agent 名：Kiro 续接会话时要找到同名 agent，否则会退回默认 agent
-    base["name"] = task_agent_name(agent_task_id or task_id)
-    notes = [f"本任务可写目录：{', '.join(writable)}。其他目录只能读。"]
-    if settings.read_only_roots:
-        notes.append("只读参考目录（只能用 read / grep / glob / code 读取，shell 命令中出现这些路径会被拒绝，"
-                     "不能作为派发给 worker 的 cwd）：" + ", ".join(str(r) for r in settings.read_only_roots))
-    base["prompt"] = base.get("prompt", "") + "\n\n" + "\n".join(notes)
-    path = agents / f"{base['name']}.json"
-    path.write_text(json.dumps(base, ensure_ascii=False, indent=2), encoding="utf-8")
-    return path
-
-
-# Kiro 网络类错误：可以续接原会话重试
-KIRO_TRANSIENT_RE = re.compile(
-    r"dispatch failure|error sending request|having trouble responding|connection (reset|refused|closed)"
-    r"|ServiceUnavailable|InternalServerException|ThrottlingException|too many requests", re.I)
-SESSION_TAG = "agent-hub 任务"
-
-
-def kiro_prompt(task: str, project_dir: str, task_id: str = "") -> str:
-    """Kiro 在 workspace 根目录运行（为了加载 .kiro），目标项目目录通过 prompt 告诉它。
-
-    开头带上 task_id：Kiro 会话的标题取自第一条消息，runner 据此找到本任务对应的会话，用于续跑。
-    """
-    tag = f"【{SESSION_TAG} {task_id}】\n" if task_id else ""
-    return (
-        f"{tag}目标项目目录：{project_dir}\n"
-        "（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；"
-        "只修改目标项目目录内的文件。）\n\n"
-        f"用户任务：\n{task.strip()}\n"
-    )
-
-
-def kiro_fix_prompt(issues: list[dict], human: list[dict], round_no: int, review_id: str) -> str:
-    """审查不通过时交回给 Kiro 的修复要求（续接原会话）。"""
-    fmt = lambda n, i: (f"{n}. [{i.get('severity', '')}] {i.get('file', '')}{':' + str(i['line']) if i.get('line') else ''} "
-                        f"{i.get('problem', '')}\n   责任子任务：{i.get('unit_id') or '主控核对'}"
-                        f"\n   验收项：{i.get('acceptance') or '核对原需求'}\n   证据：{i.get('evidence', '')}")
-    text = (f"独立审查（任务 {review_id}）没有通过，这是第 {round_no} 轮自动修复。"
-            "审查员看不到你的汇报，可能误报：先逐条复现确认问题是否真实存在，再修复真实的问题；不属实的在汇报里说明理由。"
-            "修复后重新运行验收命令。\n\n需要修复的问题：\n" + "\n".join(fmt(n + 1, i) for n, i in enumerate(issues)))
-    if human:
-        text += ("\n\n下面这些问题审查员认为需要用户决定，不要处理，原样写进汇报的“需要用户决定的事项”：\n"
-                 + "\n".join(fmt(n + 1, i) for n, i in enumerate(human)))
-    return text
-
-
-def kiro_continue_prompt(extra: str, project_dir: str, interrupted: bool = False) -> str:
-    head = ("上一轮因为网络中断退出了。请从中断的地方继续完成原任务，不要从头重做。"
-            if interrupted else "继续这个会话里的任务。")
-    return (
-        f"{head}\n目标项目目录仍是：{project_dir}\n"
-        "之前派发的子任务如果还在运行，用 wait_task 继续等待它们的结果；已经结束的用 get_task 查看。"
-        "如果之前用 schedule_tasks 提交过批量调度，继续空参调用 schedule_tasks() 直到 done=true。"
-        "完成后按原来的格式汇报（## 结论 开头）。\n"
-        + (f"\n补充要求：\n{extra.strip()}\n" if extra.strip() else "")
-    )
-
-
-def kiro_resume_argv(argv: list[str], session_id: str, prompt: str) -> list[str]:
-    """在原来的 kiro 命令上插入 --resume-id，并替换最后的 prompt。"""
-    i = argv.index("chat") + 1
-    return [*argv[:i], "--resume-id", session_id, *argv[i:-1], prompt]
 
 
 def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str | None = None,
                   cwd: Path | None = None) -> tuple[list[str], str | None]:
     """返回 (argv, stdin 文本)。全部用 argv 列表执行，不经过 shell。"""
     if worker == "kiro":
-        # 汇报格式写在 orchestrator agent 的 prompt 里，这里不再追加 REPORT_FOOTER。
-        # 工具权限由 .kiro/agents/orchestrator.json 控制，不使用 --trust-all-tools。
-        agent = kiro_agent or KIRO_AGENT
-        argv = [*settings.kiro_cmd, "chat", "--no-interactive", "--agent", agent, "--wrap", "never"]
-        if settings.kiro_model:
-            argv += ["--model", settings.kiro_model]
-        return [*argv, prompt], None
+        from .agents import kiro
+        return kiro.command(prompt, settings, kiro_agent)
     if worker == "claude":
         from .agents import bailian
         return bailian.review_command(prompt, settings, cwd)
@@ -165,10 +42,6 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
     raise ValueError(f"未知 worker: {worker}，可选值: {', '.join(WORKERS)}")
 
 
-def strip_ansi(text: str) -> str:
-    return ANSI_RE.sub("", text).replace("\r", "")
-
-
 def parse_output(worker: str, stdout: str) -> dict:
     """把 worker 的原始输出整理成 {text, extra}。"""
     if worker == "codex":
@@ -178,24 +51,8 @@ def parse_output(worker: str, stdout: str) -> dict:
         from .agents import dsh
         return dsh.parse(stdout)
     if worker == "kiro":
-        text = strip_ansi(stdout)
-        # Kiro 的输出里先是工具调用过程，最终汇报以 “## 结论” 开头（orchestrator agent 规定的格式）
-        idx = text.rfind("## 结论")
-        if idx != -1:
-            from .issues import restore_kiro_blocks
-            report = restore_kiro_blocks(text[idx:])
-            return {"text": report.strip(), "extra": {"report_found": True}}
-        # Kiro 将最后一条独立回复的起始标记渲染为 “> ”。只接收尾部完整 JSON。
-        markers = list(re.finditer(r"(?im)^> (hub_acceptance(?:[ \t]+json)?[ \t]*\n)\s*(?=[{\[])", text))
-        if markers:
-            last = markers[-1]
-            try:
-                json.loads(text[last.end():])
-            except (ValueError, RecursionError):
-                pass
-            else:
-                text = text[:last.start()] + text[last.start(1):]
-        return {"text": text, "extra": {"report_found": False}}
+        from .agents import kiro
+        return kiro.parse(stdout)
     if worker == "claude":
         from .agents import bailian
         return bailian.parse(stdout)

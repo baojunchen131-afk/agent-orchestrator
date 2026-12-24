@@ -1,6 +1,257 @@
 {
- "baseline": "fb20fdd",
+ "baseline": "d262e14",
  "commands": {
+  "agent/allowed-roots/lead": {
+   "allowedTools": [
+    "read",
+    "grep",
+    "write",
+    "@agent-hub/get_task"
+   ],
+   "mcpServers": {
+    "agent-hub": {
+     "autoApprove": [
+      "get_task",
+      "schedule_tasks"
+     ],
+     "command": "uv"
+    }
+   },
+   "name": "orchestrator-ROOT1",
+   "prompt": "主控\n\n本任务可写目录：<TMP>。其他目录只能读。",
+   "tools": [
+    "read",
+    "write",
+    "shell",
+    "@agent-hub"
+   ],
+   "toolsSettings": {
+    "shell": {
+     "deniedCommands": [
+      "rm -rf .*",
+      ".*<TMP>/protected.*"
+     ]
+    },
+    "write": {
+     "allowedPaths": [
+      "<TMP>/**"
+     ],
+     "deniedPaths": [
+      "/etc/**",
+      "<TMP>/protected/**"
+     ]
+    }
+   }
+  },
+  "agent/allowed-roots/worker": {
+   "allowedTools": [
+    "read",
+    "grep",
+    "write"
+   ],
+   "description": "独立执行任务",
+   "mcpServers": {},
+   "name": "orchestrator-T2",
+   "prompt": "你是 Kiro 执行者。自己完成任务并测试，禁止派发子任务。用 ## 结论 汇报结果。\n\n本任务可写目录：<TMP>。其他目录只能读。",
+   "tools": [
+    "read",
+    "write",
+    "shell",
+    "grep",
+    "glob",
+    "code",
+    "todo_list"
+   ],
+   "toolsSettings": {
+    "shell": {
+     "deniedCommands": [
+      "rm -rf .*",
+      ".*<TMP>/protected.*"
+     ]
+    },
+    "write": {
+     "allowedPaths": [
+      "<TMP>/**"
+     ],
+     "deniedPaths": [
+      "/etc/**",
+      "<TMP>/protected/**"
+     ]
+    }
+   }
+  },
+  "agent/default/lead": {
+   "allowedTools": [
+    "read",
+    "grep",
+    "write",
+    "@agent-hub/get_task"
+   ],
+   "mcpServers": {
+    "agent-hub": {
+     "autoApprove": [
+      "get_task",
+      "schedule_tasks"
+     ],
+     "command": "uv"
+    }
+   },
+   "name": "orchestrator-ROOT1",
+   "prompt": "主控\n\n本任务可写目录：<TMP>/project。其他目录只能读。",
+   "tools": [
+    "read",
+    "write",
+    "shell",
+    "@agent-hub"
+   ],
+   "toolsSettings": {
+    "shell": {
+     "deniedCommands": [
+      "rm -rf .*",
+      ".*<TMP>/protected.*"
+     ]
+    },
+    "write": {
+     "allowedPaths": [
+      "<TMP>/project/**"
+     ],
+     "deniedPaths": [
+      "/etc/**",
+      "<TMP>/protected/**"
+     ]
+    }
+   }
+  },
+  "agent/default/worker": {
+   "allowedTools": [
+    "read",
+    "grep",
+    "write"
+   ],
+   "description": "独立执行任务",
+   "mcpServers": {},
+   "name": "orchestrator-T2",
+   "prompt": "你是 Kiro 执行者。自己完成任务并测试，禁止派发子任务。用 ## 结论 汇报结果。\n\n本任务可写目录：<TMP>/project。其他目录只能读。",
+   "tools": [
+    "read",
+    "write",
+    "shell",
+    "grep",
+    "glob",
+    "code",
+    "todo_list"
+   ],
+   "toolsSettings": {
+    "shell": {
+     "deniedCommands": [
+      "rm -rf .*",
+      ".*<TMP>/protected.*"
+     ]
+    },
+    "write": {
+     "allowedPaths": [
+      "<TMP>/project/**"
+     ],
+     "deniedPaths": [
+      "/etc/**",
+      "<TMP>/protected/**"
+     ]
+    }
+   }
+  },
+  "agent/target-readonly/lead": {
+   "allowedTools": [
+    "read",
+    "grep",
+    "write",
+    "@agent-hub/get_task"
+   ],
+   "mcpServers": {
+    "agent-hub": {
+     "autoApprove": [
+      "get_task",
+      "schedule_tasks"
+     ],
+     "command": "uv"
+    }
+   },
+   "name": "orchestrator-ROOT1",
+   "prompt": "主控\n\n本任务可写目录：<TMP>/project。其他目录只能读。\n只读参考目录（只能用 read / grep / glob / code 读取，shell 命令中出现这些路径会被拒绝，不能作为派发给 worker 的 cwd）：<TMP>/ro, <HOME>/plan2-readonly-sample",
+   "tools": [
+    "read",
+    "write",
+    "shell",
+    "@agent-hub"
+   ],
+   "toolsSettings": {
+    "shell": {
+     "deniedCommands": [
+      "rm -rf .*",
+      ".*<TMP>/ro.*",
+      ".*\\$HOME/plan2\\-readonly\\-sample.*",
+      ".*\\$\\{HOME\\}/plan2\\-readonly\\-sample.*",
+      ".*<HOME>/plan2\\-readonly\\-sample.*",
+      ".*\\~/plan2\\-readonly\\-sample.*",
+      ".*<TMP>/protected.*"
+     ]
+    },
+    "write": {
+     "allowedPaths": [
+      "<TMP>/project/**"
+     ],
+     "deniedPaths": [
+      "/etc/**",
+      "<TMP>/ro/**",
+      "<HOME>/plan2-readonly-sample/**",
+      "<TMP>/protected/**"
+     ]
+    }
+   }
+  },
+  "agent/target-readonly/worker": {
+   "allowedTools": [
+    "read",
+    "grep",
+    "write"
+   ],
+   "description": "独立执行任务",
+   "mcpServers": {},
+   "name": "orchestrator-T2",
+   "prompt": "你是 Kiro 执行者。自己完成任务并测试，禁止派发子任务。用 ## 结论 汇报结果。\n\n本任务可写目录：<TMP>/project。其他目录只能读。\n只读参考目录（只能用 read / grep / glob / code 读取，shell 命令中出现这些路径会被拒绝，不能作为派发给 worker 的 cwd）：<TMP>/ro, <HOME>/plan2-readonly-sample",
+   "tools": [
+    "read",
+    "write",
+    "shell",
+    "grep",
+    "glob",
+    "code",
+    "todo_list"
+   ],
+   "toolsSettings": {
+    "shell": {
+     "deniedCommands": [
+      "rm -rf .*",
+      ".*<TMP>/ro.*",
+      ".*\\$HOME/plan2\\-readonly\\-sample.*",
+      ".*\\$\\{HOME\\}/plan2\\-readonly\\-sample.*",
+      ".*<HOME>/plan2\\-readonly\\-sample.*",
+      ".*\\~/plan2\\-readonly\\-sample.*",
+      ".*<TMP>/protected.*"
+     ]
+    },
+    "write": {
+     "allowedPaths": [
+      "<TMP>/project/**"
+     ],
+     "deniedPaths": [
+      "/etc/**",
+      "<TMP>/ro/**",
+      "<HOME>/plan2-readonly-sample/**",
+      "<TMP>/protected/**"
+     ]
+    }
+   }
+  },
   "default/claude-lead": [
    [
     "claude-bailian",
@@ -255,6 +506,10 @@
    ],
    "写 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
   ],
+  "kiro_continue_interrupted": "上一轮因为网络中断退出了。请从中断的地方继续完成原任务，不要从头重做。\n目标项目目录仍是：/p\n之前派发的子任务如果还在运行，用 wait_task 继续等待它们的结果；已经结束的用 get_task 查看。如果之前用 schedule_tasks 提交过批量调度，继续空参调用 schedule_tasks() 直到 done=true。完成后按原来的格式汇报（## 结论 开头）。\n",
+  "kiro_continue_prompt": "继续这个会话里的任务。\n目标项目目录仍是：/p\n之前派发的子任务如果还在运行，用 wait_task 继续等待它们的结果；已经结束的用 get_task 查看。如果之前用 schedule_tasks 提交过批量调度，继续空参调用 schedule_tasks() 直到 done=true。完成后按原来的格式汇报（## 结论 开头）。\n\n补充要求：\n补充\n",
+  "kiro_fix_prompt": "独立审查（任务 R1）没有通过，这是第 2 轮自动修复。审查员看不到你的汇报，可能误报：先逐条复现确认问题是否真实存在，再修复真实的问题；不属实的在汇报里说明理由。修复后重新运行验收命令。\n\n需要修复的问题：\n1. [high] a.py:3 空指针\n   责任子任务：U1\n   验收项：核对原需求\n   证据：e\n\n下面这些问题审查员认为需要用户决定，不要处理，原样写进汇报的“需要用户决定的事项”：\n1. [high] a.py:3 空指针\n   责任子任务：U1\n   验收项：核对原需求\n   证据：e",
+  "kiro_prompt": "【agent-hub 任务 T1】\n目标项目目录：/p\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n实现登录\n",
   "models/claude-lead": [
    [
     "claude-bailian",
@@ -537,6 +792,7 @@
    ],
    "写 hello\n\n---\n完成后请按以下格式汇报（这段汇报会被主控 agent 读取）：\n1. 结论：完成 / 部分完成 / 失败\n2. 改动的文件列表\n3. 执行过的验证命令及结果\n4. 遗留问题或需要主控决定的事项\n"
   ],
+  "task_agent_name": "orchestrator-T1",
   "worktree/claude-review": [
    [
     "claude-bailian",
