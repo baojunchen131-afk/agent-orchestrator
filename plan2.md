@@ -1,6 +1,6 @@
 # Plan2 · agent-orchestrator 架构重构
 
-**状态**　C2 进行中（DSH、WorkBuddy、百炼已迁移）；B4 真实验收待验收（三次未通过，待用户决定 Kiro 模型）（共 17 个计划批次，另加补充批次 A3.1）　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
+**状态**　C2 进行中（DSH、WorkBuddy、百炼、Codex 已迁移）；B4 真实验收待验收（三次未通过，待用户决定 Kiro 模型）（共 17 个计划批次，另加补充批次 A3.1）　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
 
 本期目标是让维护者能单独修改派发规则、执行流程或某个 Worker，并通过测试证明其他流程保持原有行为。先固定外部行为，逐步迁移实现。每一步都应能独立交付和回退。
 
@@ -290,6 +290,7 @@ B4、C3 和最终交付时在临时 Git 仓库复验。复用 [Plan1 订单验�
 - 迁移 WorkBuddy 前，在 `3b4d201` 重新生成端到端基线，补 WorkBuddy 的按任务模型、非默认权限模式和 Git 工作树 `--add-dir` 用例，以及缓存用量、多个结果取最后一个、无结果回退、非字典用量等解析样本；另增 [启动命令基线](tests/test_agent_commands.py)，固定五个 Agent 在默认与按任务模型两种配置下的执行者、主控、规划者、裁判命令和标准输入（`055f509`）。
 - WorkBuddy：命令与 JSON 结果解析迁入 [agents/workbuddy.py](agent_hub/agents/workbuddy.py)，结果解析函数供百炼复用。百炼审查 `20261224-075321-claude-22c438` 结论通过，4 条建议均已采纳（缓存用量样本、命令变体、解析边界、去掉多余的 noqa）。Python 全量 804 项、Node 53 项通过。
 - claude-bailian：主控与执行者命令、只读规划、只读审查、输出解析和 PATH 补全迁入 [agents/bailian.py](agent_hub/agents/bailian.py)，裁判结论解析与审查工具清单迁入 agents/common.py，bailian.py、stages.py、workers.py、hub.py 保留同名入口。迁移前在 `6dc4d84` 重新生成两份基线，补百炼的消息数组、无结果、多模型、结论大小写与严重度规范化、无效严重度、末行等解析样本，以及 Git 工作树下审查、DSH、WorkBuddy 的 `--add-dir` 命令。百炼审查 `20261224-080415-claude-7565d0` 结论通过，采纳 5 条建议：删除重复的续跑函数、清理未使用的导入、仓库根目录单一来源、补解析样本、补 Git 工作树命令。PATH 补全与百炼主控超时续跑的覆盖不足属迁移前已有的空白，记为待补。Python 全量 804 项、Node 53 项通过。
+- Codex：codex.py 全部内容迁入 [agents/codex.py](agent_hub/agents/codex.py)，新增只读规划、只读审查命令与适配器，codex.py、stages.py、workers.py 保留兼容入口。为避免 config → codex → agents → config 的导入环，Codex 与百炼的 MCP server 启动目录改为调用时读取 `config.HUB_ROOT`。迁移前在 `fb20fdd` 重新生成基线，补 Codex 裁判命令和带结论、本轮失败、只有中间消息的事件流样本。百炼审查 `20261224-085048-claude-cc1c37` 结论通过，采纳 4 条建议：删除重复的续跑函数、仓库根目录单一来源、补裁判命令基线、补解析样本。各适配器 `environment` 签名统一留到 C3。Python 全量 804 项、Node 53 项通过。
 
 ### 指标记录
 

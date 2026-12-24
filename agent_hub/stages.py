@@ -8,8 +8,6 @@ from __future__ import annotations
 import json
 import re
 
-from .codex import command as codex_command
-
 PLANNERS = ("codex", "claude")
 PLANNER_CHOICES = ("none", "auto", *PLANNERS)
 PLAN_TAG = "Agent Hub 规划者"
@@ -105,10 +103,8 @@ def brief(plan: dict, planner_id: str, planner: str) -> str:
 def command(worker: str, settings, prompt: str) -> tuple[list[str], str]:
     """规划者的只读命令：不挂 Hub MCP 工具，不能写文件、不能派发。prompt 走 stdin。"""
     if worker == "codex":
-        argv, _ = codex_command(settings, "")
-        argv[argv.index("--sandbox") + 1] = "read-only"
-        argv[-1:] = ["--skip-git-repo-check", "-"]  # 只读规划不要求 Git 仓库
-        return argv, prompt
+        from .agents.codex import planner_command as codex_planner
+        return codex_planner(settings, prompt)
     if worker == "claude":
         from .agents.bailian import planner_command
         return planner_command(settings, prompt)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .bailian import BailianAdapter
+from .codex import CodexAdapter
 from .dsh import DshAdapter
 from .workbuddy import WorkBuddyAdapter
 from .base import (Adapter, AgentNotRegistered, AgentUnavailable, Capabilities, LegacyAdapter, ModelNotSupported,
@@ -68,10 +69,6 @@ def _kiro_resume(argv, session_id, prompt):
     return Prepared(argv=kiro_resume_argv(argv, session_id, prompt))
 
 
-def _codex_resume(argv, session_id, prompt):
-    from ..codex_recovery import resume_argv
-    return Prepared(argv=resume_argv(argv, session_id), stdin=prompt)
-
 
 
 # 注册顺序与 workers.WORKERS 一致。能力来源：主控 web.task_create 的 controller 取值；规划者 stages.PLANNERS；裁判 routing.reviewer；
@@ -80,13 +77,10 @@ _BUILTIN = {a.name: a for a in (
     LegacyAdapter(name="kiro", label="Kiro", command_field="kiro_cmd", resume_argv=_kiro_resume,
                   prepare_roles=("lead", "worker"),
                   capabilities=Capabilities(lead=True, worker=True, resume_roles=("lead",))),  # 会话经 --list-sessions 查找
-    LegacyAdapter(name="codex", label="Codex", command_field="codex_cmd", resume_argv=_codex_resume,
-                  prepare_roles=("worker",),  # 主控、规划、只读审查命令分别由 codex、stages、launch 生成
-                  capabilities=Capabilities(lead=True, worker=True, planner=True, reviewer=True, resume_roles=("lead", "worker"),
-                                            model_per_task=True, session_ids=True, reports_usage=True)),
 )}
 _BUILTIN["dsh"] = DshAdapter()  # C2 已迁移
 _BUILTIN["workbuddy"] = WorkBuddyAdapter()
 _BUILTIN["claude"] = BailianAdapter()
+_BUILTIN["codex"] = CodexAdapter()
 for _name in ("kiro", "dsh", "codex", "workbuddy", "claude"):
     register(_BUILTIN[_name])

@@ -1,5 +1,5 @@
 {
- "baseline": "6dc4d84",
+ "baseline": "fb20fdd",
  "parse": {
   "claude": [
    {
@@ -98,6 +98,43 @@
      "codex_error": "Reconnecting... 2/5 (request timed out)"
     },
     "text": "Reconnecting... 2/5 (request timed out)"
+   },
+   {
+    "extra": {
+     "codex_completed": true,
+     "session_id": "t2",
+     "usage": {
+      "input_tokens": 1,
+      "output_tokens": 1
+     },
+     "verdict": {
+      "issues": [
+       {
+        "needs_human": false,
+        "problem": "p",
+        "severity": "high"
+       }
+      ],
+      "summary": "s",
+      "verdict": "fail"
+     }
+    },
+    "text": "审查\n```json\n{\"verdict\": \"fail\", \"summary\": \"s\", \"issues\": [{\"severity\": \"high\", \"problem\": \"p\", \"needs_human\": false}]}\n```"
+   },
+   {
+    "extra": {
+     "codex_completed": false,
+     "codex_error": "429"
+    },
+    "text": "429"
+   },
+   {
+    "extra": {
+     "codex_completed": true,
+     "codex_error": "Codex 未返回完整的 turn.completed 和最终回复",
+     "usage": {}
+    },
+    "text": ""
    }
   ],
   "dsh": [

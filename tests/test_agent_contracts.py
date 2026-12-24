@@ -17,7 +17,7 @@ from agent_hub.config import Settings
 
 TESTS = Path(__file__).parent
 GOLDEN = TESTS / "fixtures" / "agent_contracts.json"
-BASELINE = "6dc4d84"  # 生成基线时的代码版本（百炼、Codex、Kiro 迁移前；DSH、WorkBuddy 已分别在 5e32eb7、3b4d201 基线上验证），重新生成必须在该版本的副本中进行
+BASELINE = "fb20fdd"  # 生成基线时的代码版本（Codex、Kiro 迁移前；DSH、WorkBuddy、百炼已分别在 5e32eb7、3b4d201、6dc4d84 基线上验证），重新生成必须在该版本的副本中进行
 DSH_JSON = [sys.executable, str(TESTS / "fake_dsh_json.py")]
 FAKE = [sys.executable, str(TESTS / "fake_worker.py")]
 SECRET = "sk-plan2-contract-secret-0000"
@@ -66,7 +66,18 @@ PARSE = {
         {"type": "thread.started", "thread_id": "01a27dd3-2b7c-7793-b6ca-ea9d6a5ca061"},
         {"type": "item.completed", "item": {"type": "agent_message", "text": "完成"}},
         {"type": "turn.completed", "usage": {"input_tokens": 3, "output_tokens": 2}})),
-        json.dumps({"type": "error", "message": "Reconnecting... 2/5 (request timed out)"})],
+        json.dumps({"type": "error", "message": "Reconnecting... 2/5 (request timed out)"}),
+        "\n".join(json.dumps(e) for e in (
+            {"type": "thread.started", "thread_id": "t2"}, {"type": "turn.started"},
+            {"type": "item.completed", "item": {"type": "agent_message", "phase": "final_answer", "text": "审查\n```json\n"
+                                                + json.dumps({"verdict": "fail", "summary": "s", "issues": [
+                                                    {"severity": "high", "problem": "p", "needs_human": False}]})
+                                                + "\n```"}},
+            {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}})),
+        "\n".join(json.dumps(e) for e in ({"type": "turn.started"}, {"type": "turn.failed", "error": {"message": "429"}})),
+        "\n".join(json.dumps(e) for e in ({"type": "item.completed", "item": {"type": "agent_message", "phase": "commentary",
+                                                                               "text": "中间"}},
+                                          {"type": "turn.completed"}))],
     "kiro": ["工具调用\n## 结论\n完成", "\x1b[32m无结论\x1b[0m", "过程\n> hub_acceptance\n{\"items\": []}"],
 }
 

@@ -172,11 +172,8 @@ def strip_ansi(text: str) -> str:
 def parse_output(worker: str, stdout: str) -> dict:
     """把 worker 的原始输出整理成 {text, extra}。"""
     if worker == "codex":
-        from .codex import parse
-        parsed = parse(stdout)
-        if not parsed["extra"].get("codex_error"):
-            parsed["extra"]["verdict"] = parse_verdict(parsed["text"])
-        return parsed
+        from .agents import codex
+        return codex.parse_result(stdout)
     if worker == "dsh":
         from .agents import dsh
         return dsh.parse(stdout)

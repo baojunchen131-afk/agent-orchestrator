@@ -17,7 +17,7 @@ from agent_hub.config import Settings
 TESTS = Path(__file__).parent
 ROOT = TESTS.parent
 GOLDEN = TESTS / "fixtures" / "agent_commands.json"
-BASELINE = "6dc4d84"
+BASELINE = "fb20fdd"
 
 
 @pytest.fixture
@@ -36,6 +36,15 @@ def _variants(settings):
                               dsh_model="bailian/deepseek-v4.1-flash", codex_proxy="http://127.0.0.1:9")}
 
 
+def _codex_review(settings):
+    """迁移后用 review_command；迁移前的做法是把执行者命令改为 read-only 沙箱、审查提示原样走 stdin。"""
+    if hasattr(codex, "review_command"):
+        return codex.review_command(settings, "审查")
+    argv, _ = workers.build_command("codex", "审查", settings)
+    argv[argv.index("--sandbox") + 1] = "read-only"
+    return argv, "审查"
+
+
 def _commands(settings, cwd):
     out = {}
     for label, s in _variants(settings).items():
@@ -46,6 +55,7 @@ def _commands(settings, cwd):
         out[f"{label}/codex-worker"] = workers.build_command("codex", "写 hello", s, cwd=cwd)
         out[f"{label}/codex-lead"] = codex.lead_command(s, "写 hello", cwd, "T1", False)
         out[f"{label}/codex-lead-economy"] = codex.lead_command(s, "写 hello", cwd, "T1", True)
+        out[f"{label}/codex-review"] = _codex_review(s)
         out[f"{label}/claude-review"] = workers.build_command("claude", "审查", s, cwd=cwd)
         out[f"{label}/claude-lead"] = bailian.command(s, "写 hello", cwd, "T1", True)
         out[f"{label}/claude-lead-resume"] = bailian.command(s, "写 hello", cwd, "T1", True, "sess-1")

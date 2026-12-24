@@ -1,5 +1,5 @@
 {
- "baseline": "6dc4d84",
+ "baseline": "fb20fdd",
  "commands": {
   "default/claude-lead": [
    [
@@ -185,6 +185,17 @@
     "-"
    ],
    "规划"
+  ],
+  "default/codex-review": [
+   [
+    "codex",
+    "exec",
+    "--json",
+    "--sandbox",
+    "read-only",
+    "-"
+   ],
+   "审查"
   ],
   "default/codex-worker": [
    [
@@ -440,6 +451,21 @@
     "-"
    ],
    "规划"
+  ],
+  "models/codex-review": [
+   [
+    "codex",
+    "exec",
+    "--json",
+    "--sandbox",
+    "read-only",
+    "--model",
+    "gpt-x",
+    "-c",
+    "model_reasoning_effort=\"high\"",
+    "-"
+   ],
+   "审查"
   ],
   "models/codex-worker": [
    [

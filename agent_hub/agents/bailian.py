@@ -7,12 +7,17 @@ import os
 import sys
 from pathlib import Path
 
-from ..config import HUB_ROOT  # 仓库根目录，MCP server 从这里启动
 from .base import Adapter, Capabilities, Parsed, Prepared, ResumeNotSupported
 from .common import REVIEW_ALLOWED, REVIEW_TOOLS, git_add_dirs, parse_verdict
 from .workbuddy import result
 
 HUB_TOOLS = ("delegate_task", "get_task", "wait_task", "release_worktree", "decision_exchange", "schedule_tasks")
+
+
+def _hub_root() -> Path:
+    """仓库根目录，MCP server 从这里启动。延迟导入：config 在模块加载时会导入 Codex 适配器。"""
+    from ..config import HUB_ROOT
+    return HUB_ROOT
 
 
 def execution_command(settings, prompt, cwd, task_id, lead, resume=None):
@@ -21,7 +26,7 @@ def execution_command(settings, prompt, cwd, task_id, lead, resume=None):
     if lead:
         servers["agent_hub"] = {
             "command": sys.executable, "args": ["-m", "agent_hub.server"],
-            "cwd": str(HUB_ROOT),
+            "cwd": str(_hub_root()),
             "env": {"AGENT_HUB_PARENT_TASK": task_id, "AGENT_HUB_HOME": str(settings.home)},
         }
         tools.extend("mcp__agent_hub__" + name for name in HUB_TOOLS)

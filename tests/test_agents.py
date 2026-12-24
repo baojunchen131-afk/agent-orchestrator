@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_hub import agents, codex_recovery, hub, routing, stages, web, workers
+from agent_hub import agents, codex, codex_recovery, hub, routing, stages, web, workers
 from agent_hub.agents import base
 from agent_hub.config import Settings
 from agent_hub.errors import HubError
@@ -98,6 +98,13 @@ def test_parse_and_capabilities_agree(name):
     assert bool(parsed.usage) is adapter.capabilities.reports_usage, name
 
 
+def _codex_review(settings):
+    """迁移前派发步骤的做法：执行者命令改为 read-only 沙箱，审查提示原样走 stdin。"""
+    argv, _ = workers.build_command("codex", "写 hello", settings)
+    argv[argv.index("--sandbox") + 1] = "read-only"
+    return argv, "写 hello"
+
+
 @pytest.mark.parametrize("name", workers.WORKERS)
 def test_prepare_matches_workers_for_covered_roles(settings, tmp_path, name):
     from agent_hub import bailian
@@ -106,9 +113,12 @@ def test_prepare_matches_workers_for_covered_roles(settings, tmp_path, name):
         ("claude", "lead"): lambda: bailian.command(settings, "写 hello", tmp_path, "T1", True, None),
         ("claude", "worker"): lambda: bailian.command(settings, "写 hello", tmp_path, "T1", False, None),
         ("claude", "planner"): lambda: stages.command("claude", settings, "写 hello"),
+        ("codex", "lead"): lambda: codex.lead_command(settings, "写 hello", tmp_path, "T1", False),
+        ("codex", "planner"): lambda: stages.command("codex", settings, "写 hello"),
+        ("codex", "reviewer"): lambda: _codex_review(settings),
     }
     for role in adapter.prepare_roles:
-        extra = {"task_id": "T1"} if name == "claude" else {}
+        extra = {"task_id": "T1"} if name in ("claude", "codex") else {}
         prepared = adapter.prepare("写 hello", settings, role=role, cwd=tmp_path, **extra)
         expected = legacy.get((name, role), lambda: workers.build_command(name, "写 hello", settings, cwd=tmp_path))()
         assert (prepared.argv, prepared.stdin) == expected, role
