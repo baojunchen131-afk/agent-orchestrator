@@ -16,7 +16,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import hub, routing
+from . import agents, hub, routing
 from .config import _atomic_write
 from .infrastructure.locking import exclusive_lock
 from .tasks import ownership
@@ -117,8 +117,9 @@ def validate(tasks) -> list[dict]:
         if not isinstance(prompt, str) or not prompt.strip():
             raise hub.HubError(f"节点 {node_id} 的 prompt 不能为空")
         worker = task.get("worker", "auto")
-        if worker not in WORKERS:
-            raise hub.HubError(f"节点 {node_id} 的 worker 无效，可选: {', '.join(WORKERS)}")
+        allowed = WORKERS + tuple(n for n in agents.names() if n not in WORKERS)
+        if worker not in allowed:
+            raise hub.HubError(f"节点 {node_id} 的 worker 无效，可选: {', '.join(allowed)}")
         deps = task.get("depends_on", [])
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps) or len(set(deps)) != len(deps):
             raise hub.HubError(f"节点 {node_id} 的 depends_on 必须是不重复的批内 id 列表")

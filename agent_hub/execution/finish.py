@@ -54,34 +54,16 @@ def settle_status(ctx, deps) -> None:
 
 
 def parse_worker_output(ctx, deps) -> None:
-    """解析 worker 输出：错误标记、Codex 与百炼的失败识别、用量和会话标识。"""
+    """解析 worker 输出：由适配器识别 CLI 报告的失败，记录用量和会话标识。"""
     ctx.output = None
-    if ctx.meta.get("worker") in ("workbuddy", "claude", "dsh", "codex"):
+    adapter = _adapter(ctx.meta.get("worker"))
+    if adapter is not None and adapter.parse_on_finish:
         # 记下 worker 自己的会话 id（列表页显示、以后可用于续接）
         try:
             from agent_hub.workers import parse_output
             out_text = (ctx.task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace")
             ctx.output = parse_output(ctx.meta["worker"], out_text)
             parsed = ctx.output["extra"]
-            if ctx.result["status"] == "succeeded" and (
-                (ctx.meta["worker"] == "workbuddy" and parsed.get("is_error") is True)
-                or (ctx.meta["worker"] == "dsh" and parsed.get("finish_reason") == "error")
-            ):
-                reason = ctx.output["text"].strip()[:1000] or "CLI 返回错误标记"
-                ctx.result.update(status="failed", error=f"{ctx.meta['worker']} 执行失败：{reason}")
-            if ctx.meta["worker"] == "codex" and ctx.status == "timeout":
-                if "request timed out" in str(parsed.get("codex_error", "")).lower():
-                    ctx.result["error"] += "。Codex 报告请求超时，请检查网络连接"
-            if ctx.meta["worker"] == "codex" and ctx.result["status"] in ("succeeded", "failed"):
-                if ctx.result["status"] == "succeeded" and parsed.get("codex_error"):
-                    ctx.result.update(status="failed", error=parsed["codex_error"])
-                elif ctx.result["status"] == "failed" and ctx.meta.get("parent_id"):
-                    errors = (ctx.task_dir / "stderr.log").read_text(errors="replace")
-                    if "initialize in-process app-server" in errors and "Operation not permitted" in errors:
-                        ctx.result["error"] = "Codex 在主控沙箱内初始化失败，请使用 Hub 直接派发，避免重复重试"
-            if ctx.meta["worker"] == "claude" and ctx.result["status"] == "succeeded":
-                if parsed.get("is_error") is not False or not ctx.output["text"].strip():
-                    ctx.result.update(status="failed", error="百炼执行失败或未返回有效的 CLI 结果")
             for field in ("usage", "total_cost_usd"):
                 if parsed.get(field) is not None:
                     ctx.result[field] = parsed[field]
@@ -89,7 +71,21 @@ def parse_worker_output(ctx, deps) -> None:
             if ctx.sid:
                 ctx.result["session_id"] = str(ctx.sid)
         except OSError:
+            return
+        try:  # 失败识别出错不能让结果写不出来，也不能当作成功
+            adapter.failure(ctx.output, ctx.result, ctx.meta, ctx.task_dir)
+        except OSError:
             pass
+        except Exception as exc:  # noqa: BLE001
+            ctx.result.update(status="failed", error=f"{adapter.label or adapter.name} 结果核对出错：{exc}")
+
+
+def _adapter(name):
+    from ..agents import AgentNotRegistered, get
+    try:
+        return get(name)
+    except AgentNotRegistered:
+        return None
 
 
 def apply_recovery(ctx, deps) -> None:

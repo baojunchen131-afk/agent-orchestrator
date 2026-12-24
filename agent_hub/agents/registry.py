@@ -6,8 +6,11 @@ from .codex import CodexAdapter
 from .kiro import KiroAdapter
 from .dsh import DshAdapter
 from .workbuddy import WorkBuddyAdapter
-from .base import (Adapter, AgentNotRegistered, AgentUnavailable, ModelNotSupported, ResumeNotSupported,
+from .base import (Adapter, AgentError, AgentNotRegistered, AgentUnavailable, ModelNotSupported, ResumeNotSupported,
                    RoleNotSupported)
+
+PLUGIN_ERRORS: list[str] = []  # 导入时加载失败的原因，由 check_workers 展示
+RESERVED = ("auto", "random", "direct")  # 派发参数中的特殊取值，不能作为 Agent 名
 
 ROLE_LABELS = {"lead": "主控", "worker": "执行者", "planner": "规划者", "reviewer": "裁判"}
 _REGISTRY: dict[str, Adapter] = {}
@@ -16,10 +19,39 @@ _REGISTRY: dict[str, Adapter] = {}
 def register(adapter: Adapter, *, replace: bool = False) -> Adapter:
     if not adapter.name:
         raise ValueError("适配器必须有名字")
+    if adapter.name in RESERVED or adapter.name.endswith(("-lead", "-worker")) or adapter.name == "claude-bailian":
+        raise ValueError(f"适配器名字 {adapter.name} 与派发参数的特殊取值冲突")
     if adapter.name in _REGISTRY and not replace:
         raise ValueError(f"适配器 {adapter.name} 已注册")
     _REGISTRY[adapter.name] = adapter
     return adapter
+
+
+def load_plugins(spec: str | None = None) -> list[str]:
+    """按 “模块:类名” 注册外部适配器，多个用逗号分隔。默认读环境变量 AGENT_HUB_AGENTS，
+    Runner 等子进程继承同一变量，因此新 Worker 不需要修改派发与执行流程。"""
+    import importlib
+    import os
+    loaded = []
+    for item in [x.strip() for x in (os.environ.get("AGENT_HUB_AGENTS", "") if spec is None else spec).split(",")]:
+        if not item:
+            continue
+        try:
+            module, _, attr = item.partition(":")
+            target = getattr(importlib.import_module(module), attr)
+            adapter = target() if isinstance(target, type) else target
+            if not isinstance(adapter, Adapter):
+                raise TypeError("不是 Agent 适配器")
+            if _REGISTRY.get(adapter.name) is not None and type(_REGISTRY[adapter.name]) is type(adapter):
+                continue
+            register(adapter)
+        except Exception as exc:  # noqa: BLE001  插件的任何错误都要明确报告，不能让内置 Agent 不可用
+            error = f"无法加载 Agent 适配器 {item}：{type(exc).__name__}: {exc}"
+            if error not in PLUGIN_ERRORS:
+                PLUGIN_ERRORS.append(error)
+            raise AgentError(error) from exc
+        loaded.append(adapter.name)
+    return loaded
 
 
 def unregister(name: str) -> None:
@@ -64,3 +96,7 @@ def capability_table() -> dict[str, dict]:
 # 裁判 routing.reviewer；按任务指定模型 hub.resolve_model；续跑 query.detail 的 can_continue 与 timeout_recovery.command。
 for _adapter in (KiroAdapter(), DshAdapter(), CodexAdapter(), WorkBuddyAdapter(), BailianAdapter()):
     register(_adapter)
+try:
+    load_plugins()
+except AgentError:
+    pass  # 原因记在 PLUGIN_ERRORS，check_workers 展示；内置 Agent 不受影响

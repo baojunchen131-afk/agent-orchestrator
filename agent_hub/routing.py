@@ -11,6 +11,12 @@ CONTROLLERS = ("kiro", "codex", "claude")
 ORDER_KEYS = ("code_order", "docs_order", "general_order", "controller_order")
 
 
+def _workers():
+    """内置与经 AGENT_HUB_AGENTS 注册的执行者。"""
+    from .agents import names
+    return names()
+
+
 def lead(meta):
     return meta.get("role") == "lead" or (not meta.get("role") and meta.get("worker") == "kiro")
 
@@ -41,7 +47,7 @@ def validate(data):
     for key in ORDER_KEYS:
         if key not in data:
             continue
-        allowed = CONTROLLERS if key == "controller_order" else WORKERS
+        allowed = CONTROLLERS if key == "controller_order" else _workers()
         order = data[key]
         if not isinstance(order, list) or not order or not all(isinstance(w, str) for w in order):
             raise ValueError(f"routing.json {key} 必须是非空字符串数组")
@@ -55,8 +61,8 @@ def validate(data):
         if not isinstance(weights, dict) or not weights:
             raise ValueError("routing.json weights 必须是非空对象")
         for name, value in weights.items():
-            if name not in WORKERS:
-                raise ValueError(f"routing.json weights 含无效执行者: {name}，可选值: {', '.join(WORKERS)}")
+            if name not in _workers():
+                raise ValueError(f"routing.json weights 含无效执行者: {name}，可选值: {', '.join(_workers())}")
             if type(value) is not int or value < 1:
                 raise ValueError(f"routing.json weights.{name} 必须是正整数")
     return data
@@ -95,7 +101,8 @@ def choose(prompt, settings, controller, cwd, parent=None, *, randomize=False, e
             continue
         if worker == "kiro" and not (settings.kiro_workspace / ".kiro/agents/orchestrator.json").is_file():
             continue
-        if available(getattr(settings, ("wb" if worker == "workbuddy" else worker) + "_cmd")):
+        from .agents import get
+        if get(worker).available(settings) is None:
             if eligible and not eligible(worker):
                 continue
             if not controller and not randomize:

@@ -67,7 +67,13 @@ def parse(stdout: str) -> dict:
 class WorkBuddyAdapter(Adapter):
     name, label, command_field = "workbuddy", "WorkBuddy", "wb_cmd"
     capabilities = Capabilities(worker=True, model_per_task=True, session_ids=True, reports_usage=True)
+    model_field = "wb_model"
     prepare_roles = ("worker",)
+
+    def failure(self, parsed, result, meta, task_dir):
+        if result["status"] == "succeeded" and parsed["extra"].get("is_error") is True:
+            reason = parsed["text"].strip()[:1000] or "CLI 返回错误标记"
+            result.update(status="failed", error=f"{meta['worker']} 执行失败：{reason}")
 
     def prepare(self, prompt, settings, *, role="worker", cwd=None, **options) -> Prepared:
         self.check_role(role)

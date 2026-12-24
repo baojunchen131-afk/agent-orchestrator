@@ -28,9 +28,20 @@ C1 建立接口、注册表和能力表。C2 已按 DSH、WorkBuddy、百炼、C
 
 数值来自迁移前的实现：主控取自网页派发接口的 controller 取值，规划者取自 `stages.PLANNERS`，裁判取自 `routing.reviewer` 的候选，按任务指定模型取自 `resolve_model`，续跑取自详情页的 `can_continue` 和超时恢复。[tests/test_agents.py](../tests/test_agents.py) 从这些源码中读取取值范围固定能力表，用真实格式的输出样本核对会话与用量字段，并核对命令、输出解析和续跑命令与原函数一致、续跑可重复调用。
 
-## 新增 Worker 的方式（C3 完成后）
+## 新增 Worker 的方式
 
-继承 `Adapter`，设置 `name`、`label`、`command_field` 和 `capabilities`，实现 `prepare` 与 `parse_result`，需要续跑时实现 `resume`，再调用 `agents.register`。C1 的测试已用一个只用于测试的适配器验证注册、取用和注销。C3 完成后，这样注册即可走完派发、执行、解析和取消。
+1. 继承 `agents.base.Adapter`，设置 `name`、`label`、`capabilities`、`prepare_roles`，用 `command_field` 指向 Settings 中的命令字段，或覆盖 `command`。名字不能是 auto、random、direct、claude-bailian，也不能以 -lead、-worker 结尾。
+2. 实现 `prepare`（返回命令和标准输入）与 `parse_result`（返回正文、会话、用量）。CLI 退出码为零却报告失败时实现 `failure`，就地把结果改为失败并写明原因。需要特殊环境时实现 `environment`，运行中日志需要转换时设置 `live_tail_chars`、实现 `live_text`，逐行事件流设置 `event_stream` 并实现 `event_text`。支持续跑时声明 `resume_roles` 并实现 `resume`。
+3. 设置环境变量 `AGENT_HUB_AGENTS=模块:类名`（多个用逗号分隔）后启动 Hub。注册表在导入时加载，Runner 等子进程继承同一变量，派发（网页与 MCP）、执行、解析、查询、统计和取消都不需要改核心流程。名字会出现在派发校验、预算、路由配置、调度节点和 `check_workers` 中。加载失败不影响内置 Agent，原因显示在 `check_workers` 的 `plugin_errors`。
+4. 插件模块在注册表导入过程中加载，模块顶层只导入 `agent_hub.agents.base` 等底层模块，其余在函数内导入，避免与 config 的导入顺序冲突。
+
+外部 Worker 目前只能作为执行者：主控、规划者、裁判仍限内置 Agent；按任务指定模型需要 Hub 配置中的模型字段，外部 Worker 会被拒绝；详情页的续跑入口只对内置 Agent 开放。
+
+[tests/echo_agent.py](../tests/echo_agent.py) 是只用于测试的示例，[tests/test_agent_plugin.py](../tests/test_agent_plugin.py) 用它验证网页派发、主控子任务、失败识别、会话记录、列表与统计、取消，以及未知 Worker 和加载失败的报错。
+
+## 核心流程中的名字判断
+
+主控、规划与审查仍有 Kiro、Codex、百炼各自的流程差异（Kiro 在运行目录启动并使用任务级 Agent 配置，Codex 与百炼可作规划者和裁判等），这些判断保留在派发、续跑和超时恢复中。执行者的命令、环境、输出解析、失败识别、运行中日志和会话记录已改由适配器提供。[tests/test_name_branches.py](../tests/test_name_branches.py) 统计核心文件中与 Worker 名字比较的次数，只允许减少：C2 完成时共 76 处，C3 后 56 处。
 
 ## C2 迁移记录
 

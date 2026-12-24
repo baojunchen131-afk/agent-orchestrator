@@ -62,6 +62,15 @@ def _output_session(task_dir: Path, worker: str) -> str:
     return str(parse_output(worker, stdout)["extra"].get("session_id") or "")
 
 
+def _adapter(name):
+    """已注册的适配器；旧记录里未知的执行者返回 None，按普通文本处理。"""
+    from ..agents import AgentNotRegistered, get
+    try:
+        return get(name)
+    except AgentNotRegistered:
+        return None
+
+
 def _summary(task_dir: Path, probe=None) -> dict | None:
     """生成任务摘要。"""
     try:
@@ -71,7 +80,8 @@ def _summary(task_dir: Path, probe=None) -> dict | None:
     st = status(task_dir, probe)
     prompt = meta["prompt"].strip()
     session_id = st.get("kiro_session_id") or meta.get("kiro_session_id") or st.get("session_id")
-    if not session_id and meta["worker"] in ("workbuddy", "claude", "dsh", "codex") and st["status"] != "running":
+    adapter = _adapter(meta["worker"])
+    if not session_id and adapter is not None and adapter.capabilities.session_ids and st["status"] != "running":
         session_id = _output_session(task_dir, meta["worker"])
     return {
         "delivery": lifecycle.delivery(task_dir, st, lambda d: status(d, probe)) if routing.lead(meta) else None,
@@ -88,7 +98,7 @@ def _summary(task_dir: Path, probe=None) -> dict | None:
 
 def get(task_id: str, task_dir: Path, root: Path, tail_chars: int = 6000, probe=None) -> dict:
     """获取任务详情。"""
-    from ..workers import dsh_event_text, parse_output
+    from ..workers import parse_output
     meta = read_meta(task_dir)
     st = status(task_dir, probe)
     info = {"task_id": task_id, "worker": meta["worker"], "cwd": meta["cwd"], "model": meta.get("model") or "", **st}
@@ -103,10 +113,9 @@ def get(task_id: str, task_dir: Path, root: Path, tail_chars: int = 6000, probe=
         info["parent_id"] = meta["parent_id"]
     if info["status"] == "running":
         info["elapsed_s"] = round(time.time() - meta["created_at"], 1)
-        tail = _tail(task_dir / "stdout.log", 6000 if meta["worker"] == "dsh" else 1500)
-        if meta["worker"] == "dsh" and "\"type\"" in tail:
-            tail = "".join(dsh_event_text(e) for e in parse_dsh_lines(tail))[-1500:]
-        info["stdout_tail"] = tail
+        adapter = _adapter(meta["worker"])
+        tail = _tail(task_dir / "stdout.log", adapter.live_tail_chars if adapter else 1500)
+        info["stdout_tail"] = adapter.live_text(tail) if adapter else tail
         return info
     stdout_file = task_dir / "stdout.log"
     stdout = stdout_file.read_text(encoding="utf-8", errors="replace") if stdout_file.exists() else ""
@@ -286,7 +295,7 @@ def chain_human_items(task_id: str, info: dict, settings, probe=None) -> list[di
 
 def read_log(task_id: str, stream: str, task_dir: Path, probe=None, offset: int = 0) -> dict:
     """从 offset 字节开始读取日志的新增部分。"""
-    from ..workers import dsh_event_text, strip_ansi
+    from ..workers import strip_ansi
     if stream not in ("stdout", "stderr"):
         raise HubError("stream 只能是 stdout 或 stderr")
     path = task_dir / f"{stream}.log"
@@ -310,7 +319,8 @@ def read_log(task_id: str, stream: str, task_dir: Path, probe=None, offset: int 
     if esc != -1 and esc > len(data) - 32 and not re.search(rb"\x1b\[[0-9;?]*[A-Za-z]", data[esc:]):
         data = data[:esc]
     text = strip_ansi(data.decode("utf-8", errors="replace"))
-    if stream == "stdout" and read_meta(task_dir)["worker"] == "dsh" and text.lstrip().startswith("{"):
+    adapter = _adapter(read_meta(task_dir)["worker"]) if stream == "stdout" else None
+    if adapter is not None and adapter.event_stream and text.lstrip().startswith("{"):
         last_nl = data.rfind(b"\n")
         if last_nl >= 0:
             data = data[:last_nl + 1]
@@ -324,7 +334,7 @@ def read_log(task_id: str, stream: str, task_dir: Path, probe=None, offset: int 
         for line in data.decode("utf-8", errors="replace").splitlines():
             try:
                 e = json.loads(line)
-                text += dsh_event_text(e) if isinstance(e, dict) else line + "\n"
+                text += adapter.event_text(e) if isinstance(e, dict) else line + "\n"
             except json.JSONDecodeError:
                 text += line + "\n"
     return {
@@ -366,7 +376,8 @@ def list_tasks(root: Path, limit: int = 20, worker: str | None = None, st: str |
 def stats(settings, days: int = 7, probe=None) -> dict:
     """按主任务统计交付。"""
     from ..template_stats import template_stats as _template_stats
-    from ..workers import WORKERS
+    from ..agents import names
+    WORKERS = names()
 
     now = time.time()
     since = now - days * 86400

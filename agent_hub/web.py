@@ -25,9 +25,8 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import config, hub, main_tasks, models, main_detail, intervention, policy_api
+from . import agents, config, hub, main_tasks, models, main_detail, intervention, policy_api
 from .infrastructure.storage import atomic_write
-from .workers import WORKERS
 
 STATIC = Path(__file__).with_name("static")
 MAX_BODY = 512 * 1024
@@ -207,7 +206,7 @@ async def task_list(request, settings):
     qp = request.query_params
     worker = qp.get("worker") or None
     status = qp.get("status") or None
-    if worker and worker not in WORKERS:
+    if worker and worker not in agents.names():
         raise hub.HubError("worker 参数不合法")
     if status and status not in hub.STATUSES + hub.lifecycle.DELIVERY_STATES:
         raise hub.HubError("status 参数不合法")
@@ -292,7 +291,7 @@ async def workdirs_get(request, settings):
         worker = "claude"
     if worker in ("auto", "random", "direct", "codex-lead", "kiro-worker", "auto-worker", "random-worker"):
         worker = "codex"
-    if worker not in WORKERS:
+    if worker not in agents.names():
         raise hub.HubError("worker 参数不合法")
     return {"dirs": hub.list_workdirs(settings, worker)}
 

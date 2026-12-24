@@ -64,7 +64,10 @@ def command(directory: Path, meta, lead, session):
     if worker in ("kiro", "dsh"):
         argv[-1] = HINT + "\n" + argv[-1]
         return argv, b""
-    return argv, (HINT + "\n").encode() + (directory / "stdin.txt").read_bytes()
+    stdin = directory / "stdin.txt"
+    if not stdin.exists():  # 提示词在命令行中的其他 Worker：原命令重跑
+        return argv, b""
+    return argv, (HINT + "\n").encode() + stdin.read_bytes()
 
 
 def rotate_logs(directory, streams, number):

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 
@@ -57,7 +56,7 @@ def _safe(fn, *args, **kwargs) -> str:
 
 @mcp.tool()
 def delegate_task(
-    worker: Literal["auto", "random", "kiro-worker", "dsh", "codex", "workbuddy", "claude", "claude-bailian"], prompt: str, cwd: str, timeout_s: int | None = None,
+    worker: str, prompt: str, cwd: str, timeout_s: int | None = None,
     model: str | None = None, isolate: bool = False, optional: bool = False, retry_of: str | None = None,
     depends_on: list[str] | None = None,
 ) -> str:
@@ -70,6 +69,7 @@ def delegate_task(
     - claude：claude-bailian 执行者，可读写文件，不能运行 shell。
     - codex：本机 Codex CLI，适合复杂编码、重构和测试。
     - workbuddy：腾讯 WorkBuddy，适合文档、报告、数据整理、办公类任务。
+    - 其他：经 AGENT_HUB_AGENTS 注册的 Worker，按名字指定；未注册的名字会被拒绝。
 
     worker 看不到主控的对话上下文，prompt 必须自包含：目标、相关文件路径、约束、验收标准。
 

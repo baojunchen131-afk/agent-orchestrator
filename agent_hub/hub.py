@@ -725,6 +725,21 @@ def stats(settings: Settings, days: int = 7) -> dict:
 
 
 
+def _extra_workers(settings: Settings) -> dict:
+    """经 AGENT_HUB_AGENTS 注册的其他 Worker：只检查命令是否可用，不调用模型。"""
+    from . import agents
+    from .agents.registry import PLUGIN_ERRORS
+    extra = {"plugin_errors": list(PLUGIN_ERRORS)} if PLUGIN_ERRORS else {}
+    for name in agents.names():
+        if name in WORKERS:
+            continue
+        adapter = agents.get(name)
+        reason = adapter.available(settings)
+        extra[name] = {"command": adapter.command(settings), "found": reason is None, "note": reason or adapter.label,
+                       "capabilities": agents.capability_table()[name]}
+    return extra
+
+
 def check_workers(settings: Settings) -> dict:
     """检查各 worker 的可执行文件和凭据是否就绪（不调用模型）。"""
     def exists(cmd: list[str]) -> bool:
@@ -775,6 +790,7 @@ def check_workers(settings: Settings) -> dict:
             "CODEBUDDY_INTERNET_ENVIRONMENT": secrets["CODEBUDDY_INTERNET_ENVIRONMENT"],
             "note": "found 只表示文件存在。认证方式：完整版 codebuddy 交互 /login，或 .env.local 中的 CODEBUDDY_API_KEY（国内版另需 CODEBUDDY_INTERNET_ENVIRONMENT=internal）",
         },
+        **_extra_workers(settings),
         "allowed_roots": [str(r) for r in settings.allowed_roots],
         "home": str(settings.home),
         "running": running_count(settings, kiro=False),

@@ -121,8 +121,10 @@ def validate_template_updates(updates: dict) -> None:
         raise ValueError(f"controller 必须是: {', '.join(VALID_CONTROLLERS)}")
 
     worker = updates.get("preferred_worker")
-    if worker is not None and worker not in VALID_WORKERS:
-        raise ValueError(f"preferred_worker 必须是: {', '.join(VALID_WORKERS)}")
+    from .agents import names
+    valid = VALID_WORKERS | set(names())
+    if worker is not None and worker not in valid:
+        raise ValueError(f"preferred_worker 必须是: {', '.join(sorted(valid))}")
 
     reviewer = updates.get("reviewer")
     if reviewer is not None and reviewer not in ("auto", "claude", "codex"):

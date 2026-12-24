@@ -138,7 +138,21 @@ class CodexAdapter(Adapter):
     name, label, command_field = "codex", "Codex", "codex_cmd"
     capabilities = Capabilities(lead=True, worker=True, planner=True, reviewer=True, resume_roles=("lead", "worker"),
                                 model_per_task=True, session_ids=True, reports_usage=True)
+    model_field = "codex_model"
     prepare_roles = ("lead", "worker", "planner", "reviewer")
+
+    def failure(self, parsed, result, meta, task_dir):
+        extra = parsed["extra"]
+        if result["status"] == "timeout":
+            if "request timed out" in str(extra.get("codex_error", "")).lower():
+                result["error"] += "。Codex 报告请求超时，请检查网络连接"
+        if result["status"] in ("succeeded", "failed"):
+            if result["status"] == "succeeded" and extra.get("codex_error"):
+                result.update(status="failed", error=extra["codex_error"])
+            elif result["status"] == "failed" and meta.get("parent_id"):
+                errors = (task_dir / "stderr.log").read_text(errors="replace")
+                if "initialize in-process app-server" in errors and "Operation not permitted" in errors:
+                    result["error"] = "Codex 在主控沙箱内初始化失败，请使用 Hub 直接派发，避免重复重试"
 
     def prepare(self, prompt, settings, *, role="worker", cwd=None, task_id="", economy=False, **options) -> Prepared:
         """执行者的提示附汇报尾注（与 workers.build_command 一致）；主控需要 task_id。"""
@@ -157,8 +171,9 @@ class CodexAdapter(Adapter):
         parsed = parse_result(stdout)
         return Parsed(text=parsed["text"], extra=parsed["extra"])
 
-    def environment(self, task_dir, proxy: str = "") -> dict[str, str]:
-        return environment(task_dir, proxy)
+    def environment(self, base, task_dir, settings):
+        """Codex 从当前进程环境重新构建（剔除密钥、隔离状态库、设置代理），不使用 base。"""
+        return environment(task_dir, settings.codex_proxy)
 
     def resume(self, argv, session_id, prompt) -> Prepared:
         if not session_id:

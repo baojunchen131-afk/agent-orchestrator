@@ -90,7 +90,11 @@ class Adapter:
     label: str = ""
     capabilities: Capabilities = Capabilities()
     command_field: str = ""  # Settings 中的命令字段，用于检查是否可用
+    model_field: str = ""  # Settings 中的模型字段，按任务指定模型时替换它
     prepare_roles: tuple[str, ...] = ()  # prepare 已覆盖的角色
+    parse_on_finish = True  # 收尾时解析输出，记录会话、用量并调用 failure
+    live_tail_chars = 1500  # 详情页运行中尾部日志的字符数
+    event_stream = False  # stdout 是逐行 JSON 事件，增量日志按事件转换为文本
 
     def command(self, settings) -> list[str]:
         return list(getattr(settings, self.command_field, None) or [])
@@ -116,6 +120,21 @@ class Adapter:
 
     def parse_result(self, stdout: str) -> Parsed:
         raise NotImplementedError
+
+    def failure(self, parsed: dict, result: dict, meta: dict, task_dir: Path) -> None:
+        """退出码为零但 CLI 报告失败时，就地把 result 改为失败并写明原因。默认不改。"""
+
+    def live_text(self, tail: str) -> str:
+        """运行中尾部日志的展示文本。"""
+        return tail
+
+    def event_text(self, event: dict) -> str:
+        """event_stream 为真时，把一条事件转成展示文本。"""
+        return ""
+
+    def environment(self, base: dict[str, str], task_dir: Path, settings) -> dict[str, str]:
+        """Runner 启动该 Agent 时使用的环境；base 已去掉密钥并合并配置中的额外变量。"""
+        return base
 
     def resume(self, argv: list[str], session_id: str, prompt: str) -> Prepared:
         """在原会话续跑：返回新命令和标准输入。多次调用不会重复追加续跑参数。"""

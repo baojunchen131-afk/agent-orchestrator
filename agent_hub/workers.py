@@ -39,7 +39,12 @@ def build_command(worker: str, prompt: str, settings: Settings, kiro_agent: str 
     if worker == "workbuddy":
         from .agents import workbuddy
         return workbuddy.command(prompt, settings, cwd)
-    raise ValueError(f"未知 worker: {worker}，可选值: {', '.join(WORKERS)}")
+    from .agents import AgentNotRegistered, get  # 经 AGENT_HUB_AGENTS 注册的其他 Worker
+    try:
+        prepared = get(worker).prepare(prompt, settings, role="worker", cwd=cwd)
+    except AgentNotRegistered:
+        raise ValueError(f"未知 worker: {worker}，可选值: {', '.join(WORKERS)}") from None
+    return prepared.argv, prepared.stdin
 
 
 def parse_output(worker: str, stdout: str) -> dict:
@@ -59,4 +64,9 @@ def parse_output(worker: str, stdout: str) -> dict:
     if worker == "workbuddy":
         from .agents import workbuddy
         return workbuddy.parse(stdout)
-    return {"text": stdout, "extra": {}}
+    from .agents import AgentNotRegistered, get
+    try:
+        parsed = get(worker).parse_result(stdout)
+    except AgentNotRegistered:
+        return {"text": stdout, "extra": {}}
+    return {"text": parsed.text, "extra": parsed.extra}

@@ -108,7 +108,13 @@ class BailianAdapter(Adapter):
     name, label, command_field = "claude", "claude-bailian", "claude_cmd"
     capabilities = Capabilities(lead=True, worker=True, planner=True, reviewer=True, resume_roles=("lead", "worker"),
                                 model_per_task=True, session_ids=True, reports_usage=True)
+    model_field = "claude_model"
     prepare_roles = ("lead", "worker", "planner", "reviewer")
+
+    def failure(self, parsed, result, meta, task_dir):
+        if result["status"] == "succeeded":
+            if parsed["extra"].get("is_error") is not False or not parsed["text"].strip():
+                result.update(status="failed", error="百炼执行失败或未返回有效的 CLI 结果")
 
     def prepare(self, prompt, settings, *, role="worker", cwd=None, task_id="", session_id=None, **options) -> Prepared:
         """lead / worker 需要 task_id（主控挂载的 MCP 以它作为父任务），session_id 用于续跑原会话。"""
@@ -125,7 +131,7 @@ class BailianAdapter(Adapter):
         parsed = parse(stdout)
         return Parsed(text=parsed["text"], extra=parsed["extra"])
 
-    def environment(self, base: dict[str, str]) -> dict[str, str]:
+    def environment(self, base, task_dir, settings):
         return path_env(base)
 
     def resume(self, argv, session_id, prompt) -> Prepared:

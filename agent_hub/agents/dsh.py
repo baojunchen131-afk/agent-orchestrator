@@ -87,7 +87,23 @@ def parse(stdout: str) -> dict:
 class DshAdapter(Adapter):
     name, label, command_field = "dsh", "DSH", "dsh_cmd"
     capabilities = Capabilities(worker=True, model_per_task=True, session_ids=True, reports_usage=True)
+    model_field = "dsh_model"
     prepare_roles = ("worker",)
+    live_tail_chars = 6000  # 事件流较长，取更多尾部再转换
+    event_stream = True
+
+    def event_text(self, e):
+        return event_text(e)
+
+    def failure(self, parsed, result, meta, task_dir):
+        if result["status"] == "succeeded" and parsed["extra"].get("finish_reason") == "error":
+            reason = parsed["text"].strip()[:1000] or "CLI 返回错误标记"
+            result.update(status="failed", error=f"{meta['worker']} 执行失败：{reason}")
+
+    def live_text(self, tail):
+        if "\"type\"" not in tail:
+            return tail
+        return "".join(event_text(e) for e in read_events(tail))[-1500:]
 
     def prepare(self, prompt, settings, *, role="worker", cwd=None, **options) -> Prepared:
         self.check_role(role)

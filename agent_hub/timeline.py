@@ -10,6 +10,15 @@ from .tasks.repository import TASK_ID_RE
 
 _HORIZON = 253402300800
 _WORKERS = {"kiro": "Kiro", "codex": "Codex", "dsh": "DSH", "workbuddy": "WorkBuddy", "claude": "百炼"}
+
+
+def _label(worker):
+    """经 AGENT_HUB_AGENTS 注册的执行者用适配器名称，未知时用原名。"""
+    from .agents import AgentNotRegistered, get
+    try:
+        return get(worker).label or worker
+    except AgentNotRegistered:
+        return str(worker or "执行者")
 _FINISH = {"succeeded": "执行完成", "failed": "执行失败", "timeout": "执行超时", "cancelled": "已取消", "lost": "执行丢失"}
 _PATROL = {"log_stalled", "stalled", "lost", "overdue", "repeated_failures"}
 
@@ -222,7 +231,7 @@ def _chains(metas):
 
 
 def _who(meta):
-    name = _WORKERS.get(meta.get("worker"), str(meta.get("worker") or "执行者"))
+    name = _WORKERS.get(meta.get("worker")) or _label(meta.get("worker"))
     return _clip(f"{name}：{meta.get('prompt') or ''}".rstrip("："))
 
 

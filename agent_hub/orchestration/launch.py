@@ -17,12 +17,11 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from .. import (acceptance as accept, bailian, budgets, codex, integration, lifecycle, main_tasks, patrol, review, routing,
+from .. import (acceptance as accept, agents, bailian, budgets, codex, integration, lifecycle, main_tasks, patrol, review, routing,
                 sandbox, snapshot, stages, workspace)
 from ..errors import HubError
 from ..tasks import repository
 from ..tasks.ownership import HANDOVER
-from ..workers import SUB_WORKERS
 
 # hub 模块中被锁内步骤调用的名字。hub 的对应导入不能删除，测试也通过替换这些名字注入故障
 DEPS = (
@@ -187,7 +186,7 @@ def check_isolation(ctx, deps) -> None:
     """锁内复核隔离派发条件、调度键唯一和同一主控的写入方式。"""
     try:
         if ctx.isolate and (not ctx.parent or not routing.lead(ctx.parent) or
-                        ctx.workdir != Path(ctx.parent["cwd"]) or ctx.worker not in SUB_WORKERS):
+                        ctx.workdir != Path(ctx.parent["cwd"]) or ctx.worker not in agents.names()):
             raise HubError("隔离派发需要运行中的主控，cwd 必须是主控项目根目录")
         if ctx.schedule_key:
             # 锁内检查：同一主控下同一调度键只能派发一次，调度器据此精确认领
@@ -426,9 +425,8 @@ def start_runner(ctx, deps, rollback) -> None:
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True, cwd=str(Path(__file__).resolve().parents[2]),
             env=(deps.merge_env(deps._kiro_base_env(ctx.task_id), deps.kiro_env(ctx.settings)) if ctx.is_kiro
-                 else codex.environment(ctx.task_dir, ctx.settings.codex_proxy) if ctx.worker == "codex"
-                 else deps._claude_path_env(deps.worker_env({**os.environ, **ctx.settings.extra_env})) if ctx.worker == "claude"
-                 else deps.worker_env({**os.environ, **ctx.settings.extra_env})),
+                 else agents.get(ctx.worker).environment(deps.worker_env({**os.environ, **ctx.settings.extra_env}),
+                                                         ctx.task_dir, ctx.settings)),
         )
     except Exception as exc:
         deps._dispatch_failed(ctx.task_dir, exc, step)

@@ -3,7 +3,6 @@ import json
 import time
 from pathlib import Path
 
-from .workers import WORKERS
 
 KEYS = ("max_parallel", "max_children", "max_per_worker", "max_duration_s", "max_autofix")
 ECONOMY = {"max_children": 2, "max_autofix": 1}  # 节省模式在配置之上再收紧
@@ -28,10 +27,12 @@ def _section(cfg, where):
         if key == "max_per_worker":
             if not isinstance(value, dict):
                 raise ValueError(f"budgets.json {where}.max_per_worker 应为对象")
-            unknown = sorted(set(value) - set(WORKERS))
+            from .agents import names
+            known = names()
+            unknown = sorted(set(value) - set(known))
             if unknown:  # 拼错的名称不会匹配任何派发，静默忽略等于没设限
                 raise ValueError(f"budgets.json {where}.max_per_worker 有未知 Worker: {', '.join(unknown)}，"
-                                 f"可选值: {', '.join(WORKERS)}")
+                                 f"可选值: {', '.join(known)}")
             out[key] = {w: _limit(v, f"{where}.max_per_worker.{w}") for w, v in value.items()}
         else:
             out[key] = _limit(value, f"{where}.{key}")

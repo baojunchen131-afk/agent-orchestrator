@@ -12,11 +12,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from .. import acceptance as accept, models, routing, stages
+from .. import acceptance as accept, agents, models, routing, stages
 from ..config import Settings, protected_dirs, validate
 from ..errors import HubError
 from ..tasks.repository import TASK_ID_RE
-from ..workers import SUB_WORKERS, WORKERS
 
 PARENT_ENV = "AGENT_HUB_PARENT_TASK"
 ALIASES = {"claude-bailian": "claude", "claude-bailian-lead": "claude-lead"}
@@ -132,13 +131,16 @@ def resolve_model(worker: str, model: str | None, settings: Settings) -> tuple[S
 
     指定的模型必须在 models.available_models 返回的可选列表里；列表读取失败时只校验格式。
     """
-    field = {"claude": "claude_model", "codex": "codex_model", "dsh": "dsh_model", "workbuddy": "wb_model"}.get(worker)
+    from ..config import EDITABLE
+    field = agents.get(worker).model_field or None if worker in agents.names() else None
     model = (model or "").strip()
     if not model:
-        return settings, (getattr(settings, field) if field else "") or ""
+        return settings, (getattr(settings, field, "") if field else "") or ""
     if not field:
         raise HubError("只有 claude-bailian、Codex、dsh 和 workbuddy 支持按任务指定模型")
-    info = {} if worker in ("codex", "claude") else models.available_models(settings)[worker]
+    if field not in EDITABLE:  # 外部 Worker 的模型字段不在 Hub 配置中，无法校验和替换
+        raise HubError(f"{worker} 不支持按任务指定模型")
+    info = {} if worker in ("codex", "claude") else models.available_models(settings).get(worker, {})
     if info.get("choices") and model not in info["choices"]:
         raise HubError(f"{worker} 不支持模型 {model}，可选值: {', '.join(info['choices'])}（不传 model 则用默认）")
     try:
@@ -187,7 +189,7 @@ def normalize(ctx: DispatchContext) -> None:
     if not all(isinstance(x, str) for x in (ctx.worker, ctx.reviewer, ctx.preferred_worker, ctx.planner)):
         raise HubError("角色必须是字符串")
     ctx.worker, ctx.reviewer, ctx.preferred_worker, ctx.planner = (ALIASES.get(x, x) for x in (ctx.worker, ctx.reviewer, ctx.preferred_worker, ctx.planner))
-    if ctx.preferred_worker not in ("auto", "random", *SUB_WORKERS):
+    if ctx.preferred_worker not in ("auto", "random", *agents.names()):
         raise HubError("无效的执行者")
     if ctx.reviewer not in ("auto", "claude", "codex") or not isinstance(ctx.economy, bool) or not isinstance(ctx.saver, bool):
         raise HubError("审查员或成本模式不合法")
@@ -254,7 +256,7 @@ def select_worker(ctx: DispatchContext, deps) -> None:
         ctx.saver = ctx.owner_meta.get("saver", False)
         ctx.economy = ctx.owner_meta.get("economy", False)
         selected = ctx.owner_meta.get("preferred_worker", "auto")
-        if selected != "auto" and ctx.worker in ("auto", "random", *SUB_WORKERS):
+        if selected != "auto" and ctx.worker in ("auto", "random", *agents.names()):
             if ctx.worker != selected:
                 ctx.model = None
             ctx.worker, ctx.reason = selected, "主控任务指定执行者"
@@ -305,7 +307,7 @@ def precheck(ctx: DispatchContext, deps) -> None:
     """目录、超时、Kiro 配置、模型、审查员、依赖、optional 与 schedule_key 校验。"""
     if ctx.economy and ctx.worker == "codex":
         ctx.settings = replace(ctx.settings, codex_effort="low")
-    allowed = SUB_WORKERS if ctx.source == "mcp" else WORKERS
+    allowed = agents.names()  # 执行者与主控取值相同，见 agents 注册表
     if ctx.source == "review" and (not ctx.review_of or ctx.worker not in ("claude", "codex")):
         raise HubError("裁判必须关联原任务")
     if ctx.review_of and ctx.source != "review" or ctx.review_digest and not ctx.review_of:
@@ -351,9 +353,8 @@ def precheck(ctx: DispatchContext, deps) -> None:
 
     if ctx.controller and ctx.preferred_worker == "kiro" and not (ctx.settings.kiro_workspace / ".kiro/agents/orchestrator.json").is_file():
         raise HubError("指定的 Kiro 执行者缺少 agent 配置")
-    if ctx.controller and ctx.preferred_worker not in ("auto", "random") and not routing.available(
-        getattr(ctx.settings, ("wb" if ctx.preferred_worker == "workbuddy" else ctx.preferred_worker) + "_cmd")
-    ):
+    if ctx.controller and ctx.preferred_worker not in ("auto", "random") and agents.get(ctx.preferred_worker).available(
+            ctx.settings):
         raise HubError("指定执行者的命令不可用，请检查配置")
     ctx.plan_worker = ctx.planner if ctx.planner != "none" else ((ctx.planned or {}).get("worker") or (ctx.continue_info or {}).get("planner"))
     if ctx.planner != "none":

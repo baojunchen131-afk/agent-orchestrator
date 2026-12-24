@@ -1,6 +1,6 @@
 # Plan2 · agent-orchestrator 架构重构
 
-**状态**　C2 已验收，下一批 C3；B4 真实验收待验收（三次未通过，待用户决定 Kiro 模型）（共 17 个计划批次，另加补充批次 A3.1）　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
+**状态**　C3 代码已验收，下一批 D1；B4、C3 真实验收待用户决定 Kiro 模型；B4 真实验收待验收（三次未通过，待用户决定 Kiro 模型）（共 17 个计划批次，另加补充批次 A3.1）　｜　**基线**　`097ce72`　｜　**承接**　[Plan1](plan1.md)
 
 本期目标是让维护者能单独修改派发规则、执行流程或某个 Worker，并通过测试证明其他流程保持原有行为。先固定外部行为，逐步迁移实现。每一步都应能独立交付和回退。
 
@@ -293,6 +293,15 @@ B4、C3 和最终交付时在临时 Git 仓库复验。复用 [Plan1 订单验�
 - Codex：codex.py 全部内容迁入 [agents/codex.py](agent_hub/agents/codex.py)，新增只读规划、只读审查命令与适配器，codex.py、stages.py、workers.py 保留兼容入口。为避免 config → codex → agents → config 的导入环，Codex 与百炼的 MCP server 启动目录改为调用时读取 `config.HUB_ROOT`。迁移前在 `fb20fdd` 重新生成基线，补 Codex 裁判命令和带结论、本轮失败、只有中间消息的事件流样本。百炼审查 `20261224-085048-claude-cc1c37` 结论通过，采纳 4 条建议：删除重复的续跑函数、仓库根目录单一来源、补裁判命令基线、补解析样本。各适配器 `environment` 签名统一留到 C3。Python 全量 804 项、Node 53 项通过。
 - Kiro：命令、任务级 Agent 配置、主控与返工及续跑提示词、续跑命令、网络错误识别和输出解析迁入 [agents/kiro.py](agent_hub/agents/kiro.py)，终端控制码清理迁入 agents/common.py，workers.py 只保留兼容导出。五个 Agent 全部迁移，注册表直接注册各适配器，删除包装旧实现的 LegacyAdapter 与重复的续跑函数。迁移前在 `d262e14` 重新生成命令基线，补 Kiro 提示词和任务级 Agent 配置（主控与执行者，默认、只写目标目录加只读目录、可写全部允许目录三种配置）。迁移中漏改的函数内相对导入由派发矩阵发现并修正。百炼审查 `20261224-091950-claude-553fbe` 结论通过，采纳 3 条建议：更新接口文档、更新 workers 模块说明、补可写全部允许目录的配置基线。Python 全量 804 项、Node 53 项通过。
 
+### C3 代码已验收
+
+- 执行者相关的特例改由适配器提供：`failure` 识别退出码为零但 CLI 报告失败（DSH 的 finish_reason、WorkBuddy 与百炼的 is_error、Codex 的错误事件与沙箱初始化失败），`environment` 统一构建 Runner 环境（Codex 隔离状态库与代理、百炼补全 PATH），`live_text`、`event_text` 处理运行中日志和 DSH 事件流，`model_field` 声明按任务指定模型的字段，`parse_on_finish` 让 Kiro 主控走专门的汇报解析。收尾、查询、派发和 Runner 环境不再按名字区分执行者。
+- 注册表支持 `AGENT_HUB_AGENTS=模块:类名` 加载外部适配器，Runner 子进程继承同一变量。派发校验、预算、路由配置、调度节点、模板偏好、时间线名称、统计和 `check_workers` 的取值范围都来自注册表，MCP 的 `delegate_task` 改为接受字符串并由 Hub 校验。保留名不能注册，加载失败记在 `plugin_errors`，不影响内置 Agent。
+- [测试 Worker](tests/echo_agent.py) 只注册不改核心流程，[插件测试](tests/test_agent_plugin.py) 9 项验证网页与 MCP 工具派发、主控子任务、失败钩子、会话记录、列表与统计、取消、routing.json 选中、按任务模型被拒、未知 Worker 与加载失败的报错。[名字判断计数](tests/test_name_branches.py) 固定核心文件中与 Worker 名字比较的次数只减不增：C2 后 76 处，现 56 处，剩余为 Kiro、Codex、百炼在主控、规划、审查和续跑上的流程差异。
+- 百炼审查 `20261224-094040-claude-573210` 首轮判定 4 项阻塞：路由按名字取命令字段导致外部 Worker 报错、插件加载异常穿透且被静默吞掉、外部 Worker 按任务指定模型时报 500、MCP 工具参数枚举拒绝外部 Worker。均已修复并补测试。同时采纳 5 条建议：失败钩子在记录用量与会话之后单独隔离、通用超时重跑兼容命令行传提示词的 Worker、拒绝保留名、补插件测试、文档写明外部 Worker 的限制与导入约束。`ctx.status` 改为 `result["status"]` 仅影响 Codex 超时判断，两者在超时时取值相同。
+- 真实多 Agent 验收与 B4 一样待用户决定 Kiro 主控模型后执行。
+- Python 全量 814 项、Node 53 项通过。
+
 ### 指标记录
 
 用 `scripts/plan2_metrics.py` 对各提交的 `agent_hub` 统计。基线 `097ce72` 为 Plan2 起点，`87b76a0` 为 A3 开始前。
@@ -310,4 +319,5 @@ B4、C3 和最终交付时在临时 Git 仓库复验。复用 [Plan1 订单验�
 | `4fdab7f` | B4 | 795 | 52 | 31 | 26 | 18 | 62 / 12256 |
 | `badf33d` | C1 | 795 | 52 | 31 | 26 | 18 | 65 / 12516 |
 | `3b4d201` | C2 DSH | 795 | 52 | 31 | 26 | 18 | 67 / 12565 |
-| C2 Kiro 提交 | C2 全部 | 782 | 52 | 31 | 26 | 18 | 71 / 12756 |
+| `5887184` | C2 全部 | 782 | 52 | 31 | 26 | 18 | 71 / 12756 |
+| C3 提交 | C3 | 798 | 53 | 31 | 26 | 18 | 71 / 12909 |

@@ -180,6 +180,7 @@ class KiroAdapter(Adapter):
     # 会话经 --list-sessions 查找，不在输出中；只有主控续跑原会话，执行者超时重跑原命令
     capabilities = Capabilities(lead=True, worker=True, resume_roles=("lead",))
     prepare_roles = ("lead", "worker")
+    parse_on_finish = False  # 汇报与会话由主控收尾的专门步骤处理
 
     def prepare(self, prompt, settings, *, role="worker", cwd=None, kiro_agent=None, **options) -> Prepared:
         """kiro_agent 是任务级 Agent 配置名（task_agent_name），主控和执行者都在 Kiro 运行目录启动。"""
