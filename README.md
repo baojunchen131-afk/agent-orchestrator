@@ -104,19 +104,27 @@ POST /api/tasks 示例：
 
 ## 目录结构
 
+模块依赖、一次派发的时序、术语、接入新 Worker 和排障入口见 [docs/architecture.md](docs/architecture.md)。
+
 | 路径 | 作用 |
 |---|---|
-| `agent_hub/server.py` | MCP 工具定义 |
-| `agent_hub/hub.py` | 派发、查询、等待、取消、并发上限、目录白名单、统计 |
-| `agent_hub/plan.py` | 主控任务链的持久化计划（plan.json / PLAN.md），从任务记录生成 |
-| `agent_hub/patrol.py` | 自动巡检：主控 Runner 定时做本地检查，记录证据、去重冷却、提醒主控 |
-| `agent_hub/stages.py` | 可选双阶段模式：规划者只读命令、规划提示词、执行计划校验、监工指令 |
-| `agent_hub/runner.py` | 后台执行 worker，处理超时、取消和级联取消，写结果 |
-| `agent_hub/workers.py` | 各 worker 的命令行拼装和输出解析；新增 worker 改这里 |
-| `agent_hub/models.py` | 读取各 worker 可选的模型列表，供网页下拉框使用 |
-| `agent_hub/config.py` | 配置和密钥的读取、校验、保存（每次调用重新读取） |
-| `agent_hub/web.py`、`agent_hub/static/` | 网页后端（Starlette）和前端（原生 JS，无第三方依赖） |
+| `agent_hub/hub.py` | 应用服务与兼容入口：派发、查询、等待、取消、续跑、送审 |
+| `agent_hub/runner.py` | 后台 Runner，`python -m agent_hub.runner <任务目录>`，串起进程监管与收尾 |
+| `agent_hub/api/` | 网页后端（web）、MCP 工具（server）、策略接口 |
+| `agent_hub/orchestration/` | 派发锁外与锁内步骤、路由、预算、依赖、双阶段规划、故障切换 |
+| `agent_hub/agents/` | 各 Agent 适配器与注册表；新增 Worker 写适配器并注册 |
+| `agent_hub/execution/` | 进程监管、收尾步骤、Runner 进程组、巡检、超时恢复、沙箱 |
+| `agent_hub/tasks/` | 任务仓库、归属、查询、状态对照、主任务投影、计划、进度、时间线 |
+| `agent_hub/decisions/` | 问题分级、人工答复、在线决策、恢复范围、人工接管、追加需求、决策记忆 |
+| `agent_hub/quality/` | 验收清单、集成阶段、独立审查、交付报告、返工反馈 |
+| `agent_hub/workspace/` | Git 工作树、快照、恢复点 |
+| `agent_hub/infrastructure/` | 配置、文件锁、原子写入 |
+| `agent_hub/static/` | 前端（原生 JS，无第三方依赖），按页面拆分为 `app-*.js` |
+| 顶层其他 `agent_hub/*.py` | 旧模块名的兼容入口，以及调度、Worker 切换、省额、模板统计 |
 | `examples/kiro/` | 需要复制到 workspace 根目录 `.kiro/` 下的 Kiro 配置模板 |
+| `docs/` | 维护说明（architecture.md）与 Plan2 各批次的设计记录 |
+| `scripts/` | 定位任务（locate_task.py）、代码指标、安装与浏览器验收、真实模型验收脚本 |
+| `knowledge/` | 排障知识库 |
 | `tests/` | 测试，用假的 worker 和假的 kiro-cli，不调用模型 |
 
 ## 安装
@@ -365,8 +373,11 @@ Kiro 任务成功、目标目录是 git 仓库且有代码改动时，agent-hub 
 
 ```bash
 uv sync
-uv run pytest -q
+env -u AGENT_HUB_PARENT_TASK .venv/bin/python -m pytest -q   # 在 Hub 任务里运行时须清除父任务变量（KB-009）
+node --test tests/*.test.cjs
 ```
+
+完整的验收命令与排障方法见 [docs/architecture.md](docs/architecture.md)。
 
 ## 已知限制
 
