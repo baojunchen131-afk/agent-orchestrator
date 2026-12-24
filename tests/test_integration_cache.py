@@ -55,3 +55,17 @@ def test_other_untracked_files_still_block(repo, name):
     (tree / name).write_text("deliverable")
     with pytest.raises(ValueError, match="尚未整合到主工作区"):
         workspace.verify_integration(root, folder, tree)
+
+
+@pytest.mark.parametrize("main_text, ok", [("x = 1", True), ("x = 1\n\n", True), ("x = 1\r\n", True),
+                                           ("x = 2\n", False), ("x = 1 \n", False), (" x = 1\n", False)])
+def test_trailing_newline_difference_counts_as_integrated(repo, main_text, ok):
+    """KB-030：主控改写文件时去掉或增加末尾换行，内容相同即视为已整合；其他差异仍阻断。"""
+    root, tree, folder = repo
+    (tree / "sales.py").write_text("x = 1\n")
+    (root / "sales.py").write_text(main_text)
+    if ok:
+        workspace.verify_integration(root, folder, tree)
+    else:
+        with pytest.raises(ValueError, match="sales.py 尚未整合到主工作区"):
+            workspace.verify_integration(root, folder, tree)

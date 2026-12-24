@@ -81,6 +81,17 @@ def _file_state(path: Path):
         return ("file", path.stat().st_mode & 0o100, hashlib.file_digest(stream, "sha256").digest())
 
 
+def _integrated(child: Path, main: Path) -> bool:
+    """子工作树中的文件是否已整合到主工作区。内容相同即可；只差文件末尾换行也算已整合（KB-030），
+    编辑工具常在保存时增删末尾换行，内容的其他任何差异仍算未整合。"""
+    a, b = _file_state(child), _file_state(main)
+    if a == b:
+        return True
+    if not (a and b and a[0] == b[0] == "file" and a[1] == b[1]):
+        return False
+    return child.read_bytes().rstrip(b"\r\n") == main.read_bytes().rstrip(b"\r\n")
+
+
 CACHE_DIRS = ("__pycache__", ".pytest_cache")
 
 
@@ -117,5 +128,5 @@ def verify_integration(root: Path, directory: Path, path: Path) -> None:
             continue  # 运行测试产生的 Python 字节码缓存不是交付物（KB-025）
         if xy != "??" and " " not in xy:
             raise ValueError(f"{name} 有冲突或不同的暂存与工作区版本，请先核对")
-        if _file_state(path / name) != _file_state(root / name):
+        if not _integrated(path / name, root / name):
             raise ValueError(f"{name} 尚未整合到主工作区")

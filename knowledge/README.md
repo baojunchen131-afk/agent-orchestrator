@@ -35,6 +35,7 @@
 | [KB-027](entries/KB-027-dirty-repo-isolation.md) | 续接轮次无法创建独立工作树，调度节点失败后交付被阻断 | 已确认 | 已规避，调度节点重试待改进 | isolate, 干净的仓库, schedule_tasks, 续接 |
 | [KB-028](entries/KB-028-uv-resync-in-sandbox.md) | 更新 Hub 代码后 Kiro 主控调用不到 agent-hub MCP 工具 | 已确认 | 已修复 | MCP, uv run, 沙箱, pyproject |
 | [KB-029](entries/KB-029-fixture-parent-grace.md) | 全量回归偶发“父任务已结束” | 已确认 | 已修复 | 父任务已结束, 启动宽限期, runner.pid, 测试夹具 |
+| [KB-030](entries/KB-030-eof-newline-unintegrated.md) | 主控已复制文件，交付仍报尚未整合（只差末尾换行） | 已确认 | 已修复 | 尚未整合, 末尾换行, verify_integration |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 
