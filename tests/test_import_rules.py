@@ -18,12 +18,11 @@ ENTRY = {f"agent_hub.{n}" for n in ("hub", "runner", "server", "web")}
 LAYERS = ("agent_hub.agents", "agent_hub.tasks", "agent_hub.orchestration", "agent_hub.execution",
           "agent_hub.infrastructure", "agent_hub.errors")
 
-# A0 快照（docs/plan2-baseline.json）有 20 个，D3 时为下列 18 个。
+# A0 快照（docs/plan2-baseline.json）有 20 个，D3 时 18 个，D4 迁移前去掉分层模块的依赖后为下列 13 个。
 HUB_IMPORTERS = {
-    "agent_hub.changes", "agent_hub.checkpoints", "agent_hub.codex_recovery", "agent_hub.dependencies",
-    "agent_hub.feedback", "agent_hub.intervention", "agent_hub.live_decisions", "agent_hub.main_detail",
-    "agent_hub.main_tasks", "agent_hub.manual", "agent_hub.plan", "agent_hub.recovery", "agent_hub.runner",
-    "agent_hub.scheduler", "agent_hub.server", "agent_hub.takeover", "agent_hub.web", "agent_hub.worker_fallback",
+    "agent_hub.changes", "agent_hub.checkpoints", "agent_hub.feedback", "agent_hub.intervention",
+    "agent_hub.live_decisions", "agent_hub.manual", "agent_hub.recovery", "agent_hub.runner", "agent_hub.scheduler",
+    "agent_hub.server", "agent_hub.takeover", "agent_hub.web", "agent_hub.worker_fallback",
 }
 ENTRY_IMPORTERS = {  # 导入 runner、server、web 的模块
     "agent_hub.runner": {"agent_hub.hub"},

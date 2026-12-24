@@ -4,7 +4,7 @@
 
 | 规则 | 允许范围 | 现状 |
 |---|---|---|
-| 直接导入 hub 的生产模块不得新增 | `HUB_IMPORTERS` 列表 | A0 [依赖快照](plan2-baseline.json) 有 20 个；A0 之后 patrol、runner_guard、timeline 已迁走，Plan1 末期新增的 worker_fallback 仍在，现为 18 个（入口 runner、server、web 和 15 个业务模块） |
+| 直接导入 hub 的生产模块不得新增 | `HUB_IMPORTERS` 列表 | A0 [依赖快照](plan2-baseline.json) 有 20 个；A0 之后 patrol、runner_guard、timeline 已迁走，Plan1 末期新增的 worker_fallback 仍在，D3 时 18 个；D4 去掉 codex_recovery、dependencies、main_detail、main_tasks、plan 的依赖后为 13 个（入口 runner、server、web 和 10 个业务模块） |
 | 导入 runner、server、web 的模块不得新增 | `ENTRY_IMPORTERS` | 只有 hub 导入 runner |
 | 分层包不导入入口 | agents、tasks、orchestration、execution、infrastructure、errors | 无例外 |
 | 导入时不得成环 | 模块顶层导入的图（含顶层 try、if、with 块） | 无环 |

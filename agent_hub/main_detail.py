@@ -1,7 +1,9 @@
 """主任务只读详情。按原始执行归属展示证据，不触发计划重建或派发。"""
 import json
 
-from . import hub, main_tasks, plan, timeline
+from . import main_tasks, plan, timeline
+from .errors import HubError
+from .workers import parse_output
 from .tasks import query
 from .tasks import repository
 
@@ -10,7 +12,7 @@ def find(settings, main_id):
     for row in main_tasks.rebuild(settings)["tasks"]:
         if row["main_id"] == main_id:
             return row
-    raise hub.HubError("主任务不存在或归属待核对")
+    raise HubError("主任务不存在或归属待核对")
 
 
 def _plan(root, row, records):
@@ -82,7 +84,7 @@ def _evidence(root, attempt, meta, result):
     if attempt["role"] == "review" and result.get("verdict_value"):
         try:
             text = (root / tid / "stdout.log").read_text(errors="replace")
-            verdict = hub.parse_output(meta["worker"], text)["extra"].get("verdict") or {}
+            verdict = parse_output(meta["worker"], text)["extra"].get("verdict") or {}
         except (OSError, ValueError, TypeError, KeyError):
             pass
     issues = result.get("review_issues")
@@ -225,14 +227,14 @@ def prioritize(settings, main_id, node_id, priority):
     row = find(settings, main_id)
     owner = _owner(row)
     if not owner or not (settings.home / "tasks" / owner / "schedule.json").is_file():
-        raise hub.HubError("当前主控没有调度图")
+        raise HubError("当前主控没有调度图")
     from . import scheduler
     view = _schedule_view(scheduler.view(settings.home / "tasks" / owner), owner)
     node = next((n for n in view["nodes"] if n["id"] == node_id), None)
     if node is None:
-        raise hub.HubError("调度节点不存在")
+        raise HubError("调度节点不存在")
     if node["status"] != "queued":
-        raise hub.HubError("只能调整排队中的节点")
+        raise HubError("只能调整排队中的节点")
     return _schedule_view(scheduler.prioritize(settings, owner, node_id, priority), owner)
 
 

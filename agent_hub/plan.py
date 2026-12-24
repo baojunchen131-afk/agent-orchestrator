@@ -156,7 +156,8 @@ def _report(task_dir: Path, meta: dict) -> str:
 
 def build(root: Path, chain: str) -> dict:
     """从任务记录生成计划内容（不含修订号和补充需求的合并）。"""
-    from . import hub, lifecycle, progress
+    from . import lifecycle, progress
+    from .decisions import report_human_items
     metas: dict[str, dict] = {}
     for d in root.iterdir():
         if d.is_dir() and repository.TASK_ID_RE.match(d.name):
@@ -187,7 +188,7 @@ def build(root: Path, chain: str) -> dict:
                 "title": _short(meta.get("prompt", "")), "status": res["status"],
                 "optional": bool(meta.get("optional")), "retry_of": meta.get("retry_of"),
                 "depends_on": (meta.get("depends_on") or []) + ([meta["retry_of"]] if meta.get("retry_of") else []),
-                "source_lead": meta["parent_id"], "owner": hub.child_owner(meta, root),
+                "source_lead": meta["parent_id"], "owner": ownership.child_owner(meta, root),
                 "isolated": bool(meta.get("isolated_child")),
                 "branch": f"agent/{name}" if meta.get("isolated_child") else None,
                 "cwd": meta.get("cwd"), "created_at": meta.get("created_at"),
@@ -235,7 +236,7 @@ def build(root: Path, chain: str) -> dict:
     current = active or latest
     finished = next((r for r in reversed(rounds) if r["status"] != "running"), None)
     report = _report(root / finished["task_id"], metas[finished["task_id"]]) if finished else ""
-    human = hub.report_human_items(report) if finished and finished["status"] == "succeeded" else []
+    human = report_human_items(report) if finished and finished["status"] == "succeeded" else []
     review = reviews[-1] if reviews else None
     latest_meta = metas[latest["task_id"]] if latest else root_meta
     stage = None
@@ -347,7 +348,6 @@ def update(root: Path, chain: str, requirement: dict | None = None) -> dict:
 
 def refresh_task(root: Path, task_id: str, meta: dict | None = None) -> dict | None:
     """任务记录变化后刷新它所属的计划；不属于主控链或链根已不存在时什么都不做。"""
-    from . import hub
     meta = meta if meta is not None else ownership.safe_meta(root / task_id)
     metas = None
     if meta.get("parent_id") and not meta.get("budget_root") or meta.get("review_of") and not meta.get("review_root"):

@@ -85,9 +85,10 @@ def resume_argv(argv, session):
 
 
 def prompt(directory, meta):
-    from . import hub, intervention
+    from . import intervention
+    from .tasks.ownership import owned_children
     children = []
-    for tid, child in hub.owned_children(directory.name, directory.parent).items():
+    for tid, child in owned_children(directory.name, directory.parent).items():
         children.append({"task_id": tid, "unit_id": child.get("unit_id"), "worker": child.get("worker"),
                          "status": query.status(directory.parent / tid)["status"],
                          "prompt": child.get("prompt", "")[:160]})

@@ -361,12 +361,12 @@ def query(settings, *, q="", project="", scope="active", offset=0, limit=30,
 
 
 def set_archived(settings, main_id, archived):
-    from .hub import _lock
+    from .infrastructure.locking import exclusive_lock
     if not isinstance(archived, bool):
         raise ValueError("archived 必须为布尔值")
     if not any(r["main_id"] == main_id for r in rebuild(settings)["tasks"]):
         raise ValueError("主任务不存在或归属待核对")
-    with _lock(settings):
+    with exclusive_lock(settings.home / "tasks" / ".lock", mode="w"):  # 与派发锁相同（hub._lock）
         entries = _archives(settings.home)
         if archived:
             entries.add(main_id)
