@@ -4,6 +4,7 @@
       "command": "<HOME>/.local/bin/uv",
       "args": [
         "run",
+        "--no-sync",
         "--directory",
         "<WORKSPACE>/agent-orchestrator",
         "python",

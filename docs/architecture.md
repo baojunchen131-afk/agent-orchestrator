@@ -165,6 +165,23 @@ PYTHONPATH=/path/to/plugins AGENT_HUB_AGENTS=myagents.echo:EchoAdapter agent-hub
 rg -n -i "报错原文" knowledge/
 ```
 
+## MCP 启动与依赖同步
+
+Kiro 通过 `.kiro/settings/mcp.json` 与 `.kiro/agents/orchestrator.json` 中的 `uv run --no-sync --directory <Hub 仓库> python -m agent_hub.server` 启动 Hub 的 MCP 工具（模板见 `examples/kiro/`）。`--no-sync` 让启动不再检查和同步虚拟环境：主控运行在沙箱里，Hub 仓库不可写，同步会让 MCP 启动失败（KB-028）。
+
+以下情况需要在沙箱外的终端里手动执行一次 `uv sync --locked`（依赖有意升级时用 `uv sync`），然后用 `scripts/mcp_check.py` 确认：
+
+- 拉取或修改了 `pyproject.toml`、`uv.lock`；
+- 新建或删除了 `.venv`，或升级了 Python；
+- `scripts/mcp_check.py` 报告启动失败或缺少工具。
+
+只改 `agent_hub/` 下的源码不需要同步，项目以可编辑方式安装。
+
+```bash
+.venv/bin/python scripts/mcp_check.py            # 按 mcp.json 启动，发现工具并做只读查询
+.venv/bin/python scripts/mcp_check.py --sandbox  # 在主控同类沙箱中启动
+```
+
 ## 验收命令
 
 ```bash

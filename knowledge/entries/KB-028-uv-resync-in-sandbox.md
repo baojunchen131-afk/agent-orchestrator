@@ -3,7 +3,7 @@
 关键词: MCP, agent-hub, uv run, 沙箱, schedule_tasks, 工具不可用, pyproject
 症状: Kiro 主控反复说“无法直接调用 MCP 工具”，尝试用 shell 或 socket 访问 agent-hub，任务不派发子任务
 根因: 已确认
-状态: 已规避
+状态: 已修复
 
 ## 现象
 
@@ -15,19 +15,20 @@ Kiro 的 MCP 配置用 `uv run --directory <Hub 仓库> python -m agent_hub.serv
 
 ## 处理
 
-更新 Hub 代码（尤其是 pyproject.toml 或依赖）后，先在 Hub 仓库执行一次 `uv sync`，再派发 Kiro 主控。也可以在 Kiro 的 MCP 配置参数里加 `--no-sync`，让 `uv run` 不尝试同步。
+已修复：Kiro 的 MCP 配置（`.kiro/settings/mcp.json` 与 `.kiro/agents/orchestrator.json`，项目模板 `examples/kiro/` 同步）启动参数改为 `uv run --no-sync --directory <Hub 仓库> python -m agent_hub.server`，日常启动不再同步环境。依赖或 pyproject.toml 变化后，在沙箱外的终端里手动执行一次 `uv sync`（见 docs/architecture.md）。
 
 ## 验证命令
 
 ```sh
-uv sync
-.venv/bin/python -c "import agent_hub.server"
+uv sync --locked
+.venv/bin/python scripts/mcp_check.py            # 按 .kiro/settings/mcp.json 启动并做只读查询
+.venv/bin/python scripts/mcp_check.py --sandbox  # 在主控同类沙箱中启动
 ```
 
 ## 回归证据
 
-Plan2 最终交付真实验收：同步后重跑，主控正常调用 schedule_tasks 与 decision_exchange。
+复现：在临时副本中改动 pyproject.toml 版本号后，用沙箱启动不带 `--no-sync` 的配置报 MCP Connection closed，带 `--no-sync` 的配置正常发现 10 个工具并完成只读查询。Plan2 最终交付真实验收在同步后通过。
 
 ## 未解决风险
 
-用户的 `.kiro` 配置未改为 `--no-sync`，需要用户决定。
+`--no-sync` 下若依赖确实变化而未手动同步，MCP 会用旧环境启动或在导入时报错，需要按上面的说明执行 `uv sync`。

@@ -33,7 +33,7 @@
 | [KB-025](entries/KB-025-pycache-unintegrated.md) | 子任务已合入，交付仍报 __pycache__ 尚未整合 | 已确认 | 已修复 | 尚未整合, __pycache__, pyc, 子任务整合 |
 | [KB-026](entries/KB-026-continue-ignores-prior-units.md) | 手动续跑后之前轮次失败的必需子任务没有被核对 | 已确认 | 已修复（D1） | 续跑, 必需子任务, 主任务单元 |
 | [KB-027](entries/KB-027-dirty-repo-isolation.md) | 续接轮次无法创建独立工作树，调度节点失败后交付被阻断 | 已确认 | 已规避，调度节点重试待改进 | isolate, 干净的仓库, schedule_tasks, 续接 |
-| [KB-028](entries/KB-028-uv-resync-in-sandbox.md) | 更新 Hub 代码后 Kiro 主控调用不到 agent-hub MCP 工具 | 已确认 | 已规避 | MCP, uv run, 沙箱, pyproject |
+| [KB-028](entries/KB-028-uv-resync-in-sandbox.md) | 更新 Hub 代码后 Kiro 主控调用不到 agent-hub MCP 工具 | 已确认 | 已修复 | MCP, uv run, 沙箱, pyproject |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 
