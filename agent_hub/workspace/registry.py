@@ -77,7 +77,7 @@ def create(settings, kind: str, *, source: str | None = None, method: str = "dir
         if not source or not (Path(source) / ".git").exists() and _git(source, "rev-parse", "--git-dir").returncode:
             raise WorkspaceError(f"来源不是 Git 仓库：{source}")
         base.mkdir(parents=True, exist_ok=True)
-        done = subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(source), str(path)], capture_output=True, text=True, timeout=600)
+        done = subprocess.run(["git", "clone", "-q", "--no-hardlinks", "--", str(source), str(path)], capture_output=True, text=True, timeout=600)
         if done.returncode:
             raise WorkspaceError("克隆失败：" + done.stderr.strip()[-300:])
         commit = _git(path, "rev-parse", "HEAD").stdout.strip() or None
@@ -136,9 +136,17 @@ def inspect(path: Path) -> dict:
 
 
 def _busy(settings, entry) -> str | None:
-    """仍被任务使用的原因：关联任务运行中或等待人工。"""
-    from ..tasks import query
+    """仍被任务使用的原因：关联任务运行中或等待人工；或任何运行中任务的工作目录在该工作区内。"""
+    from ..tasks import query, repository
+    path = Path(entry["path"]).resolve()
+    for d in repository.iter_task_dirs(settings.home / "tasks"):
+        meta = query.safe_meta(d)
+        dirs = [Path(p).resolve() for p in (meta.get("cwd"), meta.get("project")) if isinstance(p, str) and p]
+        if any(p == path or p.is_relative_to(path) for p in dirs) and query.status(d).get("status") == "running":
+            return f"任务 {d.name} 正在该目录中运行"
     for tid in filter(None, (entry.get("task_id"), entry.get("main_id"))):
+        if not repository.TASK_ID_RE.fullmatch(str(tid)):
+            continue
         d = settings.home / "tasks" / tid
         if d.exists():
             st = query.status(d)
@@ -165,6 +173,8 @@ def assess(settings, entry) -> dict:
         reasons.append("无法确认提交是否已推送")
     if info["worktrees"] or info["linked_worktree"]:
         reasons.append("存在关联 Git 工作树")
+    if info["exists"] and not info["git"] and info["size"] > 0:
+        reasons.append("不是 Git 仓库，无法确认其中的成果是否已保存")
     busy = _busy(settings, entry)
     if busy:
         reasons.append(busy)
@@ -222,17 +232,21 @@ def archive(settings, wid: str, *, confirm_state: dict | None = None) -> dict:
         if dest_dir is None:
             raise WorkspaceError("尚未配置千机工作根目录")
         dest_dir.mkdir(parents=True, exist_ok=True)
-        stem = dest_dir / f"{src.name}"
-        tar_path, manifest_path = stem.with_suffix(".tar.gz"), stem.with_suffix(".manifest.json")
-        if tar_path.exists():
+        tar_path, manifest_path = dest_dir / f"{src.name}.tar.gz", dest_dir / f"{src.name}.manifest.json"
+        if tar_path.exists() or manifest_path.exists():
             raise WorkspaceError(f"归档文件已存在：{tar_path}")
-        manifest = _manifest(src)
-        with tarfile.open(tar_path, "w:gz") as tar:
-            tar.add(src, arcname=src.name)
-        record = {"workspace": entry, "files": manifest, "tar": str(tar_path), "tar_sha256": _digest(tar_path),
-                  "created_at": time.time(), "git": {k: info[k] for k in ("dirty", "unpushed")}}
-        atomic_write(manifest_path, json.dumps(record, ensure_ascii=False, indent=2))
-        verify(manifest_path)
+        try:
+            manifest = _manifest(src)
+            with tarfile.open(tar_path, "w:gz") as tar:
+                tar.add(src, arcname=src.name)
+            record = {"workspace": entry, "files": manifest, "tar": str(tar_path), "tar_sha256": _digest(tar_path),
+                      "created_at": time.time(), "git": {k: info[k] for k in ("dirty", "unpushed")}}
+            atomic_write(manifest_path, json.dumps(record, ensure_ascii=False, indent=2))
+            verify(manifest_path)
+        except BaseException:  # 打包或校验失败：清理本次写出的归档文件，原目录保持不动，可重试
+            for f in (tar_path, manifest_path):
+                f.unlink(missing_ok=True)
+            raise
         entry.update(state="archived", archive=str(manifest_path), archived_at=time.time())
         entry["history"].append({"at": time.time(), "action": "archive", "archive": str(manifest_path)})
         _save(settings, data)
@@ -274,6 +288,11 @@ def remove_original(settings, wid: str, *, confirmed: bool = False) -> dict:
         entry = data["items"].get(wid)
         if not entry or entry.get("state") != "archived" or not entry.get("archive"):
             raise WorkspaceError("只能删除已归档并校验通过的工作区")
+        if entry.get("keep"):
+            raise WorkspaceError("工作区已标记保留，取消保留后才能删除")
+        busy = _busy(settings, entry)
+        if busy:
+            raise WorkspaceError(busy)
         record = verify(Path(entry["archive"]))
         src = Path(entry["path"])
         root = managed.root(settings)
@@ -294,8 +313,8 @@ def restore(settings, wid: str, dest: str | None = None) -> dict:
     with _lock(settings):
         data = _load(settings)
         entry = data["items"].get(wid)
-        if not entry or not entry.get("archive"):
-            raise WorkspaceError("没有可恢复的归档")
+        if not entry or not entry.get("archive") or entry.get("state") not in ("archived", "removed"):
+            raise WorkspaceError("只有已归档或已删除原目录的工作区可以恢复")
         record = verify(Path(entry["archive"]))
         target = Path(dest) if dest else Path(entry["path"])
         if managed.kind_of(settings, target) not in managed.WRITABLE_KINDS:

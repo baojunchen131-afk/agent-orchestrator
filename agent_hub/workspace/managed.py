@@ -37,6 +37,21 @@ def writable_roots(settings) -> list[Path]:
     return [base / k for k in WRITABLE_KINDS] if base else []
 
 
+def registered_state(settings, path: Path) -> str | None:
+    """路径所属登记工作区的状态（只读 workspaces.json）。"""
+    import json
+    try:
+        items = json.loads((settings.home / "workspaces.json").read_text(encoding="utf-8")).get("items", {})
+    except (OSError, ValueError):
+        return None
+    path = Path(path).resolve()
+    for e in items.values():
+        p = Path(e.get("path", "/nonexistent")).resolve()
+        if path == p or path.is_relative_to(p):
+            return e.get("state")
+    return None
+
+
 def kind_of(settings, path: Path) -> str | None:
     """路径属于哪个管理目录；不在千机工作根目录内返回 None。"""
     base = root(settings)

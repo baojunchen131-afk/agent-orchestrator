@@ -67,3 +67,16 @@ def test_managed_target_writable_with_allowed_scope(env):
     (pilot / "development" / "d1").mkdir()
     r = preflight.check(s, pilot / "development" / "d1", [str(pilot / "development" / "d1" / "x"), str(pilot / "review")])
     assert r["missing"] == [str(pilot / "review")]
+
+
+def test_kind_root_and_archived_workspace_rejected(env):
+    import json
+    work, pilot = env
+    config.save_config({"agentpilot_root": str(pilot)})
+    s = config.load_settings()
+    with pytest.raises(InvalidRequest, match="整个用途目录"):
+        dispatch.resolve_cwd(str(pilot / "development"), s)
+    (pilot / "review" / "w1").mkdir()
+    (s.home / "workspaces.json").write_text(json.dumps({"items": {"w": {"path": str(pilot / "review" / "w1"), "state": "archived"}}}))
+    with pytest.raises(InvalidRequest, match="已归档"):
+        dispatch.resolve_cwd(str(pilot / "review" / "w1"), s)

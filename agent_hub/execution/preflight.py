@@ -117,4 +117,5 @@ def fingerprint(settings, protected=()) -> dict:
             "allowed_roots": sorted(str(r) for r in settings.allowed_roots),
             "protected_roots": sorted(str(p) for p in protected),
             "read_only_roots": sorted(str(r) for r in settings.read_only_roots),
-            "kiro_sandbox": bool(settings.kiro_sandbox)}
+            "kiro_sandbox": bool(settings.kiro_sandbox),
+            "agentpilot_root": str(getattr(settings, "agentpilot_root", None) or "")}

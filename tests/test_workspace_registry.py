@@ -80,8 +80,8 @@ def test_archive_verify_remove_restore(env):
     back = registry.restore(s, e["id"])
     assert back["state"] == "active" and (path / "notes.txt").read_text() == "untracked"
     assert git(path, "rev-parse", "HEAD").strip() == e["commit"]
-    with pytest.raises(registry.WorkspaceError, match="已存在"):
-        registry.restore(s, e["id"])
+    with pytest.raises(registry.WorkspaceError, match="只有已归档"):
+        registry.restore(s, e["id"])  # 使用中的工作区不能再恢复（避免原目录脱离登记）
 
 
 def test_tampered_archive_fails_verification(env):
@@ -105,3 +105,34 @@ def test_linked_worktree_not_archived(env):
     git(e["path"], "worktree", "add", "-q", str(s.agentpilot_root / "temp" / "wt"))
     with pytest.raises(registry.WorkspaceError, match="工作树"):
         registry.archive(s, e["id"])
+
+
+def test_remove_checks_keep_and_running_tasks(env):
+    """B 审查 major：删除原目录前复查保留标记和运行中任务（含未登记关联、但工作目录在其中的任务）。"""
+    import os
+    s, src = env
+    e = registry.create(s, "temp")
+    (registry.Path(e["path"]) / "a.txt").write_text("a")
+    registry.archive(s, e["id"])
+    registry.keep(s, e["id"])
+    with pytest.raises(registry.WorkspaceError, match="保留"):
+        registry.remove_original(s, e["id"], confirmed=True)
+    registry.keep(s, e["id"], False)
+    task = s.home / "tasks" / "20261225-120000-dsh-abcdef"
+    task.mkdir(parents=True)
+    (task / "meta.json").write_text(json.dumps({"worker": "dsh", "cwd": e["path"], "prompt": "p", "created_at": 1}))
+    (task / "runner.pid").write_text(str(os.getpid()))
+    with pytest.raises(registry.WorkspaceError, match="正在该目录中运行"):
+        registry.remove_original(s, e["id"], confirmed=True)
+    assert registry.Path(e["path"]).exists()
+
+
+def test_non_git_dir_with_files_not_reclaimable_and_failed_archive_cleans_up(env, monkeypatch):
+    s, src = env
+    e = registry.create(s, "temp")
+    (registry.Path(e["path"]) / "out.txt").write_text("x")
+    assert any("不是 Git" in r for r in registry.assess(s, e)["reasons"])
+    monkeypatch.setattr(registry, "verify", lambda p: (_ for _ in ()).throw(registry.WorkspaceError("模拟校验失败")))
+    with pytest.raises(registry.WorkspaceError, match="模拟"):
+        registry.archive(s, e["id"])
+    assert list((s.agentpilot_root / "archive").iterdir()) == []  # 失败时不残留归档文件，可以重试

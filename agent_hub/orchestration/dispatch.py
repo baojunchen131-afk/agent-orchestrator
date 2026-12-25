@@ -108,6 +108,10 @@ def resolve_cwd(cwd: str, settings: Settings) -> Path:
     kind = managed.kind_of(settings, path)
     if kind == "archive":
         raise InvalidRequest(f"工作目录 {path} 位于千机历史归档目录，归档只读，不能作为写入目标")
+    if kind and path in managed.writable_roots(settings):
+        raise InvalidRequest(f"不能把 {path} 整个用途目录作为工作目录，请使用其中的具体工作区")
+    if kind and managed.registered_state(settings, path) in ("archived", "removed"):
+        raise InvalidRequest(f"工作区 {path} 已归档，恢复后才能派发")
     if not any(path == root or path.is_relative_to(root) for root in (*settings.allowed_roots, *managed.writable_roots(settings))):
         roots = ", ".join(str(r) for r in settings.allowed_roots)
         extra = f"；千机管理目录：{managed.root(settings)} 下的 {'、'.join(managed.WRITABLE_KINDS)}" if managed.root(settings) else ""

@@ -270,6 +270,15 @@ async def task_create(request, settings):
     return hub.delegate(*args[:4], settings, **kwargs)
 
 
+def _task_id_or_none(value):
+    from ..tasks.repository import TASK_ID_RE
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or not TASK_ID_RE.fullmatch(value):
+        raise hub.HubError("main_id 格式无效")
+    return value
+
+
 @handler
 async def workspaces(request, settings):
     """Plan3 B3：千机管理工作区列表与盘点（只读）。"""
@@ -279,7 +288,7 @@ async def workspaces(request, settings):
         try:
             entry = await asyncio.to_thread(registry.create, settings, str(data.get("kind", "")), source=data.get("source") or None,
                                             method="clone" if data.get("source") else "dir", purpose=str(data.get("purpose", "")),
-                                            main_id=data.get("main_id"), name=str(data.get("name", "")))
+                                            main_id=_task_id_or_none(data.get("main_id")), name=str(data.get("name", "")))
         except registry.WorkspaceError as exc:
             raise hub.HubError(str(exc)) from exc
         return {"workspace": entry}
