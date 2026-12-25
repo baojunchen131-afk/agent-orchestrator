@@ -105,7 +105,8 @@ def get(task_id: str, task_dir: Path, root: Path, tail_chars: int = 6000, probe=
     info.update(main_id=meta.get("main_id"), unit_id=meta.get("unit_id"),
                 role=meta.get("role", "lead" if routing.lead(meta) else "review" if meta.get("review_of") else "worker"),
                 route_reason=meta.get("route_reason"), economy=meta.get("economy", False), saver=meta.get("saver", False),
-                preferred_worker=meta.get("preferred_worker", "auto"), requested=meta.get("requested"), reviewer=meta.get("reviewer", "auto"))
+                preferred_worker=meta.get("preferred_worker", "auto"), requested=meta.get("requested"), reviewer=meta.get("reviewer", "auto"),
+                template=meta.get("template"))
     if routing.lead(meta):
         info["delivery"] = lifecycle.delivery(task_dir, info, lambda d: status(d, probe), info)
         info["project"] = meta.get("project", meta["cwd"])

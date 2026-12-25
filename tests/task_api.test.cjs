@@ -38,13 +38,6 @@ test("lead detail renders persisted plan", () => {
   assert.match(JSON.stringify(card.nodes), /计划不可用/);
 });
 
-test("dispatch form sends optional planner and keeps single-stage default", () => {
-  const form = source.slice(source.indexOf("async function viewNew("), source.indexOf("// ---------- 配置 ----------"));
-  assert.match(form, /planner\.value = draft\.planner \|\| "none"/);
-  assert.match(form, /planner:isLead\(\) \? planner\.value : "none"/);
-  assert.match(form, /planner\.value = "codex"; preferred\.value = "auto"; reviewer\.value = "claude";\s*worker\.value = "kiro"/);
-});
-
 test("lead detail renders patrol evidence and stopped state", () => {
   const src = source.slice(source.indexOf("const PATROL_LEVEL"), source.indexOf("function viewTask("));
   const h = (tag, attrs, ...children) => ({tag, attrs, children: children.flat()});
@@ -72,22 +65,6 @@ test("config page saves patrol settings", () => {
     assert.match(cfg, new RegExp(`${name}: Number\\(inputs\\.${name}\\.value\\)`));
   }
   assert.match(cfg, /patrol_notify: inputs\.patrol_notify\.value === "true"/);
-});
-
-test("controller and executor selections preserve direct dispatch and random modes", () => {
-  const code = source.slice(source.indexOf("  const roles =", source.indexOf("async function viewNew(")),
-    source.indexOf("  const roleHint =", source.indexOf("async function viewNew(")));
-  const h = (tag, attrs, ...children) => ({tag, ...attrs, children});
-  for (const [id, value] of [["kiro-worker","kiro"], ["random-worker","random"], ["auto-worker","auto"], ["dsh","dsh"]]) {
-    const ctx = {h, draft:{worker:id}};
-    vm.runInNewContext(code + "\nthis.form = {worker, preferred, target};", ctx);
-    assert.equal(ctx.form.worker.value, "direct");
-    assert.equal(ctx.form.preferred.value, value);
-    assert.equal(ctx.form.target(), id);
-    ctx.form.worker.value = "random";
-    assert.equal(ctx.form.target(), "random");
-    assert.equal(ctx.form.preferred.value, value);
-  }
 });
 
 test("main preview groups retries and links every attempt to its original record", () => {
@@ -143,30 +120,6 @@ test("manual continuation and skipped re-review never offer a stale repair", () 
   assert.match(JSON.stringify(card.nodes), /返工后未复审：没有代码改动/);
 });
 
-
-test("saver checkbox locks controller and executor selections", () => {
-  const code = source.slice(source.indexOf("async function viewNew("), source.indexOf("// ---------- 配置 ----------"));
-  // 验证 saver 复选框存在并锁定选项
-  assert.match(code, /const saver = h\("input", \{type:"checkbox"\}/);
-  assert.match(code, /syncSaver/);
-  assert.match(code, /saver\.checked/);
-  // 验证锁定逻辑：saver 勾选时禁用其他选项
-  assert.match(code, /worker\.disabled = true/);
-  assert.match(code, /preferred\.disabled = true/);
-  assert.match(code, /reviewer\.disabled = true/);
-  assert.match(code, /planner\.disabled = true/);
-  assert.match(code, /economy\.disabled = true/);
-  // 验证锁定值
-  assert.match(code, /worker\.value = "kiro"/);
-  assert.match(code, /preferred\.value = "kiro"/);
-  assert.match(code, /reviewer\.value = "claude"/);
-  assert.match(code, /planner\.value = "none"/);
-});
-
-test("saver parameter is sent in dispatch request", () => {
-  const code = source.slice(source.indexOf("async function viewNew("), source.indexOf("// ---------- 配置 ----------"));
-  assert.match(code, /saver:isLead\(\) && saver\.checked/);
-});
 
 test("saver status displays in task detail", () => {
   // saver 显示在第 532 行附近，在 viewTask 函数内

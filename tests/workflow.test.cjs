@@ -49,9 +49,10 @@ test("逐行清单去空行；继续时无修改不传，修改须填原因", ()
 });
 
 test("新派发表单只在有清单时提交 acceptance；继续页面接入清单与原因", () => {
-  assert.match(appSrc, /if \(items\.length\) body\.acceptance = items;/);
+  assert.match(fs.readFileSync(path.join(__dirname, "../agent_hub/static/dispatch-state.js"), "utf8"),
+    /if \(form\.acceptance && form\.acceptance\.length\) body\.acceptance = form\.acceptance;/);
   assert.match(appSrc, /continueBody\(contText\.value, contOriginal, contAcc\.value, contReason\.value\)/);
-  assert.match(appSrc, /acceptanceField\.hidden = !isLead\(\)/);
+  assert.match(appSrc, /acceptanceField\.hidden = direct;/);
 });
 
 test("验收清单显示当前与历史版本、逐项证据、初审与独立终审区别，文本不解析", () => {

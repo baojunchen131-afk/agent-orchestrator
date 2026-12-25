@@ -77,8 +77,9 @@ async function main() {
         await page.waitFor(`[...document.querySelectorAll("select")].some(s => [...s.options].some(o => o.value === ${JSON.stringify(project)}))`);
         await page.eval(`(() => { const sel = [...document.querySelectorAll("select")].find(s => [...s.options].some(o => o.value === ${JSON.stringify(project)}));
           sel.value = ${JSON.stringify(project)}; sel.dispatchEvent(new Event("change"));
+          document.querySelector('input[name="dispatch-mode"][value="standard"]').click();  // 本脚本关闭了独立审查，极致省额不可用
           const ta = document.querySelector("textarea"); ta.value = "PORTQUESTION WAITDECISION ${label}"; ta.dispatchEvent(new Event("input"));
-          [...document.querySelectorAll("button")].find(b => b.textContent === "派发").click(); return true; })()`);
+          [...document.querySelectorAll("button")].find(b => b.textContent === "提交任务").click(); return true; })()`);
         await page.waitFor(`location.hash.startsWith("#/tasks/")`);
         lead = await page.eval(`decodeURIComponent(location.hash.split("/")[2])`);
         const info = await api(`/api/tasks/${lead}`);
@@ -105,7 +106,7 @@ async function main() {
         await page.eval(`[...document.querySelectorAll("button")].find(b => b.textContent === "以此为模板重新派发").click(), true`);
         await page.waitFor(`location.hash === "#/new" && document.querySelector("textarea")?.value === "FAIL ${label}"`);
         await page.eval(`(() => { const ta = document.querySelector("textarea"); ta.value = "重投 ${label}"; ta.dispatchEvent(new Event("input"));
-          [...document.querySelectorAll("button")].find(b => b.textContent === "派发").click(); return true; })()`);
+          [...document.querySelectorAll("button")].find(b => b.textContent === "提交任务").click(); return true; })()`);
         await page.waitFor(`location.hash.startsWith("#/tasks/") && !location.hash.includes(${JSON.stringify(failed)})`);
         const again = await page.eval(`decodeURIComponent(location.hash.split("/")[2])`);
         const info = await api(`/api/tasks/${again}`);
