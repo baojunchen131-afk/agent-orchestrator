@@ -13,13 +13,25 @@ const home = process.env.AGENT_HUB_HOME || path.join(os.homedir(), ".agent-hub")
 const PAGE_SIZE = 20;  // 与任务中心 viewMainTasks 的 limit 一致
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function taskListing() {
+// 只读校验：数据目录顶层配置文件，以及开始时已结束（有 result.json）的任务目录下的全部文件。
+// 开始时仍在运行的任务会自己写日志和结果，不计入；web.log 由服务自己写，也不计入。
+function homeSnapshot(skip = null) {
+  const entries = [], running = new Set();
+  const stat = (file) => { const st = fs.statSync(file); return `${path.relative(home, file)}@${st.size}@${st.mtimeMs}`; };
+  for (const name of fs.existsSync(home) ? fs.readdirSync(home) : []) {
+    const file = path.join(home, name);
+    if (fs.statSync(file).isFile() && name !== "web.log") entries.push(stat(file));
+  }
   const dir = path.join(home, "tasks");
-  if (!fs.existsSync(dir)) return "";
-  return fs.readdirSync(dir).filter((n) => fs.statSync(path.join(dir, n)).isDirectory()).sort().map((name) => {
-    const files = fs.readdirSync(path.join(dir, name)).filter((f) => f.endsWith(".json")).sort();
-    return name + ":" + files.map((f) => f + "@" + fs.statSync(path.join(dir, name, f)).mtimeMs).join(",");
-  }).join("\n");
+  for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+    const task = path.join(dir, name);
+    if (!fs.statSync(task).isDirectory()) continue;
+    if ((skip && skip.has(name)) || !fs.existsSync(path.join(task, "result.json"))) { running.add(name); continue; }
+    const walk = (d) => { for (const f of fs.readdirSync(d)) { const p = path.join(d, f);
+      if (fs.statSync(p).isDirectory()) walk(p); else entries.push(stat(p)); } };
+    walk(task);
+  }
+  return { text: entries.sort().join("\n"), running };
 }
 
 async function main() {
@@ -27,7 +39,7 @@ async function main() {
   const origin = `http://127.0.0.1:${port}`;
   const api = async (p) => { const r = await fetch(origin + p, { headers: { Authorization: "Bearer " + token } });
     const data = await r.json().catch(() => ({})); if (!r.ok) throw new Error(`${r.status} ${p}：${data.error || ""}`); return data; };
-  const before = taskListing();
+  const before = homeSnapshot();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "hub-smoke-"));
   const dbg = 9334 + Math.floor(Math.random() * 40);
   const chrome = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${dbg}`, `--user-data-dir=${profile}`,
@@ -145,7 +157,9 @@ async function main() {
   }
   record("脚本错误", errors.length ? "FAIL" : "PASS", errors.join("；").slice(0, 300));
   record("失败的请求", failed.length ? "FAIL" : "PASS", failed.join("；").slice(0, 300));
-  record("只读（任务目录未变化）", taskListing() === before ? "PASS" : "FAIL");
+  const after = homeSnapshot(before.running);
+  record("只读（数据目录未变化）", after.text === before.text ? "PASS" : "FAIL",
+    after.text === before.text ? `核对 ${before.text ? before.text.split("\n").length : 0} 个文件` : "巡检期间数据文件发生变化");
   for (const [name, status, reason] of results) console.log(`${status} ${name}${reason ? " · " + reason : ""}`);
   const count = (s) => results.filter((r) => r[1] === s).length;
   console.log(`PASS ${count("PASS")} · FAIL ${count("FAIL")} · SKIP ${count("SKIP")}`);

@@ -19,7 +19,7 @@
 - 任务中心计数区加 `data-testid="center-count"`，并写入 `data-state`（loading / loaded / error）和 `data-total`；空状态加 `data-testid="center-empty"`。
 - 巡检按页面相同的 scope、筛选和分页参数调用接口，比较 `details.main-task[data-main]` 的数量和顺序；空列表显示空状态即通过；加载失败、渲染异常判失败。
 - 没有可用数据的详情、时间线、展开检查标记 SKIP 并写明原因；输出 PASS / FAIL / SKIP 数量。
-- 所有等待改为条件等待；结束时核对任务目录没有变化，确保只读。
+- 所有等待改为条件等待；结束时核对数据目录顶层文件和已结束任务的全部文件没有变化，确保只读（开始时仍在运行的任务和 web.log 不计入）。
 
 ## 验证命令
 
@@ -30,7 +30,7 @@ node scripts/web_smoke_scenarios.cjs        # 临时 Hub：空列表、单条、
 
 ## 回归证据
 
-`scripts/web_smoke_scenarios.cjs` 的 7 种数据场景全部通过；把 `mainCard` 改为抛错的副本上巡检返回 FAIL（任务中心列表 · 页面显示加载失败）。
+`scripts/web_smoke_scenarios.cjs` 的 7 种数据场景全部通过；把 `mainCard` 改为抛错的副本上巡检返回 FAIL（任务中心列表 · 页面显示加载失败）；巡检期间修改已结束任务的 result.json 时只读校验返回 FAIL。
 
 ## 未解决风险
 

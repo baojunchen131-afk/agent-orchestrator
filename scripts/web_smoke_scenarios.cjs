@@ -1,7 +1,7 @@
 // web_smoke_check.cjs 的场景测试：为每种数据场景建一个临时 Hub（假任务记录，不调用模型），
 // 启动网页服务后运行巡检，核对结果符合预期。最后用一份故意出错的前端代码确认巡检会失败。
 // 用法：node scripts/web_smoke_scenarios.cjs
-const { spawn, spawnSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -45,13 +45,22 @@ async function serve(home, root) {
   return { web, port };
 }
 
-async function run(name, build, root = ROOT) {
+function check(port, home, during) {
+  return new Promise((resolve) => {
+    const child = spawn("node", [path.join(__dirname, "web_smoke_check.cjs"), String(port)], { env: { ...process.env, AGENT_HUB_HOME: home } });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d)); child.stderr.on("data", (d) => (out += d));
+    if (during) setTimeout(during, 3000);
+    child.on("close", (status) => resolve({ status, stdout: out, stderr: "" }));
+  });
+}
+
+async function run(name, build, root = ROOT, during = null) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hub-smoke-scn-")));
   build(home);
   const { web, port } = await serve(home, root);
   try {
-    const r = spawnSync("node", [path.join(__dirname, "web_smoke_check.cjs"), String(port)],
-      { env: { ...process.env, AGENT_HUB_HOME: home }, encoding: "utf8", timeout: 240000 });
+    const r = await check(port, home, during && (() => during(home)));
     const summary = (r.stdout.match(/PASS \d+ · FAIL \d+ · SKIP \d+/) || ["无汇总"])[0];
     const fails = r.stdout.split("\n").filter((l) => l.startsWith("FAIL ") && !/^FAIL$/.test(l));
     const skips = r.stdout.split("\n").filter((l) => l.startsWith("SKIP "));
@@ -82,6 +91,13 @@ function brokenCopy() {
   }
   const broken = await run("故意制造渲染异常（应失败）", SCENARIOS["主任务包含多个子任务"], brokenCopy());
   rows.push([broken.code === 1 && broken.fails.length ? "通过" : "失败", broken.name, broken.summary, ...broken.fails]);
+  // 巡检期间有人改了已结束任务的记录：只读校验必须失败
+  const touched = await run("巡检期间数据被修改（应失败）", SCENARIOS["只有一个任务"], ROOT, (home) => {
+    const dir = path.join(home, "tasks", fs.readdirSync(path.join(home, "tasks")).find((n) => !n.startsWith(".")));
+    fs.appendFileSync(path.join(dir, "result.json"), " ");
+  });
+  const readonlyFail = touched.fails.some((l) => l.includes("只读"));
+  rows.push([touched.code === 1 && readonlyFail ? "通过" : "失败", touched.name, touched.summary, ...touched.fails]);
   for (const r of rows) console.log(r.join(" · "));
   const bad = rows.filter((r) => r[0] === "失败").length;
   console.log(bad ? "FAIL" : "PASS");
