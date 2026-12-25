@@ -111,4 +111,85 @@ def report_human_items(report: str) -> list[str]:
             items.append((top.group(1) if top else ln).strip())
         else:
             items[-1] += "\n" + ln.strip()
-    return [item for item in items if not _empty_item(item) and is_decision(item)]
+    return [item for item in _group_fields(items) if not _empty_item(item) and is_decision(item)]
+
+
+_FIELDS = {"是什么": "question", "问题": "question", "决策事项": "question",
+           "为什么要你定": "reason", "原因": "reason", "理由": "reason", "为什么": "reason",
+           "选项": "options", "可选方案": "options", "建议": "recommendation", "推荐方案": "recommendation"}
+_FIELD = re.compile(r"^(?:\*\*)?(" + "|".join(_FIELDS) + r")(?:\*\*)?\s*[:：](?:\*\*)?\s*(.*)", re.S)
+_OPTION = re.compile(r"^([A-Z])(?:[（(](?:建议|推荐)[）)])?[.、:：)]\s*(.+)")
+
+
+def _group_fields(items):
+    """仅归并同一问题紧随的字段。普通列表项、重复字段或下一问开始新条目。"""
+    group = []
+    seen = set()
+    for item in items:
+        match = _FIELD.match(item)
+        field = _FIELDS[match[1]] if match else None
+        if not field or field in seen or field == "question":
+            if group:
+                yield "\n".join(group)
+            group, seen = [], set()
+        if field == "question" or group:
+            group.append(item)
+            seen.add(field)
+        else:
+            yield item
+    if group:
+        yield "\n".join(group)
+
+
+def report_fields(text):
+    """把有明确标签的汇报转成决策卡字段，无法识别的正文仍保留。"""
+    fields = {}
+    current = None
+    for line in text.splitlines():
+        match = _FIELD.match(line)
+        if match:
+            current = _FIELDS[match[1]]
+            if current in fields:
+                return {}
+            fields[current] = match[2]
+        elif current:
+            fields[current] += "\n" + line
+        else:
+            return {}
+    if not fields.get("question") or len(fields) < 2:
+        return {}
+    if "options" in fields:
+        # 只将明确标号的方案做成按钮，后续脚本和交接摘要不能作为答复提交。
+        options = []
+        for line in fields["options"].strip().splitlines():
+            option = re.sub(r"^[-*•]\s+", "", line.strip())
+            if not _OPTION.match(option):
+                if not options:
+                    return {}
+                break
+            options.append(option)
+        fields["options"] = options
+    return fields
+
+
+def same_report_issue(fields, issue):
+    """允许主控改写问题，但要求选项逐项对应且问题有共同主题。"""
+    question = fields["question"]
+    if question == issue["question"]:
+        return True
+    left, right = fields.get("options", []), issue.get("options") or []
+    if len(left) < 2 or len(left) != len(right):
+        return False
+
+    def pairs(text):
+        clean = re.sub(r"\W+", "", text.casefold())
+        return set(zip(clean, clean[1:]))
+
+    topic = pairs(question + " " + fields.get("reason", ""))
+    if len(topic & pairs(issue["question"] + " " + issue.get("reason", ""))) < 4:
+        return False
+    for a, b in zip(left, right):
+        x, y = _OPTION.match(a), _OPTION.match(b)
+        if not x or not y or x[1] != y[1] or not pairs(x[2]) & pairs(y[2]):
+            return False
+    return True

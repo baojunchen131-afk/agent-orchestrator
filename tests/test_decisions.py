@@ -99,3 +99,47 @@ def test_acknowledged_choice_and_rendered_notification():
     for other in (body + '\n是否上线？', body + note.replace('notify','approval'),
                   body + note + '\n请审批', '无（已确认：是否上线）', body + note[:-1]):
         assert report_human_items(_section(other))
+
+
+def test_report_groups_only_fields_of_one_decision():
+    from agent_hub.decisions import report_fields, same_report_issue
+    report = _section("""- **是什么：** 要不要清理或归档这批测试目录？
+- **为什么要你定：** 操作无法撤销。
+- **选项：**
+  - A：全部打包归档
+  - B：暂时不处理
+- **建议：** 选 B
+- **问题**：选择端口
+- **理由**：端口占用
+- 是否部署？""")
+    first, second, third = report_human_items(report)
+    fields = report_fields(first)
+    assert fields == dict(question="要不要清理或归档这批测试目录？", reason="操作无法撤销。",
+                          options=["A：全部打包归档", "B：暂时不处理"], recommendation="选 B")
+    issue = dict(question="是否批准清理/归档测试目录？", options=["A: 打包后删除", "B: 暂不处理"])
+    assert same_report_issue(fields, issue)
+    assert not same_report_issue(fields, dict(issue, question="是否导出销售数据？"))
+    assert not same_report_issue(fields, dict(issue, options=["A: 保留", "B: 删除"]))
+    assert report_fields(second) == dict(question="选择端口", reason="端口占用")
+    assert third == "是否部署？"
+
+
+def test_decision_options_stop_before_script_and_handoff():
+    from agent_hub.decisions import report_fields, same_report_issue
+    report = _section("""- **是什么：** 怎么让已批准的方案 A 能执行。
+- **为什么要你定：** 我不能自己扩大任务的可写范围。
+- **选项：**
+  - A（建议）：新建任务，设置可写目录。
+  - B：手动运行脚本。
+  - C：放弃。
+
+脚本如下
+```bash
+echo test
+```""")
+    item, = report_human_items(report)
+    fields = report_fields(item)
+    assert len(fields["options"]) == 3 and "echo" not in str(fields["options"])
+    assert same_report_issue(fields, dict(question="已批准方案 A，需要扩大可写范围？",
+                                        reason="可写范围由任务配置决定",
+                                        options=["A: 扩大可写范围后重新派发本任务", "B: 用户手动运行脚本", "C: 放弃"]))

@@ -12,6 +12,7 @@ import hashlib
 import json
 import time
 
+from . import report_fields, same_report_issue
 from .. import config, hub, main_detail, main_tasks
 from ..errors import ApprovalDenied
 from ..infrastructure.locking import exclusive_lock
@@ -91,6 +92,7 @@ def _questions(row, settings):
     units = {u["unit_id"] for u in row["units"]}
     found = {}
     reports = {}
+    context = {}
 
     def normalized(text):
         return " ".join(text.casefold().split()).rstrip("。?？")
@@ -123,8 +125,19 @@ def _questions(row, settings):
         rid = info.get("review_id")
         if rid not in members:
             info.pop("review_id", None)
-        for old in hub.human_items(tid, info, settings):
+        human = hub.human_items(tid, info, settings)
+        single_report = sum(o["source"] != "独立审查" for o in human) == 1
+        for old in human:
             source = rid if old["source"] == "独立审查" and rid in members else tid
+            fields = report_fields(old["text"]) if old["source"] != "独立审查" else {}
+            if fields:
+                matches = [k for k, v in found.items() if v["task_id"] == tid and v.get("action")
+                           and (normalized(fields["question"]) == k or (single_report and same_report_issue(fields, v)))]
+                if len(matches) == 1 and matches[0] not in context:
+                    context[matches[0]] = fields
+                    continue
+                add(source, {"reason": old["source"], **fields})
+                continue
             add(source, {"question": old["text"], "reason": old["source"],
                          **{key: old[key] for key in ("unit_ids", "evidence") if key in old}})
         if tid == target or rid not in members:
@@ -145,6 +158,13 @@ def _questions(row, settings):
             if report.get("level") == "L3":
                 issue["level"] = "L3"
         key = _hash([row["main_id"], target, issue])
+        # 汇报只补充展示内容，不改变结构化审批的身份、等级或授权范围。
+        if question in context:
+            fields = context[question]
+            for field in ("reason", "options", "recommendation"):
+                if fields.get(field) and (not issue.get(field) or
+                        (field == "reason" and issue[field].startswith("操作风险尚未说明"))):
+                    issue[field] = fields[field]
         items[key] = dict(issue, decision_id=key, main_id=row["main_id"], main_title=row["prompt"],
                           target=target, revision=1, state="pending")
     return items
@@ -153,6 +173,13 @@ def _questions(row, settings):
 def _project(row, settings, store):
     active = _questions(row, settings)
     items = {**active, **store["items"]}
+    # 旧版把同一问拆成多个待办，原答复可能仍在等待其余碎片，尚未创建投递批次。
+    # 只读展示原答复并要求再次确认，绝不因升级自动投递或重放已入队的批次。
+    if active and all(items[k]["state"] == "answered" and not items[k].get("batch") for k in active):
+        for k in active:
+            items[k] = dict(items[k], **{f: active[k][f] for f in ("reason", "options", "recommendation") if f in active[k]},
+                            state="pending",
+                            error="原答复尚未投递，请核对合并后的问题并重新确认。")
     resumes = {}
     for key, item in items.items():
         if item["state"] in ("queued", "failed") and item.get("batch"):
@@ -264,6 +291,7 @@ def respond(settings, decision_id, body):
             raise hub.HubError("任务已取消，答复失效")
         item.pop("matched_decision", None)
         _answer(item, body)
+        item.pop("error", None)
         item["revision"] += 1
         store["items"][decision_id] = item
         store["requests"][request] = digest

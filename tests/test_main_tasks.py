@@ -217,3 +217,32 @@ def test_undelivered_change_blocks_completion(tmp_path):
         (folder / "changes.json").write_text(json.dumps({"version":1,"changes":[{"delivery":delivery}]}))
         row, = main_tasks.rebuild(s)["tasks"]
         assert (row["state"] == "completed") == (delivery == "dispatched")
+
+
+def test_report_fields_merge_once_and_keep_approval(tmp_path, monkeypatch):
+    import pytest
+    from agent_hub import intervention, hub
+    from agent_hub.errors import ApprovalDenied
+    s = SimpleNamespace(home=tmp_path)
+    issue = dict(question="是否批准清理/归档测试目录？", level="L3", action="approval",
+                 options=["A: 打包后删除", "B: 暂不处理"])
+    record(tmp_path, 1, "lead", dict(needs_human=True, hub_issues=[issue]))
+    original, = intervention.inbox(s)
+    report = "## 需要用户决定的事项\n- **是什么：** 要不要清理或归档这批测试目录？\n- **为什么要你定：** 无法撤销\n- **选项：**\n  - A：打包归档\n  - B：暂时不处理\n- **建议：** B"
+    monkeypatch.setattr(hub, "get", lambda *a, **k: dict(worker="kiro", role="lead", output=report, hub_issues=[issue]))
+    item, = intervention.inbox(s)
+    assert item["decision_id"] == original["decision_id"] and item["level"] == "L3"
+    assert item["reason"] == "无法撤销" and item["recommendation"] == "B"
+    path = tmp_path / "decisions" / (key(1) + ".json")
+    path.parent.mkdir()
+    old = dict(original, state="answered", answer="A", revision=2)
+    path.write_text(json.dumps(dict(items={old["decision_id"]: old}, events=[], requests={})))
+    before = path.read_bytes()
+    pending, = intervention.inbox(s)
+    assert pending["state"] == "pending" and pending["answer"] == "A"
+    assert path.read_bytes() == before
+    with pytest.raises(ApprovalDenied):
+        intervention._answer(pending, dict(action="choose", answer="A"))
+    old.update(state="dispatched", batch="existing")
+    path.write_text(json.dumps(dict(items={old["decision_id"]: old}, events=[], requests={})))
+    assert not intervention.inbox(s)
