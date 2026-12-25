@@ -20,22 +20,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function readMeta(dir) { try { return JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8")); } catch (_) { return {}; } }
 function homeSnapshot() {
   const files = new Map(), chains = new Map(), activeChains = new Set();
-  const stat = (file) => { const st = fs.statSync(file); return `${st.size}@${st.mtimeMs}`; };
+  // 服务原子写会短暂留下 .hub-*.tmp，随即改名；跳过它们，并容忍快照期间文件消失
+  const skipFile = (f) => f.endsWith(".log") || /^\.hub-.*\.tmp$/.test(f);
+  const stat = (file) => { try { const st = fs.statSync(file); return `${st.size}@${st.mtimeMs}`; } catch (_) { return null; } };
+  const put = (key, file) => { const sig = stat(file); if (sig) files.set(key, sig); };
   for (const name of fs.existsSync(home) ? fs.readdirSync(home) : []) {
     const file = path.join(home, name);
-    if (fs.statSync(file).isFile() && !name.endsWith(".log")) files.set(name, stat(file));
+    if (!skipFile(name) && fs.existsSync(file) && fs.statSync(file).isFile()) put(name, file);
   }
   const dir = path.join(home, "tasks");
   for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
     const task = path.join(dir, name);
     if (!fs.statSync(task).isDirectory()) continue;
     const meta = readMeta(task);
-    const chain = meta.main_id || meta.agent_root || meta.budget_root || name;
+    // 与 tasks/plan.chain_of 的归链规则一致：审查归原链，续跑和子任务归链根
+    const chain = meta.review_root || meta.agent_root || meta.budget_root || meta.review_of || name;
     chains.set(name, chain);
     if (!fs.existsSync(path.join(task, "result.json"))) activeChains.add(chain);
     const walk = (d, rel) => { for (const f of fs.readdirSync(d)) { const p = path.join(d, f), r = rel + "/" + f;
+      if (skipFile(f) || !fs.existsSync(p)) continue;
       if (fs.statSync(p).isDirectory()) { if (!(rel === name && f === "plan")) walk(p, r); }
-      else if (!f.endsWith(".log")) files.set("tasks/" + r, stat(p)); } };
+      else put("tasks/" + r, p); } };
     walk(task, name);
   }
   return { files, chains, activeChains };
@@ -94,11 +99,13 @@ async function main() {
     const abnormal = [];  // 页面上出现 undefined / NaN 等异常文本（null 在预算说明中是合法字样，不计）
     const scan = async (name) => { const hit = await evaluate(`(document.querySelector("#app").innerText.match(/.{0,20}\\b(undefined|NaN)\\b.{0,20}/) || [""])[0]`);
       if (hit) abnormal.push(`${name}：${hit}`); };
+    // 执行详情、主任务详情、时间线、交付报告会原样显示 Agent 输出和用户输入，其中可能本来就有 undefined 等字样，不做异常文本扫描
+    const RAW_TEXT_PAGES = new Set(["主任务详情", "时间线", "交付报告", "执行详情", "原始执行列表"]);
     const check = async (name, hash, ready, ms) => {
       await open(hash);
       const ok = await waitFor(ready, ms);
       record(name, ok ? "PASS" : "FAIL", ok ? "" : "等待超时：" + ready.replace(/\s+/g, " ").slice(0, 120));
-      await scan(name);
+      if (!RAW_TEXT_PAGES.has(name)) await scan(name);
     };
     await send("Runtime.enable"); await send("Page.enable"); await send("Network.enable");
     await send("Page.navigate", { url: `${origin}/#token=${token}&r=/overview` });

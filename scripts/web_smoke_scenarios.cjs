@@ -36,10 +36,15 @@ async function serve(home, root) {
   const env = { ...process.env, AGENT_HUB_HOME: home, AGENT_HUB_ALLOWED_ROOTS: home, AGENT_HUB_ENV_FILE: "/nonexistent",
     AGENT_HUB_KIRO_SANDBOX: "false", AGENT_HUB_KIRO_WORKSPACE: home };
   for (const k of Object.keys(env)) if (/^(https?|all)_proxy$/i.test(k) || k === "AGENT_HUB_PARENT_TASK") delete env[k];
-  const port = 8850 + Math.floor(Math.random() * 100);
+  // 选一个当前没有服务在监听的端口，避免连到上一个场景尚未退出的服务
+  const free = () => new Promise((resolve) => { const srv = require("node:net").createServer();
+    srv.listen(0, "127.0.0.1", () => { const { port } = srv.address(); srv.close(() => resolve(port)); }); });
+  const port = await free();
   const web = spawn(PY, ["-m", "agent_hub.web", "--port", String(port)], { cwd: root, env, stdio: "ignore" });
-  for (let i = 0; i < 75; i++) {
-    if (fs.existsSync(path.join(home, "web-token")) && await fetch(`http://127.0.0.1:${port}/static/app.js`).then((r) => r.ok).catch(() => false)) break;
+  for (let i = 0; i < 100; i++) {  // 用本场景的令牌访问成功才算服务就绪
+    const token = fs.existsSync(path.join(home, "web-token")) ? fs.readFileSync(path.join(home, "web-token"), "utf8").trim() : "";
+    if (token && await fetch(`http://127.0.0.1:${port}/api/overview`, { headers: { Authorization: "Bearer " + token } })
+      .then((r) => r.ok).catch(() => false)) break;
     await sleep(200);
   }
   return { web, port };
@@ -65,7 +70,7 @@ async function run(name, build, root = ROOT, during = null) {
     const fails = r.stdout.split("\n").filter((l) => l.startsWith("FAIL ") && !/^FAIL$/.test(l));
     const skips = r.stdout.split("\n").filter((l) => l.startsWith("SKIP "));
     return { name, code: r.status, summary, fails, skips, out: r.stdout + r.stderr };
-  } finally { web.kill(); }
+  } finally { web.kill(); await new Promise((r) => (web.exitCode !== null ? r() : web.once("exit", r))); }
 }
 
 function brokenCopy(kind = "render") {
@@ -107,7 +112,7 @@ function brokenCopy(kind = "render") {
   // 服务自身的正常写入：运行中链路的计划改写、巡检期间新建任务目录，不应误报
   let leadId;
   const normal = await run("服务正常写入不误报（应通过）", (h) => {
-    leadId = lead(h); task(h, { worker: "dsh", role: "worker", parent_id: leadId, budget_root: leadId, main_id: leadId }, { status: "succeeded" });
+    leadId = lead(h); task(h, { worker: "dsh", role: "worker", parent_id: leadId, budget_root: leadId }, { status: "succeeded" });
     fs.rmSync(path.join(h, "tasks", fs.readdirSync(path.join(h, "tasks")).sort().at(-1), "result.json"));  // 子任务仍在运行
   }, ROOT, (h) => {
     fs.mkdirSync(path.join(h, "tasks", leadId, "plan"), { recursive: true });
