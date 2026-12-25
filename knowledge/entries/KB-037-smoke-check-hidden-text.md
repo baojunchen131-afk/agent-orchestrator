@@ -19,7 +19,8 @@
 - 任务中心计数区加 `data-testid="center-count"`，并写入 `data-state`（loading / loaded / error）和 `data-total`；空状态加 `data-testid="center-empty"`。
 - 巡检按页面相同的 scope、筛选和分页参数调用接口，比较 `details.main-task[data-main]` 的数量和顺序；空列表显示空状态即通过；加载失败、渲染异常判失败。
 - 没有可用数据的详情、时间线、展开检查标记 SKIP 并写明原因；输出 PASS / FAIL / SKIP 数量。
-- 所有等待改为条件等待；结束时核对数据目录顶层文件和已结束任务的全部文件没有变化，确保只读（开始时仍在运行的任务和 web.log 不计入）。
+- 所有等待改为条件等待。
+- 只读校验分两层：浏览器侧记录全部请求，除只读的派发预览 POST 外出现任何非 GET 请求即失败；数据侧比较巡检前后都存在的文件，不计入服务自身的正常写入（日志、`tasks/<链根>/plan/` 链计划、开始或结束时仍有任务运行的整条链、巡检期间新建的任务目录）。百炼第二轮审查指出，只按 result.json 判断任务已结束会把审查返回时改写链计划误报为数据被修改。
 
 ## 验证命令
 
@@ -30,7 +31,7 @@ node scripts/web_smoke_scenarios.cjs        # 临时 Hub：空列表、单条、
 
 ## 回归证据
 
-`scripts/web_smoke_scenarios.cjs` 的 7 种数据场景全部通过；把 `mainCard` 改为抛错的副本上巡检返回 FAIL（任务中心列表 · 页面显示加载失败）；巡检期间修改已结束任务的 result.json 时只读校验返回 FAIL。
+`scripts/web_smoke_scenarios.cjs` 的 7 种数据场景全部通过；把 `mainCard` 改为抛错的副本上巡检返回 FAIL（任务中心列表 · 页面显示加载失败）；巡检期间修改已结束任务的 result.json、页面发出写请求时巡检返回 FAIL；运行中链路改写计划和新建任务目录时不误报。
 
 ## 未解决风险
 

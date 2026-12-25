@@ -68,16 +68,18 @@ async function run(name, build, root = ROOT, during = null) {
   } finally { web.kill(); }
 }
 
-function brokenCopy() {
-  // 复制一份代码，让任务中心渲染主任务卡片时抛错（模拟渲染异常）
+function brokenCopy(kind = "render") {
+  // 复制一份代码：render 让任务中心渲染主任务卡片时抛错；write 让总览页加载时发出一个写请求
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-broken-"));
   fs.cpSync(path.join(ROOT, "agent_hub"), path.join(dir, "agent_hub"), { recursive: true,
     filter: (src) => !src.includes("__pycache__") });
-  const file = path.join(dir, "agent_hub/static/app-tasks.js");
+  const [name, from, to] = kind === "render"
+    ? ["app-tasks.js", "function mainCard(row, expanded, reload) {", "function mainCard(row, expanded, reload) { throw new Error(\"模拟渲染异常\");"]
+    : ["app-overview.js", "function viewOverview() {", "function viewOverview() { fetch(\"/api/templates/docs\", {method: \"PUT\", headers: {Authorization: \"Bearer \" + TOKEN(), \"Content-Type\": \"application/json\"}, body: \"{}\"});"];
+  const file = path.join(dir, "agent_hub/static", name);
   const src = fs.readFileSync(file, "utf8");
-  fs.writeFileSync(file, src.replace("function mainCard(row, expanded, reload) {",
-    "function mainCard(row, expanded, reload) { throw new Error(\"模拟渲染异常\");"));
-  if (fs.readFileSync(file, "utf8") === src) throw new Error("没有找到 mainCard，无法制造渲染异常");
+  fs.writeFileSync(file, src.replace(from, to));
+  if (fs.readFileSync(file, "utf8") === src) throw new Error("没有找到注入点：" + from);
   return dir;
 }
 
@@ -98,6 +100,22 @@ function brokenCopy() {
   });
   const readonlyFail = touched.fails.some((l) => l.includes("只读"));
   rows.push([touched.code === 1 && readonlyFail ? "通过" : "失败", touched.name, touched.summary, ...touched.fails]);
+  // 页面发出写请求：浏览器侧只读校验必须失败
+  const writer = await run("页面发出写请求（应失败）", SCENARIOS["只有一个任务"], brokenCopy("write"));
+  const writeFail = writer.fails.some((l) => l.includes("未发出写请求"));
+  rows.push([writer.code === 1 && writeFail ? "通过" : "失败", writer.name, writer.summary, ...writer.fails]);
+  // 服务自身的正常写入：运行中链路的计划改写、巡检期间新建任务目录，不应误报
+  let leadId;
+  const normal = await run("服务正常写入不误报（应通过）", (h) => {
+    leadId = lead(h); task(h, { worker: "dsh", role: "worker", parent_id: leadId, budget_root: leadId, main_id: leadId }, { status: "succeeded" });
+    fs.rmSync(path.join(h, "tasks", fs.readdirSync(path.join(h, "tasks")).sort().at(-1), "result.json"));  // 子任务仍在运行
+  }, ROOT, (h) => {
+    fs.mkdirSync(path.join(h, "tasks", leadId, "plan"), { recursive: true });
+    fs.writeFileSync(path.join(h, "tasks", leadId, "plan", "plan.json"), "{}");
+    fs.appendFileSync(path.join(h, "tasks", leadId, "result.json"), " ");  // 运行中链路的主控记录被服务更新
+    task(h, { worker: "claude", role: "worker" });  // 巡检期间新建并结束的任务
+  });
+  rows.push([normal.code === 0 ? "通过" : "失败", normal.name, normal.summary, ...normal.fails]);
   for (const r of rows) console.log(r.join(" · "));
   const bad = rows.filter((r) => r[0] === "失败").length;
   console.log(bad ? "FAIL" : "PASS");

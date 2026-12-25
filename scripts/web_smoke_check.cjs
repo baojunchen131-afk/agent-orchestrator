@@ -13,25 +13,43 @@ const home = process.env.AGENT_HUB_HOME || path.join(os.homedir(), ".agent-hub")
 const PAGE_SIZE = 20;  // 与任务中心 viewMainTasks 的 limit 一致
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// 只读校验：数据目录顶层配置文件，以及开始时已结束（有 result.json）的任务目录下的全部文件。
-// 开始时仍在运行的任务会自己写日志和结果，不计入；web.log 由服务自己写，也不计入。
-function homeSnapshot(skip = null) {
-  const entries = [], running = new Set();
-  const stat = (file) => { const st = fs.statSync(file); return `${path.relative(home, file)}@${st.size}@${st.mtimeMs}`; };
+// 只读校验分两层：
+// 1. 浏览器侧：记录巡检页面发出的全部请求，除只读的派发预览 POST 外，任何非 GET 请求都判失败（主要保证）。
+// 2. 数据侧：比较巡检前后都存在的文件。服务自身会正常写入的内容不计入：日志、链计划（tasks/<链根>/plan/）、
+//    开始或结束时仍有任务在运行的整条任务链、巡检期间新建的任务目录（单独列出，不判失败）。
+function readMeta(dir) { try { return JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8")); } catch (_) { return {}; } }
+function homeSnapshot() {
+  const files = new Map(), chains = new Map(), activeChains = new Set();
+  const stat = (file) => { const st = fs.statSync(file); return `${st.size}@${st.mtimeMs}`; };
   for (const name of fs.existsSync(home) ? fs.readdirSync(home) : []) {
     const file = path.join(home, name);
-    if (fs.statSync(file).isFile() && name !== "web.log") entries.push(stat(file));
+    if (fs.statSync(file).isFile() && !name.endsWith(".log")) files.set(name, stat(file));
   }
   const dir = path.join(home, "tasks");
   for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
     const task = path.join(dir, name);
     if (!fs.statSync(task).isDirectory()) continue;
-    if ((skip && skip.has(name)) || !fs.existsSync(path.join(task, "result.json"))) { running.add(name); continue; }
-    const walk = (d) => { for (const f of fs.readdirSync(d)) { const p = path.join(d, f);
-      if (fs.statSync(p).isDirectory()) walk(p); else entries.push(stat(p)); } };
-    walk(task);
+    const meta = readMeta(task);
+    const chain = meta.main_id || meta.agent_root || meta.budget_root || name;
+    chains.set(name, chain);
+    if (!fs.existsSync(path.join(task, "result.json"))) activeChains.add(chain);
+    const walk = (d, rel) => { for (const f of fs.readdirSync(d)) { const p = path.join(d, f), r = rel + "/" + f;
+      if (fs.statSync(p).isDirectory()) { if (!(rel === name && f === "plan")) walk(p, r); }
+      else if (!f.endsWith(".log")) files.set("tasks/" + r, stat(p)); } };
+    walk(task, name);
   }
-  return { text: entries.sort().join("\n"), running };
+  return { files, chains, activeChains };
+}
+function compareSnapshots(before, after) {
+  const active = new Set([...before.activeChains, ...after.activeChains]);
+  const changed = [];
+  for (const [file, sig] of before.files) {
+    const task = file.startsWith("tasks/") ? file.split("/")[1] : null;
+    if (task && active.has(before.chains.get(task))) continue;
+    if (after.files.get(file) !== sig) changed.push(after.files.has(file) ? "修改 " + file : "删除 " + file);
+  }
+  const created = [...after.chains.keys()].filter((t) => !before.chains.has(t));
+  return { changed, created, checked: [...before.files.keys()].length };
 }
 
 async function main() {
@@ -44,7 +62,7 @@ async function main() {
   const dbg = 9334 + Math.floor(Math.random() * 40);
   const chrome = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${dbg}`, `--user-data-dir=${profile}`,
     "--no-first-run", "about:blank"], { stdio: "ignore" });
-  const results = [], errors = [], failed = [];
+  const results = [], errors = [], failed = [], writes = [];
   const record = (name, status, reason = "") => results.push([name, status, reason]);
   try {
     let target;
@@ -59,7 +77,9 @@ async function main() {
       if (d.method === "Runtime.consoleAPICalled" && d.params.type === "error") errors.push(JSON.stringify(d.params.args).slice(0, 200));
       if (d.method === "Network.responseReceived" && d.params.response.status >= 400
           && !d.params.response.url.endsWith("/favicon.ico")) failed.push(`${d.params.response.status} ${d.params.response.url}`);
-      if (d.method === "Network.loadingFailed" && !d.params.canceled) failed.push(`失败 ${d.params.errorText}`); };
+      if (d.method === "Network.loadingFailed" && !d.params.canceled) failed.push(`失败 ${d.params.errorText}`);
+      if (d.method === "Network.requestWillBeSent") { const { method, url } = d.params.request;
+        if (method !== "GET" && !(method === "POST" && new URL(url).pathname === "/api/dispatch/preview")) writes.push(`${method} ${url}`); } };
     const send = (method, params = {}) => { const n = ++id; ws.send(JSON.stringify({ id: n, method, params }));
       return new Promise((r) => pending.set(n, r)); };
     const evaluate = async (expr) => {
@@ -157,9 +177,10 @@ async function main() {
   }
   record("脚本错误", errors.length ? "FAIL" : "PASS", errors.join("；").slice(0, 300));
   record("失败的请求", failed.length ? "FAIL" : "PASS", failed.join("；").slice(0, 300));
-  const after = homeSnapshot(before.running);
-  record("只读（数据目录未变化）", after.text === before.text ? "PASS" : "FAIL",
-    after.text === before.text ? `核对 ${before.text ? before.text.split("\n").length : 0} 个文件` : "巡检期间数据文件发生变化");
+  record("只读（未发出写请求）", writes.length ? "FAIL" : "PASS", writes.join("；").slice(0, 300));
+  const diff = compareSnapshots(before, homeSnapshot());
+  record("只读（数据目录未变化）", diff.changed.length ? "FAIL" : "PASS", diff.changed.length
+    ? diff.changed.slice(0, 5).join("；") : `核对 ${diff.checked} 个文件${diff.created.length ? `；期间服务新建 ${diff.created.length} 个任务目录（非巡检写入）` : ""}`);
   for (const [name, status, reason] of results) console.log(`${status} ${name}${reason ? " · " + reason : ""}`);
   const count = (s) => results.filter((r) => r[1] === s).length;
   console.log(`PASS ${count("PASS")} · FAIL ${count("FAIL")} · SKIP ${count("SKIP")}`);
