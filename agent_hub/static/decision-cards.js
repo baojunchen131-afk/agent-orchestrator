@@ -306,6 +306,8 @@ function dcCard(item, reload, index) {
         ? h("a", { href: "#/tasks/" + encodeURIComponent(item.task_id) }, "查看执行")
         : null),
     note ? h("p", { class: "dc-note" }, note) : null,
+    Array.isArray(item.confirmed) && item.confirmed.length ? h("div", { class: "dc-block" }, h("div", { class: "dc-k" }, "已确认的决定"),
+      h("ul", {}, item.confirmed.map((c) => h("li", {}, dcPlain(c.answer) + " ← " + dcPlain(c.question))))) : null,
     (item.sources || []).map(tid => h("a", {href: "#/tasks/" + encodeURIComponent(tid)}, "子任务上报 " + tid)),
     dcBlock("证据", item.evidence),
     dcBlock("已尝试", item.tried),

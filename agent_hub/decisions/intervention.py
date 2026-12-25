@@ -238,8 +238,13 @@ def _link_previous(items, active):
             done[(_norm(item["question"]), item.get("level"))] = dict(
                 decision_id=key, answer=item.get("answer", ""), response=item.get("response"),
                 resume_id=item.get("resume_id"), reused=item.get("response") == "reuse")
+    confirmed = [{"question": i["question"][:120], "answer": i.get("answer", "")}
+                 for k, i in items.items() if k not in active and i.get("state") == "dispatched"
+                 and i.get("response") in ("accept", "choose", "answer", "reuse", "redispatch")][-5:]
     for key in active:
         item = items[key]
+        if confirmed and item["state"] in OPEN:
+            item["confirmed"] = confirmed  # 卡片首屏显示本主任务已确认的决定
         prev = done.get((_norm(item["question"]), item.get("level")))
         if prev and item["state"] in OPEN:
             item["previous"] = prev
