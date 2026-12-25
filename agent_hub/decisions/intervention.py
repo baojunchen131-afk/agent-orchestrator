@@ -215,6 +215,7 @@ def _project(row, settings, store):
             item.update(state="failed", error="主控已退出，尚未确认答复，可重投原答复")
         if key not in active and item["state"] in OPEN | {"answered", "queued"}:
             items[key] = dict(item, state="closed")
+    _link_previous(items, active)
     from ..preferences import find_matching_decision
     for item in items.values():
         item.pop("matched_decision", None)
@@ -223,6 +224,35 @@ def _project(row, settings, store):
             if match:
                 item["matched_decision"] = match
     return items, active
+
+
+def _norm(text):
+    return " ".join(str(text).casefold().split()).rstrip("。?？")
+
+
+def _link_previous(items, active):
+    """A4：同一主任务中，新一轮再次上报的同一问题关联上一轮已投递的答复（只读展示，不改状态）。"""
+    done = {}
+    for key, item in items.items():
+        if key not in active and item.get("state") == "dispatched":
+            done[(_norm(item["question"]), item.get("level"))] = dict(
+                decision_id=key, answer=item.get("answer", ""), response=item.get("response"),
+                resume_id=item.get("resume_id"), reused=item.get("response") == "reuse")
+    for key in active:
+        item = items[key]
+        prev = done.get((_norm(item["question"]), item.get("level")))
+        if prev and item["state"] in OPEN:
+            item["previous"] = prev
+
+
+def reusable(item) -> bool:
+    """可以沿用上一轮答复的事项：L2 业务决策、上一轮是用户明确答复（不是沿用），且不是追问 / 拒绝 / 搁置。
+
+    L3 审批与待环境配置永远需要用户重新处理。
+    """
+    prev = item.get("previous") or {}
+    return (item.get("blocker", "decision") == "decision" and item.get("level") != "L3" and item["state"] == "pending"
+            and bool(prev) and not prev["reused"] and prev["response"] in ("accept", "choose", "answer"))
 
 
 def view(row, settings):
@@ -409,17 +439,61 @@ def _launch(settings, path, store, group, *, manual_retry=False):
         save(path, store, target, "已投递主控", result["task_id"])
 
 
+def respond_many(settings, main, answers, request):
+    """A4：同一主任务的一组相关事项一次提交，后端逐项记录；L3 仍需逐项确认。先整体校验，任一无效则都不写入。"""
+    if not isinstance(answers, list) or not answers or len(answers) > 50:
+        raise hub.HubError("answers 必须是 1 到 50 项的列表")
+    if not isinstance(request, str) or not 1 <= len(request.strip()) <= 100:
+        raise hub.HubError("请求编号无效")
+    ids = [a.get("decision_id") if isinstance(a, dict) else None for a in answers]
+    if len(set(ids)) != len(ids) or not all(isinstance(i, str) for i in ids):
+        raise hub.HubError("每个事项只能出现一次")
+    path = _path(settings, main)
+    with locked(path):
+        row = main_detail.find(settings, main)
+        store = _load(path)
+        items, active = _project(row, settings, store)
+        for a in answers:
+            if store["requests"].get(f"{request}:{a['decision_id']}"):
+                continue  # 已处理过的子请求，重复提交时跳过校验
+            item = items.get(a["decision_id"])
+            if a["decision_id"] not in active or item["state"] not in OPEN:
+                raise hub.HubError("事项已处理或主控已变更，请刷新")
+            if a.get("revision") != item["revision"]:
+                raise hub.HubError("事项版本已变化，请刷新")
+            _answer(dict(item), {k: v for k, v in a.items() if k not in ("decision_id", "revision")})
+    for a in answers:
+        respond(settings, a["decision_id"], dict(a, main_id=main, request_id=f"{request}:{a['decision_id']}"))
+    latest = {i["decision_id"]: i for i in view(main_detail.find(settings, main), settings)[0]}
+    return [latest[a["decision_id"]] for a in answers]
+
+
 def drain(settings, main):
-    """最后一个执行退出后领取未交付的批次。GET 不触发续跑。"""
+    """最后一个执行退出后领取未交付的批次；若新一轮只重复问了已明确答复的 L2 问题，沿用答复投递一次。GET 不触发续跑。"""
     path = _path(settings, main)
     if not path.exists():
         return
     with locked(path):
         store = _load(path)
-        if not any(i["state"] == "queued" for i in store["items"].values()):
-            return
+        queued = any(i["state"] == "queued" for i in store["items"].values())
         row = main_detail.find(settings, main)
         if _busy(row) or not row["needs_attention"]:
+            return
+        if not queued:
+            items, active = _project(row, settings, json.loads(json.dumps(store)))  # 只读计算，不改动已存记录
+            if active and all(reusable(items[k]) for k in active):
+                group = []
+                for k in active:
+                    item = dict(items[k], response="reuse", answer=items[k]["previous"]["answer"], state="answered",
+                                revision=items[k]["revision"] + 1)
+                    item.pop("matched_decision", None)
+                    store["items"][k] = item
+                    group.append(item)
+                batch = _hash([main, group[0]["target"], sorted(active), choices(group)])
+                for item in group:
+                    item.update(batch=batch, state="queued", error="")
+                save(path, store, group[0]["target"], "沿用已确认的答复", "、".join(i["question"][:40] for i in group))
+                _launch(settings, path, store, group)
             return
         active = _questions(row, settings)
         group = [store["items"].get(key, {}) for key in active]

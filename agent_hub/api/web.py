@@ -266,6 +266,15 @@ async def task_create(request, settings):
 
 
 @handler
+async def respond_group(request, settings):
+    """A4：同一主任务的一组事项一次提交。"""
+    from .. import intervention
+    data = await _json(request)
+    return {"items": await asyncio.to_thread(intervention.respond_many, settings, request.path_params["main_id"],
+                                             data.get("answers"), data.get("request_id"))}
+
+
+@handler
 async def preview_dispatch(request, settings):
     """按派发规则核对配置并给出实际执行流程，不创建任务、不调用模型。"""
     from . import dispatch_preview as preview
@@ -588,6 +597,7 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/main-tasks/{main_id}/events", main_events, methods=["GET"]),
         Route("/api/decisions", inbox, methods=["GET"]),
         Route("/api/decisions/{decision_id}/responses", respond, methods=["POST"]),
+        Route("/api/main-tasks/{main_id}/responses", respond_group, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/archive", main_archive, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/checkpoints/{task_id}/preview", checkpoint_preview, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/checkpoints/{task_id}/restore", checkpoint_restore, methods=["POST"]),
