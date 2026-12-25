@@ -40,7 +40,54 @@ def _mode(ctx):
     return "saver" if ctx.saver else "economy" if ctx.economy else "standard"
 
 
+LEAD_NAMES = {"kiro": "kiro", "codex": "codex-lead", "claude": "claude-lead"}
+
+
 def preview(settings, args, kwargs, deps) -> dict:
+    """预览入口。随机主控不做真实抽选：枚举合法的主控候选，逐个按真实规则计算后稳定汇总（C6）。"""
+    if args[0] == "random" and not kwargs.get("saver"):
+        return _random_lead(settings, args, kwargs, deps)
+    return _preview(settings, args, kwargs, deps)
+
+
+def _random_lead(settings, args, kwargs, deps) -> dict:
+    worker, prompt, cwd, timeout = args
+    ctx = dispatch.DispatchContext(**vars(dispatch.DispatchRequest(worker, prompt if prompt.strip() else "预览", cwd, timeout,
+                                                                   settings, **kwargs)))
+    try:
+        dispatch.normalize(ctx)
+        workdir = dispatch.resolve_cwd(ctx.cwd, settings)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+    if not ctx.controller:
+        return _preview(settings, args, kwargs, deps)
+    pool = [w for w in _pool(settings, [ctx.prompt], True, workdir, True) if dispatch.route_eligible(ctx, w)]
+    if not pool:
+        return {"ok": False, "error": "没有可用的随机主控候选，请检查 CLI、Git 目录和主控配置"}
+    views = [_preview(settings, (LEAD_NAMES[w], prompt, cwd, timeout), kwargs, deps) for w in sorted(pool)]
+    out = dict(views[0])
+    out["roles"] = dict(out.get("roles") or {}, controller=f"随机选择（候选 {'、'.join(_name(w) for w in sorted(pool))}）")
+    if out.get("steps"):
+        out["steps"] = [s if not s.endswith(" 主控") else f"随机选择的主控（{'、'.join(_name(w) for w in sorted(pool))}）"
+                        for s in out["steps"]]
+    detail = {}
+    for v in views:  # 每个候选里都必定使用才算必定，否则只要有候选会用就是可能
+        for d in v.get("codex_detail") or []:
+            detail.setdefault(d["role"], []).append(d)
+    merged = []
+    for role, items in detail.items():
+        level = "must" if len(items) == len(views) and all(i["level"] == "must" for i in items) else "may"
+        reason = items[0]["reason"] if level == "must" else "随机选择的部分主控候选下：" + items[0]["reason"]
+        merged.append({"role": role, "level": level, "reason": reason})
+    levels = [m["level"] for m in merged]
+    out.update(codex_detail=merged, codex_roles={m["role"]: m["level"] for m in merged},
+               codex="must" if "must" in levels else "may" if levels else "none",
+               ok=any(v.get("ok") for v in views), error=None if any(v.get("ok") for v in views) else views[0].get("error"),
+               effective=dict(out.get("effective") or {}, worker="random"), candidates=sorted(pool))
+    return out
+
+
+def _preview(settings, args, kwargs, deps) -> dict:
     worker, prompt, cwd, timeout = args
     request = dispatch.DispatchRequest(worker, prompt if prompt.strip() else "预览", cwd, timeout, settings, **kwargs)
     ctx = dispatch.DispatchContext(**vars(request))

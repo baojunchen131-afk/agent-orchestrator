@@ -258,3 +258,29 @@ def test_random_lead_candidates_use_dispatch_rule(client, env):
     assert "随机选择（候选" in p["roles"]["controller"] and "claude-bailian" not in p["roles"]["controller"], p["roles"]
     p = preview(client, body(env, mode="standard", worker="random", planner="none", reviewer="auto", preferred_worker="kiro"))
     assert "claude-bailian" in p["roles"]["controller"]  # 不规划、自动裁判时三种主控都可选
+
+
+@pytest.mark.parametrize("kw", [
+    dict(mode="standard", worker="random", preferred_worker="random", reviewer="auto"),
+    dict(mode="standard", worker="random", preferred_worker="auto", reviewer="claude"),
+    dict(mode="standard", worker="kiro", preferred_worker="random", reviewer="auto"),
+    dict(mode="saver", worker="random"),
+], ids=["random-lead-random-worker", "random-lead-auto", "random-worker-auto-reviewer", "saver"])
+def test_preview_is_stable_over_100_runs(client, env, kw):
+    """C6：相同输入重复预览 100 次结果一致；预览不做真实随机抽选。"""
+    first = preview(client, body(env, **kw))
+    for _ in range(99):
+        again = preview(client, body(env, **kw))
+        assert (again["codex"], again["codex_roles"], again["roles"], again["steps"]) == (
+            first["codex"], first["codex_roles"], first["roles"], first["steps"])
+
+
+def test_real_random_dispatch_stays_within_preview_candidates(client, env):
+    data = body(env, mode="standard", worker="random", preferred_worker="kiro", reviewer="claude")
+    p = preview(client, data)
+    names = {"kiro": "kiro", "codex": "codex", "claude": "claude"}
+    for _ in range(6):
+        r = client.post("/api/tasks", json=data)
+        assert r.status_code == 200, r.text
+        assert names[r.json()["worker"]] in p["candidates"]
+        client.post(f"/api/tasks/{r.json()['task_id']}/cancel")
