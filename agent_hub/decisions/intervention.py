@@ -174,7 +174,7 @@ def _questions(row, settings):
                 if report.get(field) and not issue.get(field):
                     issue[field] = report[field]
             if report.get("level") == "L3":
-                issue["level"] = "L3"
+                issue.update(level="L3", blocker="approval")  # 升为 L3 时同时成为待操作授权，配置变化不能代替授权
         # Plan3 新增的展示字段不参与编号，保证历史答复仍能对上同一决策
         key = _hash([row["main_id"], target, {k: v for k, v in issue.items() if k not in _DISPLAY_ONLY}])
         # 汇报只补充展示内容，不改变结构化审批的身份、等级或授权范围。
@@ -323,7 +323,7 @@ def _answer(item, body):
         if not (item.get("preflight") or {}).get("ok"):
             raise hub.HubError("重新检测尚未通过，不能重新派发")
         answer = "配置已更新并通过重新检测，按新配置继续执行：" + "、".join(item.get("paths") or [])
-    if item["level"] == "L3" and action not in ("ask", "reject", "defer") and item.get("blocker") != "environment":
+    if item["level"] == "L3" and action not in ("ask", "reject", "defer"):
         if action != "answer" or body.get("confirmed") is not True:
             raise ApprovalDenied("操作审批需要手写授权并确认")
         # L3 决策不记录到偏好设置

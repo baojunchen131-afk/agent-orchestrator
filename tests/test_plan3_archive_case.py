@@ -199,3 +199,32 @@ def test_preflight_uses_lead_rule_for_non_kiro(tmp_path, monkeypatch):
     project = base / "workspace" / "hub-p2-review"
     assert preflight.check(s, project, [str(other)], True)["ok"]
     assert not preflight.check(s, project, [str(other)], False)["ok"]
+
+
+def test_statement_with_or_is_not_question():
+    from agent_hub.decisions import explicit_question
+    assert not explicit_question("失败时重试或者报错")
+    assert explicit_question("用 A 方案还是 B 方案？")
+
+
+def test_child_l3_report_turns_environment_card_into_approval(tmp_path):
+    """第二轮审查 major：子任务把同一问题报为 L3 时，卡片成为待操作授权，不能一键 redispatch。"""
+    import json as _json
+    from types import SimpleNamespace
+    from agent_hub import hub
+    s = SimpleNamespace(home=tmp_path)
+    lead, child = "20261225-100001-kiro-000001", "20261225-100002-kiro-000002"
+    q = "可写范围不足，需要扩大可写目录后删除旧目录"
+    for tid, meta, result in (
+            (lead, dict(role="lead", agent_root=lead), dict(needs_human=True, hub_issues=[dict(question=q, level="L2", action="notify",
+                                                                                             reason="r", blocker="environment")])),
+            (child, dict(role="worker", parent_id=lead, budget_root=lead, unit_id=child),
+             dict(hub_issues=[dict(question=q, level="L3", action="report", reason="r")]))):
+        d = tmp_path / "tasks" / tid
+        d.mkdir(parents=True)
+        (d / "meta.json").write_text(_json.dumps({"worker": "kiro", "prompt": "p", "cwd": "/w", "created_at": 1, **meta}))
+        (d / "result.json").write_text(_json.dumps({"status": "succeeded", **result}))
+    card, = intervention.inbox(s)
+    assert card["level"] == "L3" and card["blocker"] == "approval"
+    with pytest.raises(hub.HubError):
+        intervention.respond(s, card["decision_id"], dict(main_id=lead, revision=card["revision"], request_id="x", action="redispatch"))
