@@ -26,7 +26,7 @@ ROWS = [
 
 FACETS = {
     "active": 7, "archived": 2, "running": 3, "attention": 3, "validating": 2,
-    "reviewing": 1, "completed": 0, "abnormal": 1, "unverified": 1,
+    "reviewing": 1, "completed": 0, "abnormal": 1, "unverified": 1, "succeeded": 0,
 }
 
 
@@ -86,7 +86,7 @@ def test_lead_time_project_and_project_counts(monkeypatch):
     assert ids(narrowed) == ["t40", "t30", "t20"]
     assert narrowed["facets"] == {
         "active": 3, "archived": 0, "running": 1, "attention": 2, "validating": 1,
-        "reviewing": 0, "completed": 0, "abnormal": 1, "unverified": 0,
+        "reviewing": 0, "completed": 0, "abnormal": 1, "unverified": 0, "succeeded": 0,
     }
     assert main_tasks.query(object(), since=20, until=20)["facets"]["active"] == 0
     assert main_tasks.query(object(), since=45, until=20)["total"] == 0
