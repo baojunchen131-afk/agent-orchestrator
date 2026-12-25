@@ -4,7 +4,7 @@
 const centerFilters = {q:"", project:"", lead:"", days:"", tab:"active", offset:0};
 const expandedMains = new Set();
 const centerLabels = {active:"全部", running:"执行中", attention:"待我处理", validating:"验收中",
-  reviewing:"审查中", completed:"已完成", abnormal:"异常", unverified:"未验收", archived:"已归档"};
+  reviewing:"审查中", completed:"已完成", abnormal:"异常", unverified:"待验收", succeeded:"执行成功", archived:"已归档"};
 
 function mainCard(row, expanded, reload) {
   const byUnit = new Map(), roles = {planner:"规划", lead:"主控", review:"审查", worker:"执行"};

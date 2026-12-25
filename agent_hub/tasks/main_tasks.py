@@ -193,8 +193,11 @@ def _center(row, metas, results):
     elif (delivery == "passed" and review.get("verdict_value") == "pass"
           and progress["done"] == progress["required"]):
         state = "completed"
+    elif row.get("direct") and result.get("status") == "succeeded" and not (metas.get(current) or {}).get("acceptance"):
+        # C4：直接派发的 Worker 没有验收要求，执行成功即结束；不是交付验收通过
+        state = "succeeded"
     else:
-        state = "unverified"
+        state = "unverified"  # 需要独立验收但尚未完成：待验收
     row["state"] = state
     for unit in row["units"]:
         meta = metas[unit["task_id"]]
@@ -290,7 +293,7 @@ def _project(root, metas, results, errors, archived, search, *, center=False):
 
 
 _SCOPES = ("active", "archived", "all", "flagged")
-_STATES = ("running", "attention", "validating", "reviewing", "completed", "abnormal", "unverified")
+_STATES = ("running", "attention", "validating", "reviewing", "completed", "abnormal", "unverified", "succeeded")
 _FACETS = ("active", "archived", *_STATES)
 _STATE_FACETS = frozenset(_STATES) - {"running", "attention"}
 

@@ -14,7 +14,7 @@ INFERRED_STATES = ("running", "lost")  # 只由 PID、启动宽限期和结果�
 UNIT_STATES = ("done", "running", "blocked")  # 必需单元：成功且已整合为 done；失败、取消、未整合或待人工为 blocked
 DELIVERY_STATES = ("running", "validating", "reviewing", "fixing", "needs_human", "unverified", "reviewed",
                    "rejected", "passed", "failed", "timeout", "cancelled", "lost")
-MAIN_STATES = ("running", "attention", "validating", "reviewing", "completed", "abnormal", "unverified")
+MAIN_STATES = ("running", "attention", "validating", "reviewing", "completed", "abnormal", "unverified", "succeeded")
 
 
 class StateError(ValueError):

@@ -158,7 +158,7 @@ def test_center_requires_review_for_completion_and_ignores_old_flags(tmp_path):
     record(tmp_path, 5)
     data = main_tasks.query(s)
     assert data["facets"]["attention"] == 0 and data["counts"]["flagged"] == 1
-    assert data["facets"]["completed"] == 1 and data["facets"]["unverified"] == 2
+    assert data["facets"]["completed"] == 1 and data["facets"]["unverified"] == 1 and data["facets"]["succeeded"] == 1
     assert all(row["progress"]["percent"] is None for row in data["tasks"])
 
 
@@ -246,3 +246,13 @@ def test_report_fields_merge_once_and_keep_approval(tmp_path, monkeypatch):
     old.update(state="dispatched", batch="existing")
     path.write_text(json.dumps(dict(items={old["decision_id"]: old}, events=[], requests={})))
     assert not intervention.inbox(s)
+
+
+def test_direct_worker_success_is_executed_not_unverified(tmp_path):
+    """Plan3 C4：直接派发的 Worker 无验收要求时显示执行成功；有验收要求显示待验收；不等同交付通过。"""
+    s = SimpleNamespace(home=tmp_path)
+    record(tmp_path, 1, "worker", worker="dsh")
+    record(tmp_path, 2, "worker", worker="dsh", acceptance={"items": [{"id": "1", "text": "t"}]})
+    record(tmp_path, 3, "worker", {"status": "failed"}, worker="dsh")
+    states = {r["main_id"]: r["state"] for r in main_tasks.rebuild(s)["tasks"]}
+    assert states == {key(1): "succeeded", key(2): "unverified", key(3): "abnormal"}
