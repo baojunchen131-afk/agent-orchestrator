@@ -214,7 +214,8 @@ test("L3 rejects shortcuts and requires handwritten confirmation", async () => {
   assert.equal(buttonText(node, "提交所选方案"), undefined);
   assert.equal(fields(node, "input", "radio").length, 0);
   assert.match(textOf(node), /可以删除/);
-  assert.match(textOf(node), /L3 操作审批/);
+  assert.match(textOf(node), /待操作授权/);
+  assert.match(textOf(node), /L3/);
   const area = fields(node, "textarea")[0];
   const box = fields(node, "input", "checkbox")[0];
   await buttonText(node, "提交授权").listeners.click();
@@ -367,4 +368,45 @@ test("业务建议可填入和撤销，提交范围随选择变化，L3 不显�
   await buttonText(next,"采纳建议").listeners.click();
   assert.equal(requests[1].body.scope,"project");
   assert.doesNotMatch(textOf(card("L3")),/原答复|撤销记忆|决策有效期/);
+});
+
+test("Plan3 A5：待环境配置卡提供配置入口、重新检测，检测通过前不能重新派发", async () => {
+  const ctx = boot();
+  const calls = [];
+  ctx.api = async (url, opts) => { calls.push({ url, body: opts && opts.body }); return { state: "pending" }; };
+  const base = { decision_id: "e1", main_id: "m1", main_title: "清理 **测试** 目录", revision: 1, state: "pending", level: "L2",
+    blocker: "environment", question: "**归档暂停**：当前任务无法写入归档位置", paths: ["/w", "/archive"],
+    previous: { answer: "A：全部归档" }, report_notes: ["在 Hub 新建任务时，请这样设置："] };
+  const node = ctx.renderDecisions([base], async () => {});
+  const text = textOf(node);
+  for (const s of ["待环境配置", "归档暂停：当前任务无法写入归档位置", "清理 测试 目录", "/archive", "上一轮已确认：A：全部归档",
+    "还没有检测", "主控汇报原文（1 段）"]) assert.ok(text.includes(s), s);
+  assert.ok(!text.includes("**"));
+  assert.equal(buttonText(node, "按新配置重新派发").disabled, true);
+  assert.ok(!buttonText(node, "提交说明"), "环境卡不要求填写答复");
+  let link = false; walk(node, (el) => { if (el.tag === "a" && el.attrs.href === "#/config") link = true; });
+  assert.ok(link);
+  await buttonText(node, "重新检测").listeners.click();
+  assert.equal(calls[0].body.action, "recheck");
+  const ok = ctx.renderDecisions([{ ...base, preflight: { ok: true, checks: [{ name: "可写：/archive", ok: true, detail: "可写" }] } }], async () => {});
+  assert.equal(buttonText(ok, "按新配置重新派发").disabled, false);
+  assert.match(textOf(ok), /已满足/);
+});
+
+test("Plan3 A4/A5：同一主任务多张业务决策卡可以一次提交", async () => {
+  const ctx = boot();
+  const calls = [];
+  ctx.api = async (url, opts) => { calls.push({ url, body: opts && opts.body }); return { items: [] }; };
+  const mk = (id) => ({ decision_id: id, main_id: "m1", main_title: "归档", revision: 1, state: "pending", level: "L2",
+    blocker: "decision", question: "问题 " + id, options: ["A：一", "B：二"] });
+  const node = ctx.renderDecisions([mk("d1"), mk("d2")], async () => {});
+  const submit = buttonText(node, "一次提交这 2 项");
+  assert.ok(submit);
+  await submit.listeners.click();
+  assert.equal(calls.length, 0, "未选择时不提交");
+  const radios = []; walk(node, (el) => { if (el.tag === "input" && el.type === "radio") radios.push(el); });
+  radios[0].listeners.change(); radios[2].listeners.change();
+  await submit.listeners.click();
+  assert.equal(calls[0].url, "/api/main-tasks/m1/responses");
+  assert.equal(JSON.stringify(calls[0].body.answers.map((a) => [a.decision_id, a.answer])), JSON.stringify([["d1", "A：一"], ["d2", "A：一"]]));
 });

@@ -23,6 +23,14 @@ function dcShowText(value) {
   try { return JSON.stringify(value, null, 2); } catch (_) { return String(value); }
 }
 
+// 汇报里的 Markdown 只做纯文本化（去掉 **、`、行首 #），内容始终以文本节点写入，不解析 HTML
+function dcPlain(value) {
+  return dcShowText(value).replace(/\*\*|__|`/g, "").replace(/^\s{0,3}#{1,6}\s+/gm, "");
+}
+
+const DC_BLOCKER = Object.freeze({ decision: "待业务决策", approval: "待操作授权", environment: "待环境配置", execution: "执行异常" });
+const dcSelections = new Map();  // decision_id -> 选中的方案，供“一次提交”使用
+
 function dcStateLabel(state) {
   if (typeof state === "string" && Object.prototype.hasOwnProperty.call(DC_STATE, state)) return DC_STATE[state];
   if (state === null || state === undefined || state === "") return "未知";
@@ -48,7 +56,28 @@ function dcBlock(label, value) {
   if (!text.trim()) return null;
   return h("div", { class: "dc-block" },
     h("div", { class: "dc-k" }, label),
-    h("div", { class: "dc-text" }, text));
+    h("div", { class: "dc-text" }, dcPlain(text)));
+}
+
+// 待环境配置：显示需要的目录和最近一次检测结果；修改配置后重新检测，通过才能按新配置重新派发
+function dcEnvironment(item, button, go) {
+  const paths = Array.isArray(item.paths) ? item.paths.filter((p) => typeof p === "string") : [];
+  const pre = item.preflight && typeof item.preflight === "object" ? item.preflight : null;
+  const checks = pre && Array.isArray(pre.checks) ? pre.checks : [];
+  return h("div", { class: "dc-form dc-env" },
+    paths.length ? h("div", { class: "dc-block" }, h("div", { class: "dc-k" }, "需要可写的目录"),
+      h("ul", {}, paths.map((p) => h("li", { class: "mono" }, p)))) : null,
+    pre ? h("div", { class: "dc-block" },
+      h("div", { class: "dc-k" }, pre.ok ? "最近一次检测：已满足" : "最近一次检测：仍不满足"),
+      h("ul", { class: "dc-checks" }, checks.map((c) => h("li", { class: c.ok ? "ok" : "bad" },
+        (c.ok ? "✓ " : "✗ ") + dcShowText(c.name) + (c.detail ? "：" + dcShowText(c.detail) : "")))))
+      : h("p", { class: "muted small" }, "还没有检测。修改配置后点“重新检测”。"),
+    h("div", { class: "dc-actions" },
+      h("a", { class: "btn", href: "#/config" }, "前往配置"),
+      button("重新检测", "", () => go("recheck", "")),
+      (() => { const b = button("按新配置重新派发", "primary", () => go("redispatch", ""));
+        if (!(pre && pre.ok)) { b.disabled = true; b.title = "重新检测通过后才能派发"; } return b; })(),
+      button("暂时搁置", "", () => go("defer", ""))));
 }
 
 function dcReport(data) {
@@ -162,7 +191,10 @@ function dcCard(item, reload, index) {
     : "";
 
   let controls = null;
-  if (state === "failed") {
+  const env = item.blocker === "environment";
+  if (env && open && state !== "failed") {
+    controls = dcEnvironment(item, button, go);
+  } else if (state === "failed") {
     controls = button("重新投递", "primary", () => go("retry", dcShowText(item.answer).trim()));
   } else if (open) {
     const draft = h("textarea", {
@@ -202,7 +234,7 @@ function dcCard(item, reload, index) {
           h("input", {
             type: "radio",
             name: "dc-" + index + "-" + item.decision_id,
-            onchange: () => { selected = opt; },
+            onchange: () => { selected = opt; dcSelections.set(item.decision_id, opt); },
           }),
           opt)),
         h("p", { class: "muted small" }, "选中一项后再提交。"),
@@ -256,13 +288,19 @@ function dcCard(item, reload, index) {
     "data-state": state,
   },
     h("div", { class: "dc-meta" },
-      h("span", { class: "pill" + (l3 ? " pill-bad" : " pill-warn") }, level === "other" ? "未分级" : (level === "L3" ? "L3 操作审批" : "L2 业务决策")),
+      h("span", { class: "pill" + (l3 ? " pill-bad" : " pill-warn"), "data-blocker": item.blocker || "" },
+        DC_BLOCKER[item.blocker] || (level === "other" ? "未分级" : (level === "L3" ? "待操作授权" : "待业务决策"))),
+      level !== "other" ? h("span", { class: "muted small" }, level) : null,
       h("span", { class: "pill" + (state === "failed" ? " pill-bad" : state === "pending" || state === "deferred" ? " pill-warn" : "") }, dcStateLabel(item.state)),
       dcRevision(item.revision) !== null ? h("span", { class: "muted small" }, "修订 " + dcRevision(item.revision)) : null),
-    h("h3", {}, dcShowText(item.question).trim() || "未填写问题"),
+    dcShowText(item.main_title).trim() ? h("div", { class: "dc-task muted small" }, dcPlain(item.main_title).trim()) : null,
+    h("h3", {}, dcPlain(item.question).trim() || "未填写问题"),
+    item.previous && dcShowText(item.previous.answer).trim()
+      ? h("p", { class: "dc-note" }, "上一轮已确认：" + dcPlain(item.previous.answer)
+        + (item.level === "L3" || env ? "。操作授权和配置需要重新确认。" : "")) : null,
     h("div", { class: "dc-links" },
       typeof item.main_id === "string" && item.main_id
-        ? h("a", { href: "#/main/" + encodeURIComponent(item.main_id) + "/decisions" }, dcShowText(item.main_title).trim() || item.main_id)
+        ? h("a", { href: "#/main/" + encodeURIComponent(item.main_id) + "/decisions" }, dcPlain(item.main_title).trim() || item.main_id)
         : null,
       typeof item.task_id === "string" && item.task_id
         ? h("a", { href: "#/tasks/" + encodeURIComponent(item.task_id) }, "查看执行")
@@ -275,6 +313,9 @@ function dcCard(item, reload, index) {
     dcBlock("建议", item.recommendation),
     dcBlock("理由", item.reason),
     dcBlock("已记录答复", item.answer),
+    Array.isArray(item.report_notes) && item.report_notes.length
+      ? h("details", { class: "dc-notes" }, h("summary", {}, "主控汇报原文（" + item.report_notes.length + " 段）"),
+        item.report_notes.map((t) => h("pre", { class: "dc-text" }, dcShowText(t)))) : null,
     item.error ? h("p", { class: "bad dc-error" }, dcShowText(item.error)) : null,
     dcShowText(item.resume_id).trim() ? h("p", { class: "muted small" }, "续跑 " + dcShowText(item.resume_id).trim()) : null,
     controls);
@@ -285,7 +326,37 @@ function renderDecisions(items, reload) {
   if (!items.length) return h("p", { class: "muted dc-empty" }, "没有待处理的决策。");
   const ordered = items.map((item, index) => ({ item, index }))
     .sort((a, b) => (DC_RANK[a.item && a.item.state] ?? 6) - (DC_RANK[b.item && b.item.state] ?? 6) || a.index - b.index);
-  return h("div", { class: "dc-list" }, ordered.map(({ item, index }) => dcCard(item, reload, index)));
+  const cards = ordered.map(({ item, index }) => dcCard(item, reload, index));
+  return h("div", { class: "dc-list" }, dcGroupBars(items, reload), cards);
+}
+
+// 同一主任务有多张可点选的业务决策卡时，提供一次提交（后端逐项记录，L3 与环境卡不在此列）
+function dcGroupBars(items, reload) {
+  const groups = new Map();
+  for (const item of items) {
+    if (!item || item.state !== "pending" || item.level === "L3" || item.blocker === "environment" || !item.main_id) continue;
+    if (!Array.isArray(item.options) || !item.options.length) continue;
+    if (!groups.has(item.main_id)) groups.set(item.main_id, []);
+    groups.get(item.main_id).push(item);
+  }
+  return [...groups.entries()].filter(([, g]) => g.length > 1).map(([main, group]) => {
+    const btn = h("button", { type: "button", class: "primary", onclick: async () => {
+      const missing = group.filter((i) => !dcSelections.has(i.decision_id));
+      if (missing.length) { toast(`还有 ${missing.length} 项没有选择方案`, true); return; }
+      btn.disabled = true;
+      try {
+        const answers = group.map((i) => ({ decision_id: i.decision_id, revision: dcRevision(i.revision), action: "choose",
+          answer: dcSelections.get(i.decision_id) }));
+        await api("/api/main-tasks/" + encodeURIComponent(main) + "/responses",
+          { method: "POST", body: { answers, request_id: crypto.randomUUID() } });
+        toast("已一次提交 " + group.length + " 项");
+        group.forEach((i) => dcSelections.delete(i.decision_id));
+        await reload();
+      } catch (e) { toast((e && e.message) || "提交失败", true); btn.disabled = false; }
+    } }, `一次提交这 ${group.length} 项`);
+    return h("div", { class: "card dc-group", "data-main": main },
+      h("span", {}, dcPlain(group[0].main_title || main) + `：${group.length} 项相关决策，可逐项选择后一次提交`), btn);
+  });
 }
 
 function viewDecisions() {

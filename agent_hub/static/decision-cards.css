@@ -76,3 +76,12 @@
   color: var(--accent);
   font-weight: 500;
 }
+
+/* Plan3 A5：待环境配置卡、检测结果、一次提交 */
+.dc-task { margin-bottom: 2px; }
+.dc-checks { list-style: none; padding-left: 0; margin: 4px 0; }
+.dc-checks li.ok { color: var(--ok); } .dc-checks li.bad { color: var(--bad); }
+.dc-env .mono { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+.dc-notes summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.dc-notes pre { white-space: pre-wrap; font-size: 12px; }
+.dc-group { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

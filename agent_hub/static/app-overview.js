@@ -17,6 +17,9 @@ const KEY_CN = { process_env: "已配置", env_file: "已配置", missing: "未�
 
 function renderOverview(box, data) {
   const w = data.workers, st = data.stats.workers;
+  // 待办数与待办页、主任务详情同源（后端同一聚合结果）
+  const todo = Number.isInteger(data.decisions_open) && data.decisions_open > 0
+    ? h("a", { class: "card warn overview-todo", href: "#/decisions", "data-testid": "overview-todo" }, `需要你处理 ${data.decisions_open} 项`) : null;
   const keyOk = (v) => v && v !== "missing";
   // 每个 agent 是否就绪，以及不就绪的原因
   const ready = {
@@ -74,6 +77,7 @@ function renderOverview(box, data) {
     })));
 
   box.replaceChildren(
+    ...(todo ? [todo] : []),
     h("div", { class: "grid grid-3" }, agentCard("kiro"), agentCard("codex"), agentCard("claude"), agentCard("dsh"), agentCard("workbuddy")),
     h("div", { class: "grid grid-2" }, chart, envCard),
     renderTemplateStats(data.stats));

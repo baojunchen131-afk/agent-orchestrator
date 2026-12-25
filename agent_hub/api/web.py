@@ -116,7 +116,12 @@ def handler(fn):
 
 @handler
 async def overview(request, settings):
-    return {"workers": hub.check_workers(settings), "stats": hub.stats(settings, days=7)}
+    from .. import intervention
+    try:  # 与待办页、主任务详情使用同一聚合结果计数
+        open_cards = len(intervention.inbox(settings))
+    except (OSError, ValueError, hub.HubError):
+        open_cards = None
+    return {"workers": hub.check_workers(settings), "stats": hub.stats(settings, days=7), "decisions_open": open_cards}
 
 
 @handler
