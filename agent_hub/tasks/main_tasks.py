@@ -276,6 +276,15 @@ def _project(root, metas, results, errors, archived, search, *, center=False):
             _center(rows[-1], metas, results)
             if (root.parent / "manual" / (main + ".json")).is_file():
                 rows[-1].update(manual=True, state="unverified", error="人工接管中")
+            accepted = root.parent / "manual-acceptance" / (main + ".json")
+            if rows[-1]["state"] in ("unverified", "succeeded") and accepted.is_file():
+                # C5：人工补验收只对当时的当前执行有效；与自动验收通过分开标记
+                try:
+                    entry = json.loads(accepted.read_text(encoding="utf-8"))[-1]
+                except (OSError, ValueError, IndexError, KeyError):
+                    entry = None
+                if entry and entry.get("current_id") == rows[-1]["current_id"]:
+                    rows[-1].update(state="completed", acceptance_mode="manual", manual_acceptance=entry)
             pending = root.parent / "changes" / main / "changes.json"
             if rows[-1]["state"] == "completed" and pending.is_file():
                 from ..changes import ChangeError, _load_changes

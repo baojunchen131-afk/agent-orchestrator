@@ -317,6 +317,37 @@ async def workspace_action(request, settings):
 
 
 @handler
+async def main_accept(request, settings):
+    """C5：人工确认交付（追加记录，不改测试与审查结论）；GET 返回历史记录。"""
+    from .. import main_detail
+    from ..quality import manual_acceptance
+    main = request.path_params["main_id"]
+    if request.method == "GET":
+        return {"history": manual_acceptance.history(settings, main)}
+    data = await _json(request)
+    row = await asyncio.to_thread(main_detail.find, settings, main)
+    entry = await asyncio.to_thread(manual_acceptance.confirm, settings, row, note=data.get("note"), evidence=data.get("evidence"),
+                                    skipped=data.get("skipped") or [], request_id=data.get("request_id"))
+    return {"entry": entry}
+
+
+@handler
+async def main_archive_batch(request, settings):
+    """C5：批量归档 / 恢复主任务（只改展示状态，不删除执行记录）。逐个处理，返回每项结果。"""
+    data = await _json(request)
+    ids, archived = data.get("main_ids"), data.get("archived")
+    if not isinstance(ids, list) or not ids or len(ids) > 200 or not all(isinstance(i, str) for i in ids):
+        raise hub.HubError("main_ids 必须是 1 到 200 个主任务编号")
+    out = []
+    for main in dict.fromkeys(ids):
+        try:
+            out.append(await asyncio.to_thread(main_tasks.set_archived, settings, main, archived))
+        except ValueError as exc:
+            out.append({"main_id": main, "error": str(exc)})
+    return {"results": out}
+
+
+@handler
 async def respond_group(request, settings):
     """A4：同一主任务的一组事项一次提交。"""
     from .. import intervention
@@ -649,7 +680,9 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/decisions", inbox, methods=["GET"]),
         Route("/api/decisions/{decision_id}/responses", respond, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/responses", respond_group, methods=["POST"]),
+        Route("/api/main-tasks/archive", main_archive_batch, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/archive", main_archive, methods=["POST"]),
+        Route("/api/main-tasks/{main_id}/acceptance", main_accept, methods=["GET", "POST"]),
         Route("/api/main-tasks/{main_id}/checkpoints/{task_id}/preview", checkpoint_preview, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/checkpoints/{task_id}/restore", checkpoint_restore, methods=["POST"]),
         Route("/api/main-tasks/{main_id}/schedule/{node_id}/priority", schedule_priority, methods=["POST"]),

@@ -91,7 +91,16 @@ function viewMainTasks() {
   days.value = f.days;
   const tabs = h("div", {class:"center-tabs"}), body = h("div"), pager = h("div", {class:"row"});
   const info = h("div", {class:"muted small center-count", "aria-live":"polite", "data-testid":"center-count", "data-state":"loading"}, "正在汇总任务…");
-  let serial = 0, timer, previous = "";
+  let serial = 0, timer, previous = "", shown = [];
+  // C5：批量归档本页已结束的主任务 / 在已归档页签批量恢复（只改展示状态，不删除执行记录）
+  const batch = h("button", {type: "button", onclick: async () => {
+    const restore = f.tab === "archived";
+    const ids = shown.filter((r) => restore || ["completed", "succeeded"].includes(r.state)).map((r) => r.main_id);
+    if (!ids.length) { toast(restore ? "本页没有已归档的主任务" : "本页没有已完成或执行成功的主任务", true); return; }
+    if (!confirm((restore ? "恢复" : "归档") + " 本页 " + ids.length + " 个主任务？只改变展示状态，不删除执行记录。")) return;
+    try { await api("/api/main-tasks/archive", {method: "POST", body: {main_ids: ids, archived: !restore}}); load(); }
+    catch (e) { toast(e.message, true); }
+  }}, "批量归档本页已完成");
   let restore = history.state?.taskCenter;
   body.addEventListener("click", e => {
     if (!e.target.closest('a[href^="#/"]')) return;
@@ -113,6 +122,7 @@ function viewMainTasks() {
     try {
       const data = await api("/api/main-tasks?" + params);
       if (request !== serial || !body.isConnected) return;
+      shown = data.tasks;
       if (start && start >= data.total) return load(Math.max(0, start - limit));
       f.offset = start;
       const snapshot = JSON.stringify(data);
@@ -126,6 +136,7 @@ function viewMainTasks() {
           h("span", {}, title), h("b", {}, data.facets[id]))));
       info.textContent = `当前 ${data.total} 个主任务 · 全库 ${data.counts.records} 条执行 · 执行中与待我处理可重叠`;
       info.dataset.total = String(data.total);
+      batch.textContent = f.tab === "archived" ? "批量恢复本页" : "批量归档本页已完成";
       const exceptions = data.exceptions.length ? [h("details", {class:"card main-task"},
         h("summary", {class:"warn"}, "全局关联待核对 · " + data.exceptions.length),
         ...data.exceptions.map(e => h("p", {}, h("a", {href:"#/tasks/" + encodeURIComponent(e.task_id)}, e.task_id), " · ", e.reason)))] : [];
@@ -156,7 +167,7 @@ function viewMainTasks() {
   q.addEventListener("input", () => { clearTimeout(timer); timer=setTimeout(()=>{ if(q.isConnected){f.q=q.value; load(0);} },250); });
   app.append(h("div", {class:"center-page"},
     pageHead("任务中心", null, h("a", {class:"btn", href:"#/executions"}, "原始执行列表"),
-      h("button", {onclick:()=>load()}, "刷新"), h("a", {class:"btn primary", href:"#/new"}, "派发任务")),
+      batch, h("button", {onclick:()=>load()}, "刷新"), h("a", {class:"btn primary", href:"#/new"}, "派发任务")),
     tabs, h("div", {class:"center-tools"}, q, project, lead, days), info, body, pager));
   load();
   every(8000, () => { if (!document.hidden && !body.querySelector("button:disabled")) load(f.offset, true); });

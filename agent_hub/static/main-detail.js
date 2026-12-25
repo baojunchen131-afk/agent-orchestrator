@@ -648,6 +648,7 @@
             h("div", {class: "md-s"}, "更新 " + fmtTime(row.updated_at))),
           h("div", {class: "md-kpi"}, h("div", {class: "md-k"}, "进度"), progressNode(row))),
         h("p", {class: "md-next" + (step[0] ? " " + step[0] : "")}, step[1]),
+        manualAcceptNode(row, reload),
         h("div", {class: "md-tabs", role: "tablist"}, buttons), ...panels);
     }
     root.append(h("p", {class: "muted"}, "正在加载…"));
@@ -655,6 +656,32 @@
     every(8000, () => {
       if (root.isConnected && !document.hidden && active === "overview" && !root.contains(document.activeElement)) reload();
     });
+  }
+
+  // C5：人工补验收。只在待验收 / 执行成功时提供；记录确认内容、依据和跳过的步骤，与自动验收通过分开显示
+  function manualAcceptNode(row, reload) {
+    if (row.acceptance_mode === "manual" && row.manual_acceptance) {
+      const m = row.manual_acceptance;
+      return h("div", {class: "card md-manual", "data-testid": "manual-accepted"},
+        h("strong", {}, "人工确认交付"), h("span", {class: "muted small"}, " · " + fmtTime(m.at) + "（不是自动验收通过）"),
+        h("p", {}, "确认内容：" + m.note), h("p", {class: "muted"}, "验收依据：" + m.evidence),
+        (m.skipped || []).length ? h("p", {class: "warn small"}, "跳过的步骤：" + m.skipped.join("、")) : null);
+    }
+    if (!["unverified", "succeeded"].includes(row.state)) return null;
+    const note = h("textarea", {rows: 2, placeholder: "确认内容：核对了哪些成果"});
+    const evidence = h("textarea", {rows: 2, placeholder: "验收依据：怎么核对的"});
+    const steps = ["集成测试", "独立审查", "验收清单取证", "返工复审"].map((x) => [x, h("input", {type: "checkbox", value: x})]);
+    const box = h("details", {class: "card md-manual"}, h("summary", {}, "人工确认交付（待验收原因：" + (row.error || row.delivery || "缺少自动验收证据") + "）"),
+      note, evidence, h("div", {class: "small"}, "实际跳过的步骤：", steps.map(([x, el]) => h("label", {}, el, x))),
+      h("button", {type: "button", class: "primary", onclick: async () => {
+        try {
+          await api("/api/main-tasks/" + encodeURIComponent(row.main_id) + "/acceptance", {method: "POST", body: {
+            note: note.value, evidence: evidence.value, skipped: steps.filter(([, el]) => el.checked).map(([x]) => x),
+            request_id: crypto.randomUUID()}});
+          toast("已记录人工确认"); reload();
+        } catch (e) { toast(e.message, true); }
+      }}, "确认交付"));
+    return box;
   }
 
   window.viewMainDetail = viewMainDetail;
