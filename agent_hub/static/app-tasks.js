@@ -90,7 +90,7 @@ function viewMainTasks() {
   lead.value = f.lead;
   days.value = f.days;
   const tabs = h("div", {class:"center-tabs"}), body = h("div"), pager = h("div", {class:"row"});
-  const info = h("div", {class:"muted small center-count", "aria-live":"polite"}, "正在汇总任务…");
+  const info = h("div", {class:"muted small center-count", "aria-live":"polite", "data-testid":"center-count", "data-state":"loading"}, "正在汇总任务…");
   let serial = 0, timer, previous = "";
   let restore = history.state?.taskCenter;
   body.addEventListener("click", e => {
@@ -125,6 +125,7 @@ function viewMainTasks() {
         h("button", {"aria-pressed":id === f.tab ? "true" : "false", onclick:()=>{ f.tab=id; load(0); }},
           h("span", {}, title), h("b", {}, data.facets[id]))));
       info.textContent = `当前 ${data.total} 个主任务 · 全库 ${data.counts.records} 条执行 · 执行中与待我处理可重叠`;
+      info.dataset.total = String(data.total);
       const exceptions = data.exceptions.length ? [h("details", {class:"card main-task"},
         h("summary", {class:"warn"}, "全局关联待核对 · " + data.exceptions.length),
         ...data.exceptions.map(e => h("p", {}, h("a", {href:"#/tasks/" + encodeURIComponent(e.task_id)}, e.task_id), " · ", e.reason)))] : [];
@@ -134,7 +135,8 @@ function viewMainTasks() {
       for (const el of body.querySelectorAll("details[data-attempts]")) {
         if (opened.has(el.dataset.attempts)) el.open = true;
       }
-      if (!data.total) body.append(h("p", {class:"card muted"}, "当前筛选下没有主任务"));
+      if (!data.total) body.append(h("p", {class:"card muted", "data-testid":"center-empty"}, "当前筛选下没有主任务"));
+      info.dataset.state = "loaded";  // 巡检脚本按此判断列表已渲染完成
       if (restore) {
         for (const el of body.querySelectorAll("details[data-attempts], details[data-main]"))
           el.open = restore.opened.includes(el.dataset.attempts || el.dataset.main);
@@ -145,7 +147,7 @@ function viewMainTasks() {
         h("span", {}, `第 ${Math.floor(start/limit)+1} 页 · 共 ${data.total} 个主任务`),
         h("button", {disabled:start+limit >= data.total, onclick:()=>load(start+limit)}, "下一页"));
     } catch(e) {
-      if (request === serial) { previous=""; info.textContent = "加载失败，点击刷新重试。"; toast(e.message,true); }
+      if (request === serial) { previous=""; info.textContent = "加载失败，点击刷新重试。"; info.dataset.state = "error"; toast(e.message,true); }
     }
   }
   for (const [key, el] of Object.entries({project,lead,days})) el.addEventListener("change", () => {

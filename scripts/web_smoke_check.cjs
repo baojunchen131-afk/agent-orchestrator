@@ -1,5 +1,7 @@
-// 只读检查一个正在运行的 Hub 网页：逐页打开并核对关键内容，记录脚本错误、失败的静态资源和接口。
-// 不点击会写入的按钮，不派发任务。用法：node scripts/web_smoke_check.cjs [端口，默认 8765]
+// 只读巡检一个正在运行的 Hub 网页：逐页打开并按稳定的 DOM 属性核对，记录脚本错误、失败的资源和接口。
+// 不点击会写入的按钮，不派发任务；派发页只调用只读的预览接口。结束时核对任务目录没有变化。
+// 每项结果为 PASS / FAIL / SKIP（没有可检查的数据时 SKIP 并说明原因），存在 FAIL 时退出码为 1。
+// 用法：node scripts/web_smoke_check.cjs [端口，默认 8765]   环境变量 AGENT_HUB_HOME 指定数据目录（读取 web-token）
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -8,20 +10,34 @@ const path = require("node:path");
 const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const port = Number(process.argv[2] || 8765);
 const home = process.env.AGENT_HUB_HOME || path.join(os.homedir(), ".agent-hub");
+const PAGE_SIZE = 20;  // 与任务中心 viewMainTasks 的 limit 一致
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function taskListing() {
+  const dir = path.join(home, "tasks");
+  if (!fs.existsSync(dir)) return "";
+  return fs.readdirSync(dir).filter((n) => fs.statSync(path.join(dir, n)).isDirectory()).sort().map((name) => {
+    const files = fs.readdirSync(path.join(dir, name)).filter((f) => f.endsWith(".json")).sort();
+    return name + ":" + files.map((f) => f + "@" + fs.statSync(path.join(dir, name, f)).mtimeMs).join(",");
+  }).join("\n");
+}
 
 async function main() {
   const token = fs.readFileSync(path.join(home, "web-token"), "utf8").trim();
   const origin = `http://127.0.0.1:${port}`;
-  const api = async (p) => (await fetch(origin + p, { headers: { Authorization: "Bearer " + token } })).json();
+  const api = async (p) => { const r = await fetch(origin + p, { headers: { Authorization: "Bearer " + token } });
+    const data = await r.json().catch(() => ({})); if (!r.ok) throw new Error(`${r.status} ${p}：${data.error || ""}`); return data; };
+  const before = taskListing();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "hub-smoke-"));
-  const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=9334", `--user-data-dir=${profile}`,
+  const dbg = 9334 + Math.floor(Math.random() * 40);
+  const chrome = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${dbg}`, `--user-data-dir=${profile}`,
     "--no-first-run", "about:blank"], { stdio: "ignore" });
   const results = [], errors = [], failed = [];
+  const record = (name, status, reason = "") => results.push([name, status, reason]);
   try {
     let target;
     for (let i = 0; i < 50 && !target; i++) { await sleep(200);
-      target = await fetch("http://127.0.0.1:9334/json").then((r) => r.json()).then((l) => l.find((t) => t.type === "page")).catch(() => null); }
+      target = await fetch(`http://127.0.0.1:${dbg}/json`).then((r) => r.json()).then((l) => l.find((t) => t.type === "page")).catch(() => null); }
     const ws = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((r) => (ws.onopen = r));
     let id = 0; const pending = new Map();
@@ -34,52 +50,107 @@ async function main() {
       if (d.method === "Network.loadingFailed" && !d.params.canceled) failed.push(`失败 ${d.params.errorText}`); };
     const send = (method, params = {}) => { const n = ++id; ws.send(JSON.stringify({ id: n, method, params }));
       return new Promise((r) => pending.set(n, r)); };
-    const evaluate = async (expr) => (await send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result.result?.value;
+    const evaluate = async (expr) => {
+      const r = await send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+      if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || "页面求值失败");
+      return r.result.result?.value; };
     const waitFor = async (expr, ms = 15000) => { const end = Date.now() + ms;
-      while (Date.now() < end) { if (await evaluate(expr).catch(() => false)) return true; await sleep(250); } return false; };
+      while (Date.now() < end) { if (await evaluate(expr).catch(() => false)) return true; await sleep(200); } return false; };
+    const open = async (hash) => { await send("Page.navigate", { url: `${origin}/${hash}` });
+      await waitFor(`location.hash === ${JSON.stringify(hash)} && document.readyState === "complete"`);
+      await send("Page.reload"); await waitFor(`document.readyState === "complete" && !!document.querySelector("#app")`); };
+    const abnormal = [];  // 页面上出现 undefined / NaN 等异常文本（null 在预算说明中是合法字样，不计）
+    const scan = async (name) => { const hit = await evaluate(`(document.querySelector("#app").innerText.match(/.{0,20}\\b(undefined|NaN)\\b.{0,20}/) || [""])[0]`);
+      if (hit) abnormal.push(`${name}：${hit}`); };
+    const check = async (name, hash, ready, ms) => {
+      await open(hash);
+      const ok = await waitFor(ready, ms);
+      record(name, ok ? "PASS" : "FAIL", ok ? "" : "等待超时：" + ready.replace(/\s+/g, " ").slice(0, 120));
+      await scan(name);
+    };
     await send("Runtime.enable"); await send("Page.enable"); await send("Network.enable");
-    await send("Page.navigate", { url: `${origin}/#token=${token}&r=/overview` }); await sleep(1500);
-    const rows = (await api("/api/main-tasks?scope=all&limit=50")).tasks || [];
-    const main = rows.find((r) => (r.units || []).length) || rows[0];
-    const lead = main && (main.lead_id || main.current_id);
+    await send("Page.navigate", { url: `${origin}/#token=${token}&r=/overview` });
+    await waitFor(`location.hash === "#/overview"`);
     const text = `document.querySelector("#app").innerText`;
-    const pages = [
-      ["总览", "#/overview", `${text}.includes("Kiro")`],
-      ["主任务列表", "#/tasks", `${text}.includes("${main ? main.main_id.slice(-6) : ""}") || document.querySelectorAll(".main-card, .card").length > 2`],
-      ["主任务详情", `#/main/${main?.main_id}`, `${text}.length > 200`],
-      ["时间线", `#/main/${main?.main_id}/timeline`, `${text}.length > 200`],
-      ["交付报告", `#/main/${main?.main_id}/report`, `${text}.includes("交付")`],
-      ["执行详情（历史任务）", `#/tasks/${lead}`, `${text}.includes("${lead}")`],
-      ["原始执行列表", "#/executions", `document.querySelectorAll("tbody tr").length > 0`],
-      ["人工决策入口", "#/decisions", `${text}.includes("待办") || ${text}.includes("决策")`],
-      ["派发页面", "#/new", `[...document.querySelectorAll("select")].some(s => [...s.options].some(o => o.textContent.includes("Kiro")))`],
-      ["配置页面", "#/config", `${text}.includes("保存")`],
-      ["编排规则页面", "#/steering", `${text}.length > 50`],
-    ];
-    for (const [name, hash, check] of pages) {
-      await send("Page.navigate", { url: `${origin}/${hash}` });
-      await sleep(600);
-      await send("Page.reload");  // 原链接刷新
-      results.push([name, (await waitFor(check)) ? "通过" : "失败"]);
+    const loaded = `document.querySelector('[data-testid="center-count"]')?.dataset.state`;
+
+    // 与页面相同的 scope、筛选和分页参数
+    const params = (scope) => new URLSearchParams({ q: "", project: "", lead: "", scope, state: "", offset: 0, limit: PAGE_SIZE });
+    const active = await api("/api/main-tasks?" + params("active"));
+    const archived = await api("/api/main-tasks?" + params("archived"));
+    const main = active.tasks.find((r) => (r.units || []).length) || active.tasks[0];
+    const lead = main && (main.lead_id || main.current_id);
+
+    await check("总览", "#/overview", `${text}.includes("Kiro")`);
+
+    // 任务中心：列表渲染完成后，卡片数量与接口一致；空列表显示空状态
+    await open("#/tasks");
+    if (!(await waitFor(`["loaded", "error"].includes(${loaded})`))) record("任务中心列表", "FAIL", "列表没有完成渲染");
+    else if ((await evaluate(loaded)) === "error") record("任务中心列表", "FAIL", "页面显示加载失败");
+    else {
+      const dom = await evaluate(`({ cards: document.querySelectorAll("details.main-task[data-main]").length,
+        total: document.querySelector('[data-testid="center-count"]').dataset.total,
+        empty: !!document.querySelector('[data-testid="center-empty"]'),
+        ids: [...document.querySelectorAll("details.main-task[data-main]")].map(d => d.dataset.main) })`);
+      const want = active.tasks.map((t) => t.main_id);
+      const ok = dom.cards === want.length && dom.total === String(active.total) && dom.empty === (active.total === 0)
+        && want.every((x, i) => dom.ids[i] === x);
+      record("任务中心列表", ok ? "PASS" : "FAIL", ok ? `${active.total} 个主任务${active.total ? "" : "（空列表）"}`
+        : `页面 ${dom.cards} 张卡片 / 总数 ${dom.total}，接口 ${want.length} / ${active.total}`);
     }
-    await send("Page.navigate", { url: `${origin}/#/tasks` });
-    await waitFor(`document.querySelectorAll("details.main-task").length > 0`);
-    const expanded = await evaluate(`(async () => { const d = [...document.querySelectorAll("details.main-task")].find(x => !x.open);
-      if (!d) return "没有可展开的主任务"; d.querySelector("summary").click();
-      await new Promise(r => setTimeout(r, 800)); return d.open && d.innerText.length > d.querySelector("summary").innerText.length ? "通过" : "失败"; })()`);
-    results.push(["主任务展开子任务", expanded]);
-    const workers = await evaluate(`(() => { location.hash = "#/new"; return true; })()`) && await waitFor(
-      `[...document.querySelectorAll("select")].length >= 3`) && await evaluate(`[...document.querySelectorAll("select")].map(s => [...s.options].map(o => o.textContent).join("/")).join(" | ")`);
-    results.push(["派发页主控与执行者选项", workers && /Kiro/.test(workers) && /DSH|dsh/.test(workers) ? "通过" : "失败"]);
+    // 主任务展开：点击第一个折叠的主任务，内容区应显示其编号
+    const closed = await evaluate(`[...document.querySelectorAll("details.main-task[data-main]")].find(d => !d.open)?.dataset.main || ""`).catch(() => "");
+    if (!closed) record("主任务展开", "SKIP", active.total ? "所有主任务都已展开" : archived.total ? "只有已归档的主任务" : "没有主任务");
+    else {
+      await evaluate(`document.querySelector('details.main-task[data-main="${closed}"] > summary').click(), true`);
+      const ok = await waitFor(`(() => { const d = document.querySelector('details.main-task[data-main="${closed}"]');
+        return d.open && d.querySelector(".main-content").innerText.includes("${closed}"); })()`, 5000);
+      record("主任务展开", ok ? "PASS" : "FAIL", ok ? closed.slice(-6) : "展开后没有显示内容");
+    }
+    // 归档页签：与接口的归档总数一致
+    await evaluate(`[...document.querySelectorAll(".center-tabs button")].find(b => b.textContent.startsWith("已归档"))?.click(), true`);
+    const archivedOk = await waitFor(`${loaded} === "loaded" && document.querySelector('[data-testid="center-count"]').dataset.total === "${archived.total}"
+      && document.querySelectorAll("details.main-task[data-main]").length === ${archived.tasks.length}`);
+    record("已归档列表", archivedOk ? "PASS" : "FAIL", archivedOk ? `${archived.total} 个` : "与接口不一致");
+    // 筛选导致当前列表为空：搜索一个不存在的关键词，应显示空状态而不是报错（只改页面筛选，不写数据）
+    await evaluate(`[...document.querySelectorAll(".center-tabs button")].find(b => b.textContent.startsWith("全部"))?.click(), true`);
+    await evaluate(`(() => { const q = document.querySelector('input[type="search"]'); q.value = "巡检-不存在-${Date.now()}";
+      q.dispatchEvent(new Event("input")); return true; })()`);
+    const emptyOk = await waitFor(`${loaded} === "loaded" && document.querySelector('[data-testid="center-count"]').dataset.total === "0"
+      && !!document.querySelector('[data-testid="center-empty"]') && !document.querySelector("details.main-task[data-main]")`);
+    record("筛选后为空的列表", emptyOk ? "PASS" : "FAIL", emptyOk ? "显示空状态" : "没有显示空状态");
+
+    if (main) {
+      await check("主任务详情", `#/main/${main.main_id}`, `${text}.includes("${main.main_id}") || ${text}.length > 200`);
+      await check("时间线", `#/main/${main.main_id}/timeline`, `${text}.length > 100 && !${text}.includes("加载失败")`);
+      await check("交付报告", `#/main/${main.main_id}/report`, `${text}.includes("交付")`);
+    } else for (const name of ["主任务详情", "时间线", "交付报告"]) record(name, "SKIP", archived.total ? "只有已归档的主任务" : "没有主任务");
+    if (lead) await check("执行详情", `#/tasks/${lead}`, `${text}.includes("${lead}")`);
+    else record("执行详情", "SKIP", "没有执行记录");
+    const executions = (await api("/api/tasks?limit=200")).tasks || [];
+    await check("原始执行列表", "#/executions", executions.length
+      ? `document.querySelectorAll("tbody tr.clickable").length === ${executions.length}`
+      : `[...document.querySelectorAll("tbody td")].some(td => td.textContent === "没有任务")`);
+    await check("人工决策入口", "#/decisions", `${text}.includes("待办") || ${text}.includes("决策")`);
+    await check("派发页面", "#/new", `document.querySelectorAll(".mode-card").length === 3 && !!document.querySelector("#dispatch-template")
+      && [...document.querySelector("#role-controller").options].some(o => o.textContent.includes("Kiro"))
+      && document.querySelector(".dispatch-preview").innerText.trim() !== "" && !document.querySelector(".dispatch-preview").innerText.includes("正在计算")`);
+    await check("配置页面", "#/config", `${text}.includes("保存") && ${text}.includes("任务模板")`);
+    await check("编排规则页面", "#/steering", `${text}.length > 50`);
+    record("页面异常文本", abnormal.length ? "FAIL" : "PASS", abnormal.join("；").slice(0, 300));
+  } catch (e) {
+    record("巡检执行", "FAIL", e.message);
   } finally {
     chrome.kill(); await sleep(300); fs.rmSync(profile, { recursive: true, force: true });
   }
-  for (const r of results) console.log(r.join(" · "));
-  console.log("脚本错误", errors.length ? errors.join("；") : "无");
-  console.log("失败的请求", failed.length ? failed.join("；") : "无");
-  const bad = results.some((r) => r[1] === "失败") || errors.length || failed.length;
-  console.log(bad ? "FAIL" : "PASS");
-  process.exit(bad ? 1 : 0);
+  record("脚本错误", errors.length ? "FAIL" : "PASS", errors.join("；").slice(0, 300));
+  record("失败的请求", failed.length ? "FAIL" : "PASS", failed.join("；").slice(0, 300));
+  record("只读（任务目录未变化）", taskListing() === before ? "PASS" : "FAIL");
+  for (const [name, status, reason] of results) console.log(`${status} ${name}${reason ? " · " + reason : ""}`);
+  const count = (s) => results.filter((r) => r[1] === s).length;
+  console.log(`PASS ${count("PASS")} · FAIL ${count("FAIL")} · SKIP ${count("SKIP")}`);
+  console.log(count("FAIL") ? "FAIL" : "PASS");
+  process.exit(count("FAIL") ? 1 : 0);
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });
