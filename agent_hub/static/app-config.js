@@ -134,7 +134,7 @@ function renderConfig(box, cfg, reload, models) {
     if (!body.kiro_sandbox && f.kiro_sandbox.value &&
         !confirm("关闭系统沙箱后，Kiro 可以用 shell 重定向写到可写范围以外（包括受保护目录）。确定吗？")) return;
     if (!body.protected_roots.length && f.protected_roots.value.length &&
-        !confirm("清空受保护目录后，agent 可以修改 agent-hub 自身和 .kiro 配置。确定吗？")) return;
+        !confirm("清空受保护目录后，agent 可以修改 千机 · AgentPilot 的项目目录和 .kiro 配置。确定吗？")) return;
     if (body.kiro_write_scope === "allowed" && f.kiro_write_scope.value !== "allowed" &&
         !confirm("Kiro 将可以修改所有允许的工作目录，而不只是派发时选的目标目录。确定吗？")) return;
     save.disabled = true;
@@ -164,7 +164,7 @@ function renderConfig(box, cfg, reload, models) {
       "每行一个绝对路径，多个目录按回车换行，不要用逗号分隔。Kiro 可以读取这些目录作为参考，但不能修改；不能和允许的工作目录重叠（包括互为上下级）"),
     field("kiro_write_scope", select("kiro_write_scope", SCOPE_CN)),
     field("protected_roots", h("textarea", { rows: 2, class: "mono" }, lines(f.protected_roots.value)),
-      "每行一个绝对路径。任何 agent 都不能写这些目录，worker 的工作目录也不能在它们里面。默认是 agent-hub 自身和 .kiro 配置，清空表示不保护"),
+      "每行一个绝对路径。任何 agent 都不能写这些目录，worker 的工作目录也不能在它们里面。默认是 千机 · AgentPilot 的项目目录和 .kiro 配置，清空表示不保护"),
     field("allow_workspace_target", (() => {
       const el = h("select", {}, h("option", { value: "false" }, "不允许（推荐）"), h("option", { value: "true" }, "允许（只对 Kiro 主控任务）"));
       el.value = f.allow_workspace_target.value ? "true" : "false";

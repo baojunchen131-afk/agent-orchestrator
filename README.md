@@ -1,4 +1,4 @@
-# agent-orchestrator
+# 千机 · AgentPilot
 
 排障知识库见 [knowledge/](knowledge/README.md)。配置文档：[自动路由](docs/routing.md)、[任务预算](docs/budgets.md)、[临时避让](docs/failover.md)、[集成验收](docs/integration.md)。
 
