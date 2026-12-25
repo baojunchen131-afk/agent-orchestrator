@@ -271,6 +271,43 @@ async def task_create(request, settings):
 
 
 @handler
+async def workspaces(request, settings):
+    """Plan3 B3：千机管理工作区列表与盘点（只读）。"""
+    from ..workspace import managed, registry
+    if request.method == "POST":
+        data = await _json(request)
+        try:
+            entry = await asyncio.to_thread(registry.create, settings, str(data.get("kind", "")), source=data.get("source") or None,
+                                            method="clone" if data.get("source") else "dir", purpose=str(data.get("purpose", "")),
+                                            main_id=data.get("main_id"), name=str(data.get("name", "")))
+        except registry.WorkspaceError as exc:
+            raise hub.HubError(str(exc)) from exc
+        return {"workspace": entry}
+    root = managed.root(settings)
+    return {"root": str(root) if root else None, "kinds": managed.KIND_NAMES,
+            "workspaces": await asyncio.to_thread(registry.listing, settings),
+            "legacy": await asyncio.to_thread(registry.legacy_archives, settings)}
+
+
+@handler
+async def workspace_action(request, settings):
+    """归档、删除原目录、恢复、保留分别是独立操作；删除需要单独确认。"""
+    from ..workspace import registry
+    wid, action = request.path_params["wid"], request.path_params["action"]
+    data = await _json(request)
+    ops = {"archive": lambda: registry.archive(settings, wid, confirm_state=data.get("confirm_state")),
+           "remove": lambda: registry.remove_original(settings, wid, confirmed=data.get("confirmed") is True),
+           "restore": lambda: registry.restore(settings, wid),
+           "keep": lambda: registry.keep(settings, wid, data.get("keep", True) is not False)}
+    if action not in ops:
+        raise hub.HubError("未知操作")
+    try:
+        return {"workspace": await asyncio.to_thread(ops[action])}
+    except registry.WorkspaceError as exc:
+        raise hub.HubError(str(exc)) from exc
+
+
+@handler
 async def respond_group(request, settings):
     """A4：同一主任务的一组事项一次提交。"""
     from .. import intervention
@@ -625,6 +662,8 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/config", config_put, methods=["PUT"]),
         Route("/api/models", models_get),
         Route("/api/dispatch/preview", preview_dispatch, methods=["POST"]),
+        Route("/api/workspaces", workspaces, methods=["GET", "POST"]),
+        Route("/api/workspaces/{wid}/{action}", workspace_action, methods=["POST"]),
         Route("/api/templates", templates_get, methods=["GET"]),
         Route("/api/templates/{template_id}", template_update, methods=["PUT"]),
         Route("/api/preferences", preferences_get, methods=["GET"]),

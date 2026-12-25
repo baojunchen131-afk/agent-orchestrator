@@ -121,6 +121,25 @@ async def schedule_tasks(tasks: list[dict] | None = None, wait_s: int = 30) -> s
 
 
 @mcp.tool()
+def create_workspace(kind: str, source: str = "", purpose: str = "", name: str = "") -> str:
+    """在千机工作根目录下新建独立工作区并登记，返回实际路径。
+
+    kind：development（开发副本）、review（审查副本）、acceptance（验收项目）、temp（临时文件）。
+    source 是 Git 仓库路径时做独立克隆，否则新建空目录。不要在正式 workspace 下自建副本。
+    """
+    from ..workspace import registry
+    try:
+        settings = load_settings()
+        owner = os.environ.get(hub.PARENT_ENV) or None
+        main = hub._safe_meta(hub.task_path(owner, settings)).get("agent_root") or owner if owner else None
+        entry = registry.create(settings, kind, source=source or None, method="clone" if source else "dir",
+                                purpose=purpose, main_id=main, task_id=owner, name=name)
+        return _dump({k: entry[k] for k in ("id", "path", "kind", "method", "source", "main_id", "commit")})
+    except (registry.WorkspaceError, hub.HubError, ConfigError) as exc:
+        return _dump({"error": redact(str(exc))})
+
+
+@mcp.tool()
 def release_worktree(task_id: str) -> str:
     """主控合并后释放已成功子任务的干净工作树，保留分支。"""
     return _safe(hub.release_worktree, task_id)

@@ -47,7 +47,8 @@ def writable_roots(settings, project: Path, scoped: bool = True) -> list[Path]:
     """该主控任务实际可写的目录（与 launch 中沙箱可写范围一致）。scoped 表示受 kiro_write_scope 约束的 Kiro 主控。"""
     if not scoped or settings.kiro_write_scope == "target":
         return [project]
-    return [Path(r).resolve() for r in settings.allowed_roots]
+    roots = [Path(r).resolve() for r in settings.allowed_roots]
+    return roots if any(project.is_relative_to(r) for r in roots) else [*roots, project]
 
 
 def check(settings, project: str | Path, needed=(), scoped: bool = True, *, protected=()) -> dict:

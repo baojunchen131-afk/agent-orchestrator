@@ -57,3 +57,13 @@ def test_invalid_roots_rejected(env, tmp_path, bad, message):
         (work / "sub").mkdir()
     with pytest.raises(config.ConfigError, match=message):
         config.save_config({"agentpilot_root": value})
+
+
+def test_managed_target_writable_with_allowed_scope(env):
+    """第二轮审查 minor：kiro_write_scope=allowed 时，管理目录中的目标自身可写，其余管理目录仍不可写。"""
+    work, pilot = env
+    config.save_config({"agentpilot_root": str(pilot), "kiro_write_scope": "allowed"})
+    s = config.load_settings()
+    (pilot / "development" / "d1").mkdir()
+    r = preflight.check(s, pilot / "development" / "d1", [str(pilot / "development" / "d1" / "x"), str(pilot / "review")])
+    assert r["missing"] == [str(pilot / "review")]

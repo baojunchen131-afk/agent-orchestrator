@@ -47,6 +47,8 @@ def write_task_agent(settings, task_id: str, project_dir: Path, agent_task_id: s
         writable = [str(project_dir)]
     else:
         writable = [str(r) for r in settings.allowed_roots]
+        if not any(Path(project_dir).resolve().is_relative_to(r) for r in settings.allowed_roots):
+            writable.append(str(project_dir))  # 千机管理目录里的目标：只放开目标自身
     write["allowedPaths"] = [f"{p}/**" for p in writable]
     denied = list(write.get("deniedPaths") or [])
     denied_cmds = list(shell.get("deniedCommands") or [])

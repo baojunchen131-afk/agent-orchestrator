@@ -358,6 +358,8 @@ def prepare_files(ctx, deps, rollback) -> None:
         if ((ctx.is_kiro and not ctx.owner_meta.get("sandboxed")) or ctx.protect_bailian) and ctx.settings.kiro_sandbox and sandbox.available():
             # 系统沙箱：shell 重定向、子进程写文件都受限。可写范围和 Kiro 权限配置一致，另加 git 元数据目录
             writable = [ctx.workdir] if ctx.protect_bailian or ctx.settings.kiro_write_scope == "target" else list(ctx.settings.allowed_roots)
+            if not any(ctx.workdir.is_relative_to(r) for r in writable):
+                writable.append(ctx.workdir)  # 千机管理目录里的目标不在 allowed_roots 内：只放开目标自身
             from ..workers import git_dirs_outside
             writable += [Path(d) for d in git_dirs_outside(ctx.workdir)]
             if ctx.stage:

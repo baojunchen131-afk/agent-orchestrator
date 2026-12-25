@@ -7,7 +7,7 @@ function clearTimers() { timers.forEach(clearInterval); timers = []; }
 
 const app = document.getElementById("app");
 // 页面函数定义在后续脚本中，路由表在调用时取值
-const routes = () => ({ main: viewMainDetail, decisions: viewDecisions, overview: viewOverview, tasks: viewMainTasks, executions: viewTasks, mains: viewMainTasks, task: viewTask, new: viewNew, config: viewConfig, steering: viewSteering });
+const routes = () => ({ main: viewMainDetail, decisions: viewDecisions, overview: viewOverview, tasks: viewMainTasks, executions: viewTasks, mains: viewMainTasks, task: viewTask, new: viewNew, config: viewConfig, steering: viewSteering, workspaces: viewWorkspaces });
 
 function route() {
   clearTimers();
