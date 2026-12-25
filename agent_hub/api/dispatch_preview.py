@@ -129,8 +129,8 @@ def preview(settings, args, kwargs, deps) -> dict:
             pass
         roles["reviewer"] = "自动选择" + (f"（预计 {_name(expected)}）" if expected else "")
         review_step = "自动选择裁判独立终审" + (f"（预计 {_name(expected)}）" if expected else "")
-        if expected == "codex" or (routing.available(settings.codex_cmd) and preferred in ("auto", "random", "claude")):
-            uses("裁判", "may")  # 子任务用了百炼时会改由 Codex 审查
+        if expected == "codex" or routing.available(settings.codex_cmd):
+            uses("裁判", "may")  # 自动裁判按实际参与者的模型家族选择，Codex 可用时就可能被选中
     # 测试与限额
     tests, build = [], []
     if workdir:
@@ -156,7 +156,7 @@ def preview(settings, args, kwargs, deps) -> dict:
                      "max_running": settings.max_running, "max_kiro_running": settings.max_kiro_running}
     steps = ([f"{_name(planner)} 只读规划"] if planner else []) + [
         f"{roles['controller']} 主控", worker_step, test_step, review_step, "交付"]
-    if ctx.economy and "codex" in (ctx.worker, preferred, planner):
+    if ctx.economy and usage:
         out["warnings"].append("节省模式下 Codex 使用低推理强度。")
     out.update(roles=roles, steps=steps, tests=len(tests), build=len(build), codex_roles=usage,
                codex="forbidden" if ctx.saver else "must" if "must" in usage.values() else "may" if usage else "none",

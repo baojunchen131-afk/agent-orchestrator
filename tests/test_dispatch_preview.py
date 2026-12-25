@@ -92,6 +92,10 @@ def test_auto_and_random_routes_report_may(client, env):
     assert "随机选择（候选" in p["roles"]["controller"] and p["codex_roles"].get("主控") == "may"
     p = preview(client, body(env, mode="standard"))  # 全部指定 Kiro 与百炼
     assert p["codex"] == "none"
+    p = preview(client, body(env, mode="standard", preferred_worker="dsh", reviewer="auto"))  # 自动裁判可能选 Codex
+    assert p["codex_roles"] == {"裁判": "may"}
+    p = preview(client, body(env, mode="economy", preferred_worker="auto"))
+    assert any("低推理" in w for w in p["warnings"])
 
 
 def test_economy_preview_shows_caps(client, env):
