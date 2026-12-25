@@ -462,6 +462,8 @@ def after_review(review_id: str, settings: Settings) -> dict:
     from . import feedback, main_detail
     kdir = task_path(kiro_id, settings)
     meta = _read_meta(kdir)
+    if meta.get("source") == "external":  # 外部主控自行返工后再请求复审，Hub 不代为续跑
+        return {"autofix_skipped": "外部主控负责返工，修复后请再次请求审查"}
     for _ in range(60):  # 快速裁判可能先于主控写回
         if (kdir / "result.json").exists():
             break

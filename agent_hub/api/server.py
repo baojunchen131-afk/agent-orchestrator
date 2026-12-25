@@ -120,6 +120,83 @@ async def schedule_tasks(tasks: list[dict] | None = None, wait_s: int = 30) -> s
         return _dump({"error": redact(str(exc))})
 
 
+# ---------- Plan3 C1/C2：外部主控 ----------
+_BOUND: dict = {}  # 本 MCP 连接绑定的外部主任务（一个 MCP 服务进程只服务一个客户端）
+
+
+def _external(fn):
+    from ..tasks import external
+    try:
+        return _dump(fn(load_settings(), external))
+    except (external.ExternalError, hub.HubError, ConfigError, ValueError) as exc:
+        return _dump({"error": redact(str(exc))})
+
+
+def _bound(main_id, token):
+    main_id = main_id or _BOUND.get("main_id", "")
+    token = token or (_BOUND.get("token", "") if main_id == _BOUND.get("main_id") else "")
+    if not main_id:
+        raise ValueError("本连接还没有登记外部主任务，请先调用 register_main_task")
+    return main_id, token
+
+
+@mcp.tool()
+def register_main_task(controller: str, session_id: str, prompt: str, cwd: str, acceptance: list[str] | None = None,
+                       token: str = "") -> str:
+    """外部主控（直接在 Kiro / Codex 客户端工作的 Agent）登记主任务。之后本连接派发的子任务、审查都归入该主任务。
+
+    controller：kiro、codex 或 claude-bailian；session_id：外部会话编号（同一会话重复登记返回同一主任务）。
+    首次登记返回 token，请保存；连接断开后重新登记同一会话时传入 token 即可恢复绑定。
+    """
+    def go(settings, external):
+        reply = external.register(settings, controller, session_id, prompt, cwd, acceptance=acceptance, token=token)
+        _BOUND.update(main_id=reply["main_id"], token=reply.get("token") or token)
+        os.environ[hub.PARENT_ENV] = reply["main_id"]  # 后续 delegate_task / schedule_tasks 以它为父任务
+        return reply
+    return _external(go)
+
+
+@mcp.tool()
+def update_main_task(stage: str = "", note: str = "", main_id: str = "", token: str = "") -> str:
+    """更新外部主任务的当前阶段（planning、dispatching、integrating、testing、reviewing、fixing、delivering）与进展说明。"""
+    return _external(lambda s, ext: ext.update(s, *_bound(main_id, token), stage=stage, note=note))
+
+
+@mcp.tool()
+def get_main_task(main_id: str = "") -> str:
+    """查询主任务的聚合状态：子任务、审查、待办与交付结论。"""
+    from .. import main_detail
+
+    def go(settings, external):
+        mid = main_id or _BOUND.get("main_id", "")
+        row = main_detail.find(settings, mid)
+        return {k: row.get(k) for k in ("main_id", "state", "delivery", "progress", "needs_attention", "current_id", "review_id")} | {
+            "units": [{k: u.get(k) for k in ("unit_id", "task_id", "status", "done", "title")} for u in row.get("units", [])]}
+    return _external(go)
+
+
+@mcp.tool()
+def request_review(main_id: str = "", token: str = "") -> str:
+    """外部主控请求正式独立审查（claude-bailian 只读裁判，记录 review_of、结构化结论和代码摘要）。
+
+    审查不通过时 Hub 不代为续跑：外部主控按 get_task(review_id) 的 issues 返工后再次请求审查；代码变化后旧结论失效。
+    """
+    return _external(lambda s, ext: ext.request_review(s, *_bound(main_id, token), hub.start_review))
+
+
+@mcp.tool()
+def complete_main_task(summary: str, main_id: str = "", token: str = "") -> str:
+    """外部主控声明主任务完成。交付结论仍由测试与独立审查判定，声明完成不等于验收通过。"""
+    return _external(lambda s, ext: ext.finish(s, *_bound(main_id, token), status="succeeded", summary=summary,
+                                               review=(hub.start_review, hub.review_stale)))
+
+
+@mcp.tool()
+def fail_main_task(error: str, main_id: str = "", token: str = "") -> str:
+    """外部主控声明主任务失败，并写明原因。"""
+    return _external(lambda s, ext: ext.finish(s, *_bound(main_id, token), status="failed", error=error))
+
+
 @mcp.tool()
 def create_workspace(kind: str, source: str = "", purpose: str = "", name: str = "") -> str:
     """在千机工作根目录下新建独立工作区并登记，返回实际路径。
