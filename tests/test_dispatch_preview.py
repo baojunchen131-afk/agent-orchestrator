@@ -250,3 +250,11 @@ def test_auto_reviewer_respects_family_rule(client, env):
 def test_random_lead_excludes_named_reviewer(client, env):
     p = preview(client, body(env, mode="standard", worker="random", preferred_worker="kiro", reviewer="codex"))
     assert "Codex" not in p["roles"]["controller"] and "主控" not in p["codex_roles"]
+
+
+def test_random_lead_candidates_use_dispatch_rule(client, env):
+    """随机主控候选与 dispatch.route_eligible 一致：规划者为 Codex、裁判自动时，百炼主控没有可用裁判，实际不会被选中。"""
+    p = preview(client, body(env, mode="standard", worker="random", planner="codex", reviewer="auto", preferred_worker="kiro"))
+    assert "随机选择（候选" in p["roles"]["controller"] and "claude-bailian" not in p["roles"]["controller"], p["roles"]
+    p = preview(client, body(env, mode="standard", worker="random", planner="none", reviewer="auto", preferred_worker="kiro"))
+    assert "claude-bailian" in p["roles"]["controller"]  # 不规划、自动裁判时三种主控都可选

@@ -262,6 +262,35 @@ def freeze_acceptance(ctx: DispatchContext, deps) -> None:
         ctx.frozen = ctx.stage.get("acceptance")
 
 
+def route_eligible(ctx: DispatchContext, candidate: str) -> bool:
+    """自动 / 随机路由的候选是否可用：主控不能与指定裁判相同，且必须还有不同家族的裁判（禁止自审）。
+
+    select_worker 与派发预览共用这条规则。
+    """
+    if ctx.settings.review_mode == "off":
+        return True
+    if ctx.controller:
+        if candidate == ctx.reviewer:
+            return False
+        if ctx.planner == "none" and ctx.reviewer == "auto":
+            return True
+        try:
+            chosen = _choose_planner(ctx.planner, ctx.reviewer, ctx.settings) if ctx.planner != "none" else None
+            participants = []
+            if chosen and ctx.preferred_worker not in ("auto", "random"):
+                participants.append({"worker": ctx.preferred_worker, "model": getattr(ctx.settings, ctx.preferred_worker + "_model", "")})
+            routing.reviewer({"worker": candidate, "model": getattr(ctx.settings, candidate + "_model", ""),
+                              "planner": chosen, "reviewer": ctx.reviewer}, ctx.settings, participants)
+        except (ValueError, HubError):
+            return False
+    elif ctx.owner_meta.get("planner"):
+        try:
+            routing.reviewer(ctx.owner_meta, ctx.settings, [{"worker": candidate, "model": getattr(ctx.settings, candidate + "_model", "")}])
+        except ValueError:
+            return False
+    return True
+
+
 def select_worker(ctx: DispatchContext, deps) -> None:
     """继承主控指定的执行者，按 auto / random 路由，去掉 -lead 后缀。"""
     ctx.execution_name = "kiro-worker" if ctx.preferred_worker == "kiro" else ctx.preferred_worker
@@ -284,30 +313,7 @@ def select_worker(ctx: DispatchContext, deps) -> None:
                 denied_worker = prior_worker["worker"]
 
         def eligible(candidate):
-            if candidate == denied_worker:
-                return False
-            if ctx.settings.review_mode == "off":
-                return True
-            if ctx.controller:
-                if candidate == ctx.reviewer:
-                    return False
-                if ctx.planner == "none" and ctx.reviewer == "auto":
-                    return True
-                try:
-                    chosen = _choose_planner(ctx.planner, ctx.reviewer, ctx.settings) if ctx.planner != "none" else None
-                    participants = []
-                    if chosen and ctx.preferred_worker not in ("auto", "random"):
-                        participants.append({"worker": ctx.preferred_worker, "model": getattr(ctx.settings, ctx.preferred_worker + "_model", "")})
-                    routing.reviewer({"worker": candidate, "model": getattr(ctx.settings, candidate + "_model", ""),
-                                      "planner": chosen, "reviewer": ctx.reviewer}, ctx.settings, participants)
-                except (ValueError, HubError):
-                    return False
-            elif ctx.owner_meta.get("planner"):
-                try:
-                    routing.reviewer(ctx.owner_meta, ctx.settings, [{"worker": candidate, "model": getattr(ctx.settings, candidate + "_model", "")}])
-                except ValueError:
-                    return False
-            return True
+            return candidate != denied_worker and route_eligible(ctx, candidate)
         try:
             ctx.worker, ctx.reason = routing.choose(ctx.prompt, ctx.settings, ctx.controller, resolve_cwd(ctx.cwd, ctx.settings), ctx.owner_meta,
                                             randomize=ctx.worker == "random", eligible=eligible)

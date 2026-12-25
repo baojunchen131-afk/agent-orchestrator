@@ -95,8 +95,8 @@ def preview(settings, args, kwargs, deps) -> dict:
     # 主控
     if requested["controller"] == "random" and workdir:
         pool = _pool(settings, [ctx.prompt], True, workdir, True)
-        if settings.review_mode != "off":  # 与 dispatch.select_worker 一致：主控不能与指定的裁判相同
-            pool = [w for w in pool if w != ctx.reviewer]
+        # 与 dispatch.select_worker 共用候选规则：不能与裁判相同，且要留有不同家族的裁判
+        pool = [w for w in pool if dispatch.route_eligible(ctx, w)]
         roles["controller"] = f"随机选择（{candidates(pool)}）"
         if "codex" in pool:
             uses("主控", "must" if pool == ["codex"] else "may", "随机选择主控的候选包含 Codex")
