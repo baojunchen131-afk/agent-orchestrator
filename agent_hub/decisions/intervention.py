@@ -242,7 +242,8 @@ def _link_previous(items, active):
                 resume_id=item.get("resume_id"), reused=item.get("response") == "reuse", scope=_scope(item))
     confirmed = [{"question": i["question"][:120], "answer": i.get("answer", "")}
                  for k, i in items.items() if k not in active and i.get("state") == "dispatched"
-                 and i.get("response") in ("accept", "choose", "answer", "reuse", "redispatch")][-5:]
+                 and i.get("response") in ("accept", "choose", "answer", "reuse", "redispatch")
+                 and (i.get("action") in ("user", "approval") or i.get("blocker"))][-5:]  # 旧版汇报碎片不列入
     for key in active:
         item = items[key]
         if confirmed and item["state"] in OPEN:
