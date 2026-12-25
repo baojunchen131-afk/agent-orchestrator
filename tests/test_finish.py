@@ -142,3 +142,29 @@ def test_result_records_phase_timing(tmp_path):
     t = result["timing"]
     assert t["runner_started_at"] <= t["worker_started_at"] < t["worker_exited_at"] <= result["finished_at"]
     assert t["worker_exited_at"] - t["worker_started_at"] >= 0.3
+
+
+def test_change_delivery_failure_does_not_rewrite_result(tmp_path, monkeypatch):
+    """Plan3 C7：追加需求续接失败时不改写已发布的 result.json，失败单独记入 deliveries.json，主任务上可见。"""
+    from types import SimpleNamespace
+    from agent_hub import changes, main_tasks
+    monkeypatch.setattr(runner, "_finish_children", lambda d: {})
+    folder = _task(tmp_path, role="lead", main_id=LEAD, created_at=1)
+    pending = tmp_path / "home" / "changes" / LEAD / "changes.json"
+    pending.parent.mkdir(parents=True)
+    pending.write_text("{}")
+    monkeypatch.setattr(changes, "queued", lambda path: path == pending)
+    snapshots = []
+
+    def broken(s, main, tid):
+        snapshots.append((folder / "result.json").read_bytes())
+        raise ValueError("变更记录损坏（注入）")
+    monkeypatch.setattr(changes, "deliver", broken)
+    runner.run(folder)
+    assert (folder / "result.json").read_bytes() == snapshots[0]  # 已发布结果保持不变
+    events = json.loads((folder / "deliveries.json").read_text())
+    assert events[-1]["kind"] == "change" and "注入" in events[-1]["error"]
+    row, = main_tasks.rebuild(SimpleNamespace(home=tmp_path / "home"))["tasks"]
+    assert "注入" in row["delivery_error"] and row["state"] != "completed"
+    finish.record_delivery(folder, "change", "第二次失败")  # 重复投递失败只追加记录
+    assert len(json.loads((folder / "deliveries.json").read_text())) == 2

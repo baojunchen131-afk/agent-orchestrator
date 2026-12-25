@@ -276,6 +276,13 @@ def _project(root, metas, results, errors, archived, search, *, center=False):
             _center(rows[-1], metas, results)
             if (root.parent / "manual" / (main + ".json")).is_file():
                 rows[-1].update(manual=True, state="unverified", error="人工接管中")
+            deliveries = root / rows[-1]["current_id"] / "deliveries.json"
+            if deliveries.is_file():  # C7：发布后的投递失败单独记录，展示在主任务上
+                try:
+                    rows[-1]["delivery_error"] = json.loads(deliveries.read_text(encoding="utf-8"))[-1]["error"]
+                    rows[-1]["error"] = rows[-1]["error"] or rows[-1]["delivery_error"]
+                except (OSError, ValueError, IndexError, KeyError):
+                    pass
             accepted = root.parent / "manual-acceptance" / (main + ".json")
             if rows[-1]["state"] in ("unverified", "succeeded") and accepted.is_file():
                 # C5：人工补验收只对当时的当前执行有效；与自动验收通过分开标记

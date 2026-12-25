@@ -308,6 +308,20 @@ def publish(ctx, deps) -> None:
     deps.write_result(ctx.task_dir, ctx.result)
 
 
+def record_delivery(task_dir, kind: str, error: str) -> None:
+    """发布后的投递结果（追加需求续接等）单独追加记录，不改写已发布的执行结果。"""
+    import json
+    import time
+    from agent_hub.infrastructure.storage import atomic_write
+    path = task_dir / "deliveries.json"
+    try:
+        events = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        events = []
+    events.append({"at": time.time(), "kind": kind, "error": error[:1000]})
+    atomic_write(path, json.dumps(events[-50:], ensure_ascii=False, indent=2))
+
+
 def deliver(ctx, deps) -> None:
     """结果发布后投递追加需求和人工决定。"""
     if ctx.next_change:
@@ -317,9 +331,9 @@ def deliver(ctx, deps) -> None:
         try:
             amendments.deliver(replace(load_settings(), home=ctx.task_dir.parent.parent), ctx.main, ctx.task_dir.name)
         except (ValueError, OSError, KeyError, HubError) as exc:
-            # 结果发布后变更文件仍可能损坏，继续处理待投递的人工决定。
-            ctx.result["review_skipped"] = f"追加需求续接失败，请核对变更记录：{exc}"
-            deps.write_result(ctx.task_dir, ctx.result)
+            # C7：result.json 已发布，不再改写；续接失败单独记入 deliveries.json，变更仍保持待投递，可在页面重投。
+            # 继续处理待投递的人工决定。
+            record_delivery(ctx.task_dir, "change", f"追加需求续接失败，请核对变更记录后重投：{exc}")
     ctx.main = ctx.meta.get("main_id")
     if ctx.main and (ctx.task_dir.parent.parent / "decisions" / (ctx.main + ".json")).exists():
         from agent_hub import intervention
