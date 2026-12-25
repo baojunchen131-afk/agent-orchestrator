@@ -28,11 +28,11 @@ async function viewConfig() {
   const templateBox = h("div");  // 模板配置区域
   app.append(pageHead("配置", "保存后立即生效，已经在运行的任务不受影响。"), box, templateBox, memory);
   if (typeof pcView === "function") app.append(pcView());  // 成本策略独立加载与保存，不随上方配置重绘
-  const load = async () => {
+  const load = async (refreshModels = false) => {
     try {
       const [cfg, models, templates] = await Promise.all([
         api("/api/config"),
-        api("/api/models").catch((e) => ({ claude: { choices: [] }, kiro: { choices: [], error: e.message }, dsh: { choices: [], error: e.message }, workbuddy: { choices: [], error: e.message } })),
+        api(refreshModels ? "/api/models?refresh=1" : "/api/models").catch((e) => ({ claude: { choices: [] }, kiro: { choices: [], error: e.message }, dsh: { choices: [], error: e.message }, workbuddy: { choices: [], error: e.message } })),
         api("/api/templates").catch(() => ({ templates: {} })),
       ]);
       renderConfig(box, cfg, load, models);
@@ -54,6 +54,30 @@ function modelSelect(current, info, defaultLabel) {
   return sel;
 }
 
+function kiroPicker(current, info, connectionChanged) {
+  const label = "默认（Kiro 设置中的默认模型）";
+  const select = modelSelect(current, info, label);
+  const describe = (data) => data.error || (data.choices?.length
+    ? `可选 ${data.choices.length} 项，括号内为计费倍率` : "未获取到可选模型，请检查 Kiro 登录和代理");
+  const status = h("span", {role:"status"}, describe(info));
+  const refresh = h("button", {type:"button", class:"link", onclick:async () => {
+    if (connectionChanged()) return toast("请先保存代理或命令，保存后会自动刷新模型列表", true);
+    refresh.disabled = true;
+    status.textContent = "正在读取 Kiro 模型…";
+    try {
+      const {kiro} = await api("/api/models?refresh=1");
+      if (!kiro || kiro.error || !kiro.choices?.length) throw new Error(describe(kiro || {}));
+      const currentValue = select.value;
+      const next = modelSelect(currentValue, kiro, label);
+      select.replaceChildren(...next.children);
+      select.value = currentValue;
+      status.textContent = describe(kiro);
+    } catch (e) { status.textContent = e.message + "，已保留原列表"; }
+    finally { refresh.disabled = false; }
+  }}, "刷新模型列表");
+  return {select, hint:h("div", {}, status, "　", refresh)};
+}
+
 const REVIEW_CN = { changed: "有代码改动时审查（推荐）", off: "关闭" };
 const VERDICT_CN = { pass: "审查通过", fail: "审查未通过", unknown: "审查结论不明" };
 const SCOPE_CN = { target: "只能写目标项目目录（推荐）", allowed: "可以写所有允许的工作目录" };
@@ -66,7 +90,7 @@ function renderConfig(box, cfg, reload, models) {
     const reset = f[name].source === "config_file"
       ? h("button", { class: "link", title: "删除网页上的覆盖，恢复到环境变量或默认值", onclick: async (ev) => {
           ev.preventDefault();
-          try { await api("/api/config", { method: "PUT", body: { [name]: null } }); toast("已恢复默认"); reload(); } catch (e) { toast(e.message, true); }
+          try { await api("/api/config", { method: "PUT", body: { [name]: null } }); toast("已恢复默认"); reload(name === "kiro_proxy" || name === "kiro_cmd"); } catch (e) { toast(e.message, true); }
         } }, "恢复默认") : null;
     return h("div", { class: "field" },
       h("div", { class: "field-head" }, h("label", {}, f[name].label), h("span", { class: `src src-${f[name].source}` }, SRC_CN[f[name].source]), reset),
@@ -114,7 +138,7 @@ function renderConfig(box, cfg, reload, models) {
     if (body.kiro_write_scope === "allowed" && f.kiro_write_scope.value !== "allowed" &&
         !confirm("Kiro 将可以修改所有允许的工作目录，而不只是派发时选的目标目录。确定吗？")) return;
     save.disabled = true;
-    try { await api("/api/config", { method: "PUT", body }); toast("已保存，立即生效"); reload(); }
+    try { await api("/api/config", { method: "PUT", body }); toast("已保存，立即生效"); reload(body.kiro_proxy !== (f.kiro_proxy.value || "") || body.kiro_cmd !== f.kiro_cmd.value); }
     catch (e) { toast(e.message, true); save.disabled = false; }
   } }, "保存配置");
 
@@ -156,14 +180,15 @@ function renderConfig(box, cfg, reload, models) {
   inputs.kiro_write_scope.addEventListener("change", updatePreview);
   updatePreview();
 
+  const picker = kiroPicker(f.kiro_model.value, models.kiro, () =>
+    inputs.kiro_proxy.value.trim() !== (f.kiro_proxy.value || "") || inputs.kiro_cmd.value !== f.kiro_cmd.value);
   const kiroSection = section("Kiro 主控", "主控并发上限由 Kiro、Codex 和百炼共享",
     h("div", { class: "cols" },
-      field("kiro_model", modelSelect(f.kiro_model.value, models.kiro, "默认（Kiro 设置中的默认模型）"),
-        models.kiro.error || "括号里是计费倍率"),
+      field("kiro_model", picker.select, picker.hint),
       field("max_kiro_running", h("input", { type: "number", min: 1, max: 8, value: f.max_kiro_running.value }))),
     h("div", { class: "cols" },
       field("kiro_proxy", h("input", { class: "mono", value: f.kiro_proxy.value || "", placeholder: "http://127.0.0.1:7897" }),
-        "只给 Kiro 使用（启动 Kiro 任务、读取模型列表）。不走代理时 Kiro 不提供 Claude、GPT 模型。dsh 和 WorkBuddy 始终直连"),
+        "仅用于 Kiro。保存代理后自动刷新可选列表，保留当前模型。若要切换，请从上方选择模型并保存。"),
       field("kiro_cmd", h("input", { class: "mono", value: f.kiro_cmd.value }))));
 
   const workerSection = section("Worker", null,

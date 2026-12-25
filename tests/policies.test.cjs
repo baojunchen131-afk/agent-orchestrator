@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(dir, "policies.js"), "utf8");
 
 function h(tag, attrs, ...children) {
   const el = { tag, className: "", attrs: {}, listeners: {}, value: "", disabled: false, children: [],
-    append(...n) { this.children.push(...n); }, replaceChildren(...n) { this.children = n.flat(Infinity).filter((c) => c != null && c !== false); } };
+    append(...n) { this.children.push(...n); }, replaceChildren(...n) { this.children = n.map(c => c == null ? String(c) : c); } };
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === undefined || v === null || v === false) continue;
     if (k === "class") el.className = v;
@@ -214,4 +214,33 @@ test("页面接入：index.html 引入、app.js 嵌入配置页", () => {
   const html = fs.readFileSync(path.join(dir, "index.html"), "utf8");
   assert.ok(html.indexOf("policies.js") < html.indexOf("app.js") && html.includes("policies.css"));
   assert.match(require("./app_source.cjs").appSource(), /app\.append\(pcView\(\)\)/);
+});
+
+test("自动路由和预算无警告时不显示 null 文本", async () => {
+  const { ctx } = boot(() => ({value:{},revision:"absent"}));
+  const panels = ["routing", "budgets"].map(name => ctx.pcPanel(name));
+  await tick();
+  for (const panel of panels) {
+    assert.match(text(panel), /使用内置/);
+    assert.ok(!panel.children.includes("null"));
+  }
+});
+
+test("Kiro 手动刷新绕过缓存，保留选择和失败前的列表", async () => {
+  const { ctx, calls } = boot(() => calls.length === 1
+    ? {kiro:{choices:["glm-5","gpt-test"]}} : {kiro:{error:"读取失败"}});
+  vm.runInNewContext(fs.readFileSync(path.join(dir, "app-config.js"), "utf8"), ctx);
+  let dirty = true;
+  const picker = ctx.kiroPicker("glm-5", {choices:["glm-5"]}, () => dirty);
+  const refresh = button(picker.hint, "刷新模型列表");
+  await refresh.listeners.click();
+  assert.equal(calls.length, 0);
+  dirty = false;
+  await refresh.listeners.click();
+  assert.equal(calls[0].url, "/api/models?refresh=1");
+  assert.equal(picker.select.value, "glm-5");
+  assert.match(text(picker.select), /gpt-test/);
+  await refresh.listeners.click();
+  assert.match(text(picker.select), /gpt-test/);
+  assert.match(picker.hint.children[0].textContent, /读取失败/);
 });
