@@ -179,6 +179,8 @@ async function main() {
       await step("页面无异常文本与横向溢出", async () => {
         await expect(`!/\\b(null|undefined|NaN)\\b/.test(txt())`, "异常文本");
         await expect(`document.documentElement.scrollWidth <= innerWidth + 1`, "横向溢出");
+        await expect(`document.title === "千机 · AgentPilot" && $("header h1").textContent === "千机 · AgentPilot"`, "品牌名称");
+        await expect(`[...document.querySelectorAll("nav a")].every(a => { const r = a.getBoundingClientRect(); return r.right <= innerWidth + 1 && r.left >= 0; })`, "导航完整可见");
       });
       await step("流程预览与最终提交参数一致，后端记录与预览相同", async () => {
         await open();

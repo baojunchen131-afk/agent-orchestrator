@@ -223,9 +223,11 @@ pre.evidence { margin-top: 6px; max-height: 180px; font-size: 12px; }
   .center-tabs b { font-size: 16px; margin-top: 0; }
 }
 @media (max-width: 650px) {
-  header { gap: 12px; padding: 0 12px; }
+  /* 品牌名较长：窄屏下品牌与导航分两行，导航整行显示并可横向滚动 */
+  header { flex-wrap: wrap; height: auto; gap: 4px 12px; padding: 8px 12px; }
   header h1 { flex-shrink: 0; }
-  nav { overflow-x: auto; white-space: nowrap; }
+  nav { width: 100%; overflow-x: auto; white-space: nowrap; }
+  nav a { padding: 6px 10px; }
   main { padding: 18px 12px 48px; }
   .center-tools { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .main-task > summary, .main-content { padding: 12px; }
