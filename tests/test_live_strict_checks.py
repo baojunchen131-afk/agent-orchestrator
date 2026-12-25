@@ -163,3 +163,15 @@ def test_cli_exit_codes(tmp_path):
         done = subprocess.run([sys.executable, str(script), "--evidence", str(path)], capture_output=True, text=True,
                               cwd=script.parents[1])
         assert done.returncode == code, (name, done.stdout[-500:], done.stderr[-500:])
+
+
+def test_empty_delivery_may_be_redone():
+    """KB-041：成功但交付为空的指标可以按原编号重做；有产出的成功指标被重派仍判失败。"""
+    facts = good()
+    first = facts["workers"][1]
+    first["changed_files"] = []
+    facts["workers"].append({**copy.deepcopy(first), "task_id": "20261224-100900-kiro-redo02", "created_at": 500,
+                             "retry_of": first["task_id"], "changed_files": ["refunds.py"], "cwd": f"{PROJECT}/.agent-hub-worktrees/redo02"})
+    assert failed(facts) == set()
+    first["changed_files"] = ["refunds.py"]
+    assert any("六项指标" in n for n in failed(facts))

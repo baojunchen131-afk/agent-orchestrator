@@ -66,7 +66,7 @@ def _check(repo, child: bytes, main: bytes | None, name="sales.py"):
         workspace.verify_integration(root, folder, tree)
         return True
     except ValueError as exc:
-        assert f"{name} 尚未整合到主工作区" in str(exc)
+        assert name in str(exc) and "尚未整合到主工作区" in str(exc)
         return False
 
 
@@ -138,3 +138,14 @@ def test_no_full_read_when_sizes_rule_out_tolerance(repo, monkeypatch):
 def test_eof_requires_known_text(repo, name, data, ok):
     assert _check(repo, data, data[:-1], name) is ok
     assert _check(repo, data, data, name)
+
+
+def test_all_unintegrated_files_listed_at_once(repo):
+    """Plan3：一次列出全部未整合文件（真实验收中第一个文件掩盖了后面的说明文件）。"""
+    root, tree, folder = repo
+    (tree / "max_sale.py").write_text("x = 1\n")
+    (root / "max_sale.py").write_text("x = 2\n")
+    (tree / "max_sale_notes.md").write_text("notes\n")
+    with pytest.raises(ValueError) as err:
+        workspace.verify_integration(root, folder, tree)
+    assert "max_sale.py" in str(err.value) and "max_sale_notes.md" in str(err.value)

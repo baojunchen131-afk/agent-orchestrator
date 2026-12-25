@@ -156,6 +156,7 @@ def verify_integration(root: Path, directory: Path, path: Path) -> None:
     if released:
         return
     changes = git(path, "status", "--porcelain=v1", "--no-renames", "--untracked-files=all", "-z")
+    pending = []  # Plan3：一次列出全部未整合的文件，避免逐轮只看到第一个
     for entry in changes.split("\0"):
         if not entry:
             continue
@@ -165,4 +166,6 @@ def verify_integration(root: Path, directory: Path, path: Path) -> None:
         if xy != "??" and " " not in xy:
             raise ValueError(f"{name} 有冲突或不同的暂存与工作区版本，请先核对")
         if not _integrated(path / name, root / name):
-            raise ValueError(f"{name} 尚未整合到主工作区")
+            pending.append(name)
+    if pending:
+        raise ValueError(f"{'、'.join(pending[:20])}{' 等' if len(pending) > 20 else ''} 尚未整合到主工作区")

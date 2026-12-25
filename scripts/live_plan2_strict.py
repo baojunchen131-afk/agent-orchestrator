@@ -95,8 +95,11 @@ def evaluate(facts: dict) -> list[tuple[str, bool, object]]:
     def metric_ok(runs):
         # 未被阻断的指标只能执行一次；被指出成果未整合的指标可以按原编号重做，最新一次必须成功
         latest = runs[-1]
-        retries_ok = all(r.get("retry_of") in blocked_ids or r is runs[0] for r in runs)
-        return latest.get("status") == "succeeded" and (len(runs) == 1 or (retries_ok and runs[0]["task_id"] in blocked_ids))
+        # 被重做的执行必须有正当理由：被判未整合，或成功但交付为空（KB-041）
+        empty = {r["task_id"] for r in runs if r.get("status") == "succeeded" and r.get("changed_files") == []}
+        justified = blocked_ids | empty
+        retries_ok = all(r is runs[0] or r.get("retry_of") in justified for r in runs)
+        return latest.get("status") == "succeeded" and (len(runs) == 1 or (retries_ok and runs[0]["task_id"] in justified))
     add("六项指标各派发一次且成功（仅被阻断的指标可按原编号重做）", set(by_kind) == set(base.METRICS) and all(
         metric_ok(sorted(v, key=lambda w: w.get("created_at") or 0)) for v in by_kind.values()),
         {k: [(w["task_id"][-6:], w.get("status"), (w.get("retry_of") or "")[-6:]) for w in v] for k, v in by_kind.items()})
@@ -197,7 +200,7 @@ def collect(settings, project: Path, main: str) -> dict:
             kind = "export" if "export.py" in meta.get("prompt", "")[:300] else base._metric_of(meta)
             cwd = meta.get("cwd")
             item.update(kind=kind, isolated=bool(meta.get("isolated_child")), cwd=cwd, timing=result.get("timing"),
-                        retry_of=meta.get("retry_of"),
+                        retry_of=meta.get("retry_of"), changed_files=result.get("changed_files"),
                         resumes=result.get("resumes") or [], worktree_registered=cwd in worktrees,
                         branch_exists=f"agent/{folder.name}" in branches)
             workers.append(item)

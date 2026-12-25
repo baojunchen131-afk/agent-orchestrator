@@ -47,6 +47,7 @@
 | [KB-039](entries/KB-039-managed-workspaces.md) | 临时副本散落在正式 workspace，清理只能靠前缀 | 已确认 | 已修复 | 工作区, agentpilot_root, 归档 |
 | [KB-040](entries/KB-040-external-controller.md) | 外部主控派发的 Worker 没有主任务，审查是普通 Worker | 已确认 | 已修复 | 外部主控, MCP, 结构化审查 |
 | [KB-041](entries/KB-041-empty-success-child.md) | 隔离子任务成功但无产出，无法按原编号重做 | 已确认 | 已修复 | retry_of, 空交付 |
+| [KB-042](entries/KB-042-first-unintegrated-file-masks-rest.md) | 未整合提示只列第一个文件 | 已确认 | 已修复 | 尚未整合, verify_integration |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 
