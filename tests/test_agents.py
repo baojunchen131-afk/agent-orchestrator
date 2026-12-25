@@ -44,7 +44,7 @@ def test_registry_matches_existing_roles():
     assert agents.names() == workers.WORKERS
     assert _with("planner") == set(stages.PLANNERS)
     assert _with("worker") == set(workers.SUB_WORKERS)
-    controllers = next(t for t in _literal_tuples(web, "task_create") if "claude-bailian" in t)
+    controllers = next(t for t in _literal_tuples(web, "_dispatch_args") if "claude-bailian" in t)
     assert _with("lead") == {aliases for aliases in controllers if aliases in workers.WORKERS}
     candidates = next(t for t in _literal_tuples(routing, "reviewer") if set(t) <= set(workers.WORKERS) and len(t) > 1)
     assert _with("reviewer") == set(candidates)

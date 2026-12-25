@@ -369,10 +369,12 @@ def test_saver_inheritance_on_continue(client, env, monkeypatch):
 
 def test_templates_and_preference_endpoints(client, env):
     templates = "/api/templates"
-    assert len(client.get(templates).json()["templates"]) == 6
-    url = templates + "/daily-coding"
+    assert len(client.get(templates).json()["templates"]) == 9
+    url = templates + "/code-review"
     assert client.put(url,json={"preferred_worker":"dsh"}).status_code == 200
-    assert client.get(templates).json()["templates"]["daily-coding"]["preferred_worker"] == "dsh"
+    assert client.get(templates).json()["templates"]["code-review"]["preferred_worker"] == "dsh"
+    bad = client.put(templates + "/daily-coding", json={"preferred_worker": "dsh"})  # 极致省额模板锁定 Kiro 执行
+    assert bad.status_code == 400 and "极致省额" in bad.json()["error"]
     prefs = "/api/preferences"
     body = dict(question="保留历史记录吗",answer="保留",scope="project",project=str(env))
     item = client.post(prefs,json=body).json()["entry"]

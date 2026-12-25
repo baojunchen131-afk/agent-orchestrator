@@ -185,6 +185,23 @@ def _inherited_acceptance(continue_info: dict, settings: Settings, deps) -> dict
     return new
 
 
+def _check_template(ctx: DispatchContext) -> None:
+    """模板只预填配置：新派发时提交的角色和执行模式必须与模板一致，否则按自定义派发，统计不归入模板。"""
+    from ..template_stats import dispatch_fields, load_templates
+    templates = load_templates(ctx.settings.home)
+    if ctx.source != "web" or not isinstance(ctx.template, str) or ctx.template not in templates:
+        raise InvalidRequest("无效的任务模板")
+    if ctx.stage or ctx.continue_info:
+        return  # 规划阶段的内部派发与续跑沿用原任务的模板
+    want = dispatch_fields(templates[ctx.template])
+    got = {"worker": ctx.worker, "preferred_worker": ctx.preferred_worker, "reviewer": ctx.reviewer,
+           "planner": ctx.planner, "economy": ctx.economy, "saver": ctx.saver}
+    diff = [k for k in want if got[k] != want[k]]
+    if diff:
+        raise InvalidRequest(f"提交的配置与模板「{templates[ctx.template]['name']}」不一致（{'、'.join(diff)}），"
+                             "请恢复模板配置或改为自定义")
+
+
 def normalize(ctx: DispatchContext) -> None:
     """别名、类型和取值校验，极致省额锁定，执行模式后缀，规划与验收清单的入口限制。"""
     if not all(isinstance(x, str) for x in (ctx.worker, ctx.reviewer, ctx.preferred_worker, ctx.planner)):
@@ -200,9 +217,7 @@ def normalize(ctx: DispatchContext) -> None:
             ctx.source != "web" or ctx.worker not in stages.PLANNERS or ctx.planner != "none")):
         raise InvalidRequest("规划阶段参数只供 Hub 内部使用")
     if ctx.template is not None:
-        from ..template_stats import TEMPLATES
-        if ctx.source != "web" or not isinstance(ctx.template, str) or ctx.template not in TEMPLATES:
-            raise InvalidRequest("无效的任务模板")
+        _check_template(ctx)
     if type(ctx.timeout_retries) is not int or not 0 <= ctx.timeout_retries <= 2:
         raise InvalidRequest("超时恢复次数必须是 0、1 或 2")
     ctx.requested = ctx.worker

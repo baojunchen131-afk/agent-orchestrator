@@ -222,9 +222,15 @@ async def task_list(request, settings):
     return {"tasks": hub.list_tasks(settings, limit=limit, worker=worker, status=status, q=qp.get("q") or None)}
 
 
-@handler
-async def task_create(request, settings):
-    data = await _json(request)
+MODES = {"standard": (False, False), "economy": (True, False), "saver": (False, True)}
+
+
+def _dispatch_args(data: dict) -> tuple[tuple, dict]:
+    """/api/tasks 与派发预览共用的参数映射，保证预览和实际派发走同一套规则。
+
+    mode（standard / economy / saver）是执行模式的显式写法，与 economy、saver 同时给出时必须一致；
+    只给布尔值的旧客户端保持兼容（两者同时为 true 时按极致省额处理，与此前行为一致）。
+    """
     timeout = data.get("timeout_s")
     timeout = int(timeout) if timeout not in (None, "") else None
     worker = str(data.get("worker", ""))
@@ -233,6 +239,13 @@ async def task_create(request, settings):
         if controller not in ("kiro", "codex", "claude", "claude-bailian", "auto", "random"):
             raise hub.HubError("未知主控")
         worker = controller if controller in ("kiro", "auto", "random") else controller + "-lead"
+    economy, saver = data.get("economy", False), data.get("saver", False)
+    if "mode" in data:
+        if data["mode"] not in MODES:
+            raise hub.HubError("执行模式必须是 standard、economy 或 saver")
+        economy, saver = MODES[data["mode"]]
+        if any(key in data and data[key] != want for key, want in (("economy", economy), ("saver", saver))):
+            raise hub.HubError("执行模式与 economy / saver 参数冲突：节省模式和极致省额不能同时开启")
     extra = {}
     if "timeout_retries" in data:
         extra["timeout_retries"] = data["timeout_retries"]
@@ -241,11 +254,27 @@ async def task_create(request, settings):
     acceptance = _acceptance(data.get("acceptance"))
     if acceptance:
         extra["acceptance"] = acceptance
-    return hub.delegate(
-        worker, str(data.get("prompt", "")), str(data.get("cwd", "")),
-        timeout, settings, source="web", reviewer=data.get("reviewer", "auto"), economy=data.get("economy", False),
-        saver=data.get("saver", False), preferred_worker=data.get("preferred_worker", "auto"), planner=data.get("planner") or "none", **extra,
-    )
+    return (worker, str(data.get("prompt", "")), str(data.get("cwd", "")), timeout), dict(
+        source="web", reviewer=data.get("reviewer", "auto"), economy=economy, saver=saver,
+        preferred_worker=data.get("preferred_worker", "auto"), planner=data.get("planner") or "none", **extra)
+
+
+@handler
+async def task_create(request, settings):
+    args, kwargs = _dispatch_args(await _json(request))
+    return hub.delegate(*args[:4], settings, **kwargs)
+
+
+@handler
+async def preview_dispatch(request, settings):
+    """按派发规则核对配置并给出实际执行流程，不创建任务、不调用模型。"""
+    from . import dispatch_preview as preview
+    data = await _json(request)
+    try:
+        args, kwargs = _dispatch_args(data)
+    except (hub.HubError, ValueError, TypeError) as exc:
+        return {"ok": False, "error": str(exc)}
+    return await asyncio.to_thread(preview.preview, settings, args, kwargs, hub._dispatch_deps())
 
 
 MAX_ACCEPTANCE = 50
@@ -580,6 +609,7 @@ def create_app(token: str, port: int) -> Starlette:
         Route("/api/config", config_get, methods=["GET"]),
         Route("/api/config", config_put, methods=["PUT"]),
         Route("/api/models", models_get),
+        Route("/api/dispatch/preview", preview_dispatch, methods=["POST"]),
         Route("/api/templates", templates_get, methods=["GET"]),
         Route("/api/templates/{template_id}", template_update, methods=["PUT"]),
         Route("/api/preferences", preferences_get, methods=["GET"]),

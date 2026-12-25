@@ -40,12 +40,12 @@ def settings(home):
 class TestTemplates:
     """模板定义与存储测试。"""
 
-    def test_default_templates_has_six_types(self):
-        """默认模板包含六种类型。"""
+    def test_default_templates_keep_history_and_add_new(self):
+        """保留六个历史模板 ID（统计按 ID 归属），新增简单任务和两种复杂任务。"""
         t = default_templates()
         assert set(t.keys()) == {
-            "daily-coding", "complex-refactor", "bug-fix",
-            "code-review", "docs", "economy"
+            "daily-coding", "complex-refactor", "bug-fix", "code-review", "docs", "economy",
+            "simple-task", "complex-codex-plan", "complex-kiro",
         }
 
     def test_default_template_structure(self):
@@ -341,7 +341,59 @@ def test_partial_template_keeps_defaults_and_invalid_values_are_ignored(home):
         "daily-coding":{"description":"备注"}, "docs":{"name":None}, "other":42,
     }))
     values = load_templates(home)
-    assert values["daily-coding"]["name"] == "日常编码"
+    assert values["daily-coding"]["name"] == "日常编码（推荐）"
     assert values["daily-coding"]["description"] == "备注"
     assert values["docs"]["name"] == "文档整理"
     assert "other" not in values
+
+
+def test_new_templates_match_spec():
+    t = default_templates()
+    want = {
+        "daily-coding": ("saver", "none", "kiro", "kiro", "claude"),
+        "simple-task": ("economy", "none", "kiro", "kiro", "claude"),
+        "complex-codex-plan": ("standard", "codex", "kiro", "auto", "claude"),
+        "complex-kiro": ("saver", "none", "kiro", "kiro", "claude"),
+    }
+    for key, (mode, planner, controller, worker, reviewer) in want.items():
+        v = t[key]
+        assert (v["mode"], v["planner"], v["controller"], v["preferred_worker"], v["reviewer"]) == (
+            mode, planner, controller, worker, reviewer), key
+        assert v["economy"] is (mode == "economy")
+    assert t["economy"]["mode"] == "economy" and t["bug-fix"]["mode"] == "standard"
+
+
+def test_legacy_economy_only_file_derives_mode(home):
+    """旧版 templates.json 只有 economy：按 economy 推导 mode，用户原有配置不被新默认值覆盖。"""
+    from agent_hub.template_stats import update_template
+    (home / "templates.json").write_text(json.dumps({
+        "daily-coding": {"name": "日常编码", "controller": "kiro", "preferred_worker": "kiro", "economy": False,
+                         "description": "旧"},
+        "bug-fix": {"economy": True}}))
+    values = load_templates(home)
+    assert values["daily-coding"]["mode"] == "standard" and values["daily-coding"]["economy"] is False
+    assert values["bug-fix"]["mode"] == "economy"
+    result = update_template(home, "docs", {"mode": "economy"})
+    assert result["docs"]["economy"] is True
+    result = update_template(home, "docs", {"economy": False})
+    assert result["docs"]["mode"] == "standard"
+
+
+@pytest.mark.parametrize("updates, message", [
+    ({"mode": "saver"}, "极致省额模板必须"),          # bug-fix 的执行者是 DSH，不满足锁定
+    ({"mode": "fast"}, "执行模式"),
+    ({"planner": "codex", "reviewer": "codex"}, "禁止自审"),
+    ({"planner": "x"}, "规划者"),
+    ({"mode": "economy", "economy": False}, "冲突"),
+    ({"preferred_worker": "nobody"}, "preferred_worker"),
+])
+def test_invalid_template_updates_rejected(home, updates, message):
+    from agent_hub.template_stats import update_template
+    with pytest.raises(ValueError, match=message):
+        update_template(home, "bug-fix", updates)
+    assert load_templates(home)["bug-fix"]["preferred_worker"] == "dsh"
+
+
+def test_invalid_override_falls_back_to_builtin(home):
+    (home / "templates.json").write_text(json.dumps({"daily-coding": {"preferred_worker": "dsh"}}))
+    assert load_templates(home)["daily-coding"]["preferred_worker"] == "kiro"  # 极致省额模板不接受 DSH 执行

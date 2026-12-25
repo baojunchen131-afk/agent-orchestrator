@@ -91,6 +91,10 @@
   "error": "无效的任务模板",
   "launched": 0
  },
+ "err-template-mismatch": {
+  "error": "提交的配置与模板「日常编码（推荐）」不一致（preferred_worker、reviewer、saver），请恢复模板配置或改为自定义",
+  "launched": 0
+ },
  "err-template-name": {
   "error": "无效的任务模板",
   "launched": 0
@@ -2002,7 +2006,7 @@
       "orchestrator-<T0>",
       "--wrap",
       "never",
-      "【agent-hub 任务 <T0>】\n目标项目目录：<TMP>/work\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。\n派发编码子任务时使用 worker=auto，由 Hub 按用户的执行策略分配。\n"
+      "【agent-hub 任务 <T0>】\n目标项目目录：<TMP>/work\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n用户指定执行者 codex，派发时只选它。\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。\n"
      ],
      "budget": {
       "limits": {}
@@ -2028,7 +2032,7 @@
      "parent_id": null,
      "planner": null,
      "planner_id": null,
-     "preferred_worker": "auto",
+     "preferred_worker": "codex",
      "project": "<TMP>/work",
      "prompt": "实现 hello",
      "recovery": null,
@@ -2044,6 +2048,98 @@
      "runner_guard_version": 1,
      "sandboxed": false,
      "saver": false,
+     "session_id": null,
+     "snapshot": null,
+     "source": "web",
+     "stage": null,
+     "takeover": false,
+     "template": "complex-refactor",
+     "tests": [],
+     "timeout_retries": 2,
+     "timeout_s": 1800,
+     "unit_id": null,
+     "worker": "kiro"
+    },
+    "stdin": null
+   }
+  ],
+  "reply": {
+   "cwd": "<TMP>/work",
+   "model": "默认",
+   "role": "lead",
+   "status": "running",
+   "task_id": "<T0>",
+   "timeout_s": 1800,
+   "worker": "kiro"
+  }
+ },
+ "web-template-saver": {
+  "agents": [
+   "orchestrator-<T0>.json",
+   "orchestrator.json"
+  ],
+  "launched": 1,
+  "records": [
+   {
+    "files": [
+     "meta.json",
+     "plan"
+    ],
+    "meta": {
+     "adopts": null,
+     "agent_file": "<TMP>/ws/.kiro/agents/orchestrator-<T0>.json",
+     "agent_root": "<T0>",
+     "argv": [
+      "<PY>",
+      "<REPO>/tests/fake_kiro.py",
+      "chat",
+      "--no-interactive",
+      "--agent",
+      "orchestrator-<T0>",
+      "--wrap",
+      "never",
+      "【agent-hub 任务 <T0>】\n目标项目目录：<TMP>/work\n（你运行在 workspace 根目录。派发给 worker 时，cwd 传目标项目目录或其中的子目录；只修改目标项目目录内的文件。）\n\n用户任务：\n用户指定执行者 kiro-worker，派发时只选它。\n极致省额模式：锁定 Kiro 主控执行、百炼终审，禁止隐式调用 Codex。\n遇到问题先查本地知识库，普通问题自行处理，审批要求不变。\n连续三次失败时暂停，提供可复制的 Codex 交接摘要（包含任务 ID、当前进度、剩余工作）。\n\n实现 hello\n\n如有问题，填写 question、evidence、tried、impact、recommendation、options、blocking、level、unit_ids。从 wait_task/get_task 的 hub_issues 核对执行者上报，保留问题原文和 unit_ids。运行中需要用户答复时，调用 decision_exchange(questions=[...]) 上报一组 L2/user 或 L3/approval 问题。可先处理独立工作，收尾前用 decision_exchange() 查询。ready 时用 ack_batch 确认后按答复执行，若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。多个有依赖的子任务可用 schedule_tasks(tasks=[{id,prompt,worker,depends_on,priority,isolate}]) 批量调度，返回 done=false 时必须继续空参调用 schedule_tasks() 直到 done=true，不要用 delegate_task 重复派发这些节点。\n"
+     ],
+     "budget": {
+      "limits": {}
+     },
+     "budget_root": null,
+     "build": [],
+     "continue_of": null,
+     "cwd": "<TMP>/work",
+     "decision_batch": null,
+     "depends_on": [],
+     "economy": false,
+     "fix_round": 0,
+     "git_base": null,
+     "git_root": null,
+     "id": "<T0>",
+     "integration_branch": null,
+     "isolated_child": false,
+     "kiro_session_id": null,
+     "main_id": "<T0>",
+     "model": "",
+     "optional": false,
+     "original_prompt": null,
+     "parent_id": null,
+     "planner": null,
+     "planner_id": null,
+     "preferred_worker": "kiro",
+     "project": "<TMP>/work",
+     "prompt": "实现 hello",
+     "recovery": null,
+     "requested": "kiro",
+     "requirement": null,
+     "retry_of": null,
+     "review_of": null,
+     "review_root": null,
+     "reviewer": "claude",
+     "role": "lead",
+     "route_reason": "手动选择",
+     "run_dir": "<TMP>/ws",
+     "runner_guard_version": 1,
+     "sandboxed": false,
+     "saver": true,
      "session_id": null,
      "snapshot": null,
      "source": "web",
