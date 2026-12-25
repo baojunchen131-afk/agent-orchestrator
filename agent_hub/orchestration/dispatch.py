@@ -104,9 +104,14 @@ def resolve_cwd(cwd: str, settings: Settings) -> Path:
     path = Path(cwd).expanduser().resolve()
     if not path.is_dir():
         raise InvalidRequest(f"工作目录不存在: {path}")
-    if not any(path == root or path.is_relative_to(root) for root in settings.allowed_roots):
+    from ..workspace import managed
+    kind = managed.kind_of(settings, path)
+    if kind == "archive":
+        raise InvalidRequest(f"工作目录 {path} 位于千机历史归档目录，归档只读，不能作为写入目标")
+    if not any(path == root or path.is_relative_to(root) for root in (*settings.allowed_roots, *managed.writable_roots(settings))):
         roots = ", ".join(str(r) for r in settings.allowed_roots)
-        raise InvalidRequest(f"工作目录 {path} 不在允许的范围内（允许: {roots}）")
+        extra = f"；千机管理目录：{managed.root(settings)} 下的 {'、'.join(managed.WRITABLE_KINDS)}" if managed.root(settings) else ""
+        raise InvalidRequest(f"工作目录 {path} 不在允许的范围内（允许: {roots}{extra}）")
     return path
 
 

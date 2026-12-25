@@ -42,6 +42,7 @@ EDITABLE = {
     "kiro_workspace": ("dir", "Kiro 运行目录（需包含 .kiro/agents/orchestrator.json）"),
     "kiro_write_scope": ("choice", "Kiro 可写范围"),
     "read_only_roots": ("paths?", "只读参考目录"),
+    "agentpilot_root": ("dir?", "千机工作根目录（开发、审查、验收副本、临时文件与归档；留空不启用）"),
     "protected_roots": ("paths?", "受保护目录"),
     "allow_workspace_target": ("bool", "允许把 Kiro 运行目录作为目标项目目录"),
     "kiro_sandbox": ("bool", "用系统沙箱限制 Kiro 的写入"),
@@ -94,6 +95,8 @@ class Settings:
     kiro_workspace: Path = DEFAULT_ROOT
     kiro_write_scope: str = "target"
     read_only_roots: tuple[Path, ...] = ()
+    # Plan3 B1：千机管理的工作根目录，下设 development / review / acceptance / temp / archive；None 表示未启用
+    agentpilot_root: Path | None = None
     # 任何 agent 都不能写的目录；None 表示用默认值（agent-hub 自身 + Kiro 运行目录下的 .kiro）
     protected_roots: tuple[Path, ...] | None = None
     allow_workspace_target: bool = False
@@ -233,6 +236,8 @@ def _env_layer() -> dict:
         layer["kiro_workspace"] = env["AGENT_HUB_KIRO_WORKSPACE"]
     if env.get("AGENT_HUB_KIRO_WRITE_SCOPE"):
         layer["kiro_write_scope"] = env["AGENT_HUB_KIRO_WRITE_SCOPE"]
+    if "AGENT_HUB_AGENTPILOT_ROOT" in env:
+        layer["agentpilot_root"] = env["AGENT_HUB_AGENTPILOT_ROOT"]
     if "AGENT_HUB_READ_ONLY_ROOTS" in env:
         layer["read_only_roots"] = [p for p in env["AGENT_HUB_READ_ONLY_ROOTS"].split(":") if p]
     if env.get("AGENT_HUB_KIRO_CMD"):
@@ -284,6 +289,7 @@ def _defaults() -> dict:
         "kiro_workspace": str(DEFAULT_ROOT),
         "kiro_write_scope": "target",
         "read_only_roots": [],
+        "agentpilot_root": "",
         "protected_roots": [str(HUB_ROOT), str(DEFAULT_ROOT / ".kiro")],
         "allow_workspace_target": False,
         "kiro_sandbox": True,
@@ -366,7 +372,9 @@ def validate(values: dict) -> dict:
             if url and not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d{1,5})?/?", url):
                 raise ConfigError(f"{name} 格式应为 http://主机:端口，例如 http://127.0.0.1:7897（不支持 socks5）")
             out[name] = url.rstrip("/")
-        elif kind == "dir":
+        elif kind == "dir?" and not str(value or "").strip():
+            out[name] = ""
+        elif kind in ("dir", "dir?"):
             p = Path(str(value).strip()).expanduser()
             if not p.is_absolute():
                 raise ConfigError(f"{name} 必须是绝对路径")
@@ -447,6 +455,8 @@ def save_config(updates: dict) -> dict:
     for ro in (Path(p).resolve() for p in _as_list(merged["read_only_roots"])):
         if any(ro == a or ro.is_relative_to(a) or a.is_relative_to(ro) for a in allowed):
             raise ConfigError(f"只读目录 {ro} 和允许的工作目录重叠，worker 会在里面写文件；请从其中一边去掉")
+    check_agentpilot_root(merged.get("agentpilot_root"), allowed, _as_list(merged["read_only_roots"]),
+                          _as_list(merged["protected_roots"]))
     path = config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(path, json.dumps(current, ensure_ascii=False, indent=2) + "\n")
@@ -480,6 +490,19 @@ def worker_env(base: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in base.items() if k not in PROXY_VARS and k != PROXY_MARK}
 
 
+def check_agentpilot_root(value, allowed, read_only=(), protected=()) -> None:
+    """千机工作根目录与正式项目目录分开：不能是用户主目录或 /，不能与允许的工作目录、只读或受保护目录互相包含。"""
+    if not value:
+        return
+    root = Path(str(value)).expanduser().resolve()
+    if root in (Path("/"), Path.home().resolve()):
+        raise ConfigError(f"范围过大，不允许把 {root} 设为千机工作根目录")
+    for kind, paths in (("允许的工作目录", allowed), ("只读参考目录", read_only), ("受保护目录", protected)):
+        for other in (Path(p).expanduser().resolve() for p in paths):
+            if root == other or root.is_relative_to(other) or other.is_relative_to(root):
+                raise ConfigError(f"千机工作根目录 {root} 与{kind} {other} 重叠，请选择单独的目录")
+
+
 def protected_dirs(settings: "Settings") -> list[Path]:
     """任何 agent 都不能写的目录。在配置页“受保护目录”里设置，默认是 agent-hub 自身和 Kiro 运行目录下的 .kiro。"""
     if settings.protected_roots is None:
@@ -509,6 +532,7 @@ def load_settings() -> Settings:
         kiro_workspace=Path(values["kiro_workspace"]).expanduser().resolve(),
         kiro_write_scope=str(values["kiro_write_scope"]),
         read_only_roots=tuple(Path(p).expanduser().resolve() for p in _as_list(values["read_only_roots"])),
+        agentpilot_root=Path(values["agentpilot_root"]).expanduser().resolve() if values.get("agentpilot_root") else None,
         protected_roots=tuple(Path(p).expanduser().resolve() for p in _as_list(values["protected_roots"])),
         allow_workspace_target=_to_bool(values["allow_workspace_target"]),
         kiro_sandbox=_to_bool(values["kiro_sandbox"]),

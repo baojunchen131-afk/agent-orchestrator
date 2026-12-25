@@ -64,8 +64,10 @@ def check(settings, project: str | Path, needed=(), scoped: bool = True, *, prot
         add("目标项目目录", False, str(exc))
         return {"ok": False, "checks": checks, "writable": [], "missing": list(needed)}
     add("目标项目目录存在", root.is_dir(), str(root))
-    add("位于允许的工作目录内", _inside(root, settings.allowed_roots) is not None,
-        "允许：" + "、".join(str(r) for r in settings.allowed_roots))
+    from ..workspace import managed
+    usable = (*settings.allowed_roots, *managed.writable_roots(settings))
+    add("位于允许的工作目录内", _inside(root, usable) is not None and managed.kind_of(settings, root) != "archive",
+        "允许：" + "、".join(str(r) for r in usable))
     protected = [Path(p) for p in protected]
     hit = _inside(root, protected)
     add("不在受保护目录内", hit is None, f"受保护：{hit}" if hit else "")
@@ -86,7 +88,9 @@ def check(settings, project: str | Path, needed=(), scoped: bool = True, *, prot
             reason = "位于受保护目录"
         elif _inside(path, settings.read_only_roots):
             reason = "位于只读参考目录"
-        elif _inside(path, settings.allowed_roots) is None:
+        elif managed.kind_of(settings, path) == "archive":
+            reason = "位于千机历史归档目录（只读）"
+        elif _inside(path, usable) is None:
             reason = "不在允许的工作目录内"
         elif _inside(path, roots) is None:
             reason = ("Kiro 只能写目标项目目录（kiro_write_scope=target）" if settings.kiro_write_scope == "target"
