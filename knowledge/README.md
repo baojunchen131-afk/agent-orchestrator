@@ -43,6 +43,7 @@
 | [KB-035](entries/KB-035-classic-script-global-collision.md) | 多个前端脚本声明同名顶层常量，后加载的脚本失效 | 已确认 | 已修复 | SyntaxError, 顶层 const, 静态脚本 |
 | [KB-036](entries/KB-036-preview-overclaims.md) | 派发预览把条件性的 Codex 使用和并行执行写成必然 | 已确认 | 已修复 | 派发预览, Codex 调用, 并发 |
 | [KB-037](entries/KB-037-smoke-check-hidden-text.md) | 正式服务巡检把正常的主任务列表判为失败 | 已确认 | 已修复 | web_smoke_check, 误报, data-testid |
+| [KB-038](entries/KB-038-notify-split-and-stale-permission.md) | notify 仍被拆成多张业务待办；扩大权限后续跑仍是旧权限 | 已确认 | 已修复 | 待办拆分, notify, 待环境配置, preflight |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 

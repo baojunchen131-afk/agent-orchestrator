@@ -193,3 +193,51 @@ def same_report_issue(fields, issue):
         if not x or not y or x[1] != y[1] or not pairs(x[2]) & pairs(y[2]):
             return False
     return True
+
+
+# ---------- Plan3 A1/A2：结构化优先、阻塞原因 ----------
+
+_ASK_RE = re.compile(r"[？?]|^(?:是否|要不要|能否|可否|请(?:确认|选择|决定|审批))|(?:还是|或者).+[？?]?$")
+_ENV_BLOCK_RE = re.compile(r"可写(?:范围|目录)|写入?权限|权限不足|无权|未登录|登录|缺少依赖|依赖|MCP|代理|模型配置|沙箱|配置后重新派发|新建.*任务")
+_ABS_PATH_RE = re.compile(r"(?<![\w.])(/(?:[\w.\-]+/)*[\w.\-]+)")
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[*`_#>]+", "", text.splitlines()[0] if text else "").strip(" -•\t")
+
+
+def explicit_question(text: str) -> bool:
+    """结构化记录已存在时，自然语言汇报只有明确的问句才可能是漏报的独立问题。
+
+    说明、设置步骤、路径、脚本和交接摘要不是问题。
+    """
+    return bool(_ASK_RE.search(_plain(text)))
+
+
+def blocker_of(issue: dict, needs_human: bool = False) -> str | None:
+    """阻塞原因。结构化 blocker 优先；L3 / approval 为待操作授权，user 为待业务决策。
+
+    主控标为 notify / self 但仍要求人工处理时，只有内容明确指向权限、依赖、登录或配置才视为待环境配置，
+    其余 notify / self 不生成待办（不被自然语言汇报重新升级）。
+    """
+    if issue.get("blocker"):
+        return issue["blocker"]
+    if issue.get("level") == "L3" or issue.get("action") == "approval":
+        return "approval"
+    if issue.get("action") == "user":
+        return "decision"
+    text = " ".join(str(issue.get(k) or "") for k in ("question", "evidence", "impact"))
+    if needs_human and _ENV_BLOCK_RE.search(text):
+        return "environment"
+    return None
+
+
+def issue_paths(issue: dict) -> list[str]:
+    """问题里点名的绝对路径（去重，按出现顺序），用于权限预检与差异展示。"""
+    found = list(issue.get("paths") or [])
+    for key in ("question", "evidence", "recommendation", "impact"):
+        for path in _ABS_PATH_RE.findall(str(issue.get(key) or "")):
+            path = path.rstrip(".")
+            if path not in found and path.count("/") >= 2:
+                found.append(path)
+    return found[:20]

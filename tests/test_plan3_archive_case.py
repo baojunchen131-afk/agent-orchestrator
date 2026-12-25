@@ -18,17 +18,25 @@ ROUNDS = ["20261225-153958-kiro-90d520", "20261225-154935-kiro-373925", "2026122
 MAIN = ROUNDS[0]
 
 
-def home_with(tmp_path, monkeypatch, rounds, store=None):
+def home_with(tmp_path, monkeypatch, rounds, store=None, real=False):
+    """real=True 时把案例中的 /Users/tester 换成临时目录并建出 workspace / hub-p2-review，供权限预检使用。"""
     home = tmp_path / "home"
     (home / "tasks").mkdir(parents=True)
+    base = (tmp_path / "u").resolve() if real else Path("/Users/tester")
+    fix = (lambda text: text.replace("/Users/tester", str(base))) if real else (lambda text: text)
     for tid in rounds:
-        shutil.copytree(CASE / "tasks" / tid, home / "tasks" / tid)
+        (home / "tasks" / tid).mkdir()
+        for f in (CASE / "tasks" / tid).iterdir():
+            (home / "tasks" / tid / f.name).write_text(fix(f.read_text(encoding="utf-8")), encoding="utf-8")
     if store is not None:
         (home / "decisions").mkdir()
-        (home / "decisions" / f"{MAIN}.json").write_text(json.dumps(store, ensure_ascii=False))
+        (home / "decisions" / f"{MAIN}.json").write_text(fix(json.dumps(store, ensure_ascii=False)))
+    if real:
+        (base / "baojun" / "workspace" / "hub-p2-review").mkdir(parents=True)
     monkeypatch.setenv("AGENT_HUB_HOME", str(home))
     monkeypatch.setenv("AGENT_HUB_ENV_FILE", str(tmp_path / "none.env"))
-    monkeypatch.setenv("AGENT_HUB_ALLOWED_ROOTS", "/Users/tester/baojun/workspace")
+    monkeypatch.setenv("AGENT_HUB_ALLOWED_ROOTS", str(base / "baojun" / "workspace"))
+    monkeypatch.setenv("AGENT_HUB_KIRO_WRITE_SCOPE", "target")
     monkeypatch.delenv("AGENT_HUB_PARENT_TASK", raising=False)
     return config.load_settings()
 
@@ -56,7 +64,6 @@ def test_answered_question_is_not_asked_again(tmp_path, monkeypatch):
             assert not item["question"].startswith(fragment), item["question"]
 
 
-@pytest.mark.xfail(strict=True, reason="A0 复现：待 A1/A2 修复")
 def test_notify_round_has_no_business_cards(tmp_path, monkeypatch):
     """问题 5、6：第 3 轮主控标为 notify，汇报中的设置步骤、路径和交接摘要不能变成 L2 业务决策。"""
     s = home_with(tmp_path, monkeypatch, ROUNDS, final_store())
@@ -65,7 +72,6 @@ def test_notify_round_has_no_business_cards(tmp_path, monkeypatch):
     assert business == [], [i["question"][:40] for i in business]
 
 
-@pytest.mark.xfail(strict=True, reason="A0 复现：待 A1/A2 修复")
 def test_permission_block_is_one_environment_card(tmp_path, monkeypatch):
     """问题 4、5：可写范围不足只显示一张「待环境配置」卡，说明已确认方案 A 和需要的目录。"""
     s = home_with(tmp_path, monkeypatch, ROUNDS, final_store())
@@ -74,3 +80,77 @@ def test_permission_block_is_one_environment_card(tmp_path, monkeypatch):
     card, = items
     assert card["blocker"] == "environment"
     assert any("/Users/tester/baojun/archive" in p for p in card.get("paths", []))
+
+
+def test_decision_ids_unchanged_for_history(tmp_path, monkeypatch):
+    """新增的 blocker 等展示字段不改变决策编号：第 1 轮审批的编号与历史记录一致。"""
+    s = home_with(tmp_path, monkeypatch, ROUNDS[:1])
+    card, = intervention.inbox(s)
+    assert card["decision_id"] in final_store()["items"]
+    assert card["blocker"] == "approval"
+
+
+def test_independent_question_in_text_is_still_reported(tmp_path, monkeypatch):
+    """结构化记录存在时，汇报正文中未被覆盖的明确问句仍兜底成题，不漏报独立问题。"""
+    s = home_with(tmp_path, monkeypatch, ROUNDS[:1])
+    log = s.home / "tasks" / ROUNDS[0] / "stdout.log"
+    log.write_text(log.read_text(encoding="utf-8").replace("## 需要用户决定的事项\n", "## 需要用户决定的事项\n- 归档包是否需要加密？\n", 1),
+                   encoding="utf-8")
+    questions = [i["question"] for i in intervention.inbox(s)]
+    assert "归档包是否需要加密？" in questions and len(questions) == 2, questions
+
+
+def _respond(s, card, action, request, **extra):
+    return intervention.respond(s, card["decision_id"], dict(main_id=MAIN, revision=card["revision"], request_id=request,
+                                                              action=action, **extra))
+
+
+def test_environment_card_blocks_until_config_changes(tmp_path, monkeypatch):
+    """问题 4（A3）：配置未变时重新检测不通过、不能重新派发；修改可写范围后检测通过，按新配置只派发一次。"""
+    from agent_hub import hub
+    calls = []
+    monkeypatch.setattr(hub, "continue_task", lambda *a, **k: calls.append((a, k)) or {"task_id": "20261225-170000-kiro-aaaaaa"})
+    s = home_with(tmp_path, monkeypatch, ROUNDS, final_store(), real=True)
+    card, = intervention.inbox(s)
+    for bad in ("choose", "answer", "accept"):
+        with pytest.raises(hub.HubError, match="配置"):
+            _respond(s, card, bad, "bad-" + bad, answer="A")
+    checked = _respond(s, card, "recheck", "r1")
+    assert checked["preflight"]["ok"] is False and checked["preflight"]["missing"]
+    with pytest.raises(hub.HubError, match="重新检测尚未通过"):
+        _respond(s, checked, "redispatch", "d0")
+    assert calls == []
+    # 用户在配置页扩大可写范围（模拟）：允许 workspace 与 archive，Kiro 可写全部允许目录
+    base = tmp_path / "u" / "baojun"
+    monkeypatch.setenv("AGENT_HUB_ALLOWED_ROOTS", f"{base / 'workspace'}:{base / 'archive'}")
+    monkeypatch.setenv("AGENT_HUB_KIRO_WRITE_SCOPE", "allowed")
+    (base / "archive").mkdir()
+    s = config.load_settings()
+    card, = intervention.inbox(s)
+    checked = _respond(s, card, "recheck", "r2")
+    assert checked["preflight"]["ok"], checked["preflight"]
+    done = _respond(s, checked, "redispatch", "d1")
+    again = _respond(s, checked, "redispatch", "d1")  # 重复提交同一请求：幂等
+    assert len(calls) == 1 and done["state"] == "dispatched" and again["state"] == "dispatched"
+    assert "按新配置" in calls[0][0][1]
+
+
+def test_redispatch_rechecks_right_before_launch(tmp_path, monkeypatch):
+    """检测通过后配置又被改回：派发前复查不通过，不启动续跑。"""
+    from agent_hub import hub
+    calls = []
+    monkeypatch.setattr(hub, "continue_task", lambda *a, **k: calls.append(a) or {"task_id": "x"})
+    s = home_with(tmp_path, monkeypatch, ROUNDS, final_store(), real=True)
+    base = tmp_path / "u" / "baojun"
+    (base / "archive").mkdir()
+    monkeypatch.setenv("AGENT_HUB_ALLOWED_ROOTS", f"{base / 'workspace'}:{base / 'archive'}")
+    monkeypatch.setenv("AGENT_HUB_KIRO_WRITE_SCOPE", "allowed")
+    s = config.load_settings()
+    card, = intervention.inbox(s)
+    checked = _respond(s, card, "recheck", "r1")
+    assert checked["preflight"]["ok"]
+    monkeypatch.setenv("AGENT_HUB_KIRO_WRITE_SCOPE", "target")
+    s2 = config.load_settings()
+    with pytest.raises(hub.HubError, match="重新检测尚未通过"):
+        _respond(s2, checked, "redispatch", "d1")
+    assert calls == []

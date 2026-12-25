@@ -27,6 +27,8 @@ LEAD_HINT = (
     "若返回 recovery 清单，只能按清单用 retry_of 恢复，保持隔离并遵守依赖顺序。"
     "ask 仅追问、reject 表示拒绝，不得执行原操作。pending 时可结束，Hub 会保留问题。确认后可提交下一批新问题。已确认的问题不要再上报。"
     "核对上报后，在末尾用 ```hub_issue JSON 明确分类为 notify、self、user 或 approval，并写 reason。"
+    "因权限、依赖、登录、MCP 或配置不满足而无法继续时，用 blocker=\"environment\" 并在 paths 列出需要的目录，"
+    "不要把配置步骤写成需要用户决定的问题。"
     "L0/L1 不得升为 user 或 approval；L3 不得自动批准；问题不明确时不要默认 approval。"
     + SCHEDULE_HINT
 )
@@ -36,6 +38,8 @@ _LEVELS = {"L0", "L1", "L2", "L3"}
 _CHOICES = {"notify", "self", "user", "approval"}
 _BLANK = {"无", "没有", "暂无", "none", "n/a", "未知", "不清楚", "不明确"}
 _LEVEL_OF = {"notify": "L0", "self": "L1", "user": "L2", "approval": "L3"}
+# 阻塞原因（与级别分开）：待业务决策、待操作授权、待环境配置、执行异常
+BLOCKERS = ("decision", "approval", "environment", "execution")
 
 
 def _text(value) -> str:
@@ -146,6 +150,8 @@ def _one(raw: dict, *, lead: bool) -> dict | None:
         "impact": _text(raw.get("impact")), "recommendation": _text(raw.get("recommendation")),
         "options": _strings(raw.get("options")), "blocking": _blocking(level, action, raw.get("blocking")),
         "level": level, "action": action, "reason": reason, "unit_ids": _strings(raw.get("unit_ids")),
+        **({"blocker": _text(raw.get("blocker")).lower()} if _text(raw.get("blocker")).lower() in BLOCKERS else {}),
+        **({"paths": _strings(raw.get("paths"))} if raw.get("paths") else {}),
     }
 
 

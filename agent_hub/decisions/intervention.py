@@ -12,7 +12,7 @@ import hashlib
 import json
 import time
 
-from . import report_fields, same_report_issue
+from . import blocker_of, explicit_question, issue_paths, report_fields, same_report_issue
 from .. import config, hub, main_detail, main_tasks
 from ..errors import ApprovalDenied
 from ..infrastructure.locking import exclusive_lock
@@ -22,7 +22,9 @@ from ..tasks import repository
 
 OPEN = {"pending", "deferred", "failed"}
 ACTIONS = {"accept": "采纳", "choose": "选择", "answer": "答复", "ask": "追问",
-           "reject": "拒绝", "defer": "搁置", "retry": "重新投递"}
+           "reject": "拒绝", "defer": "搁置", "retry": "重新投递",
+           "recheck": "重新检测", "redispatch": "按新配置重新派发"}
+ENV_ACTIONS = {"recheck", "redispatch", "ask", "defer", "reject", "retry"}  # 待环境配置卡只接受这些操作
 
 # 决策范围
 SCOPE_SESSION = "session"
@@ -82,6 +84,9 @@ def _load(path):
         return {"items": {}, "requests": {}, "events": []}
 
 
+_DISPLAY_ONLY = {"blocker", "paths", "report_notes"}
+
+
 def _questions(row, settings):
     if not row["needs_attention"] or any(
         a["task_id"] == row["current_id"] and a["status"] == "cancelled" for a in row["attempts"]
@@ -93,6 +98,7 @@ def _questions(row, settings):
     found = {}
     reports = {}
     context = {}
+    notes = {}  # 被结构化记录覆盖的汇报正文，作为卡片的补充说明
 
     def normalized(text):
         return " ".join(text.casefold().split()).rstrip("。?？")
@@ -119,9 +125,14 @@ def _questions(row, settings):
         except (hub.HubError, KeyError, OSError, ValueError):
             info = query.status(settings.home / "tasks" / tid)
             info.update(worker=members[tid]["worker"], role=members[tid]["role"])
-        for issue in info.get("hub_issues", []):
-            if issue["action"] in ("user", "approval") or issue["level"] == "L3":
-                add(tid, issue)
+        structured = info.get("hub_issues") or []
+        covered = {normalized(i["question"]) for i in structured}
+        for issue in structured:
+            blocker = blocker_of(issue, bool(info.get("needs_human")))
+            if blocker == "environment":
+                add(tid, dict(issue, blocker="environment", paths=issue_paths(issue)))
+            elif blocker:
+                add(tid, dict(issue, blocker=blocker))
         rid = info.get("review_id")
         if rid not in members:
             info.pop("review_id", None)
@@ -129,6 +140,11 @@ def _questions(row, settings):
         single_report = sum(o["source"] != "独立审查" for o in human) == 1
         for old in human:
             source = rid if old["source"] == "独立审查" and rid in members else tid
+            # A1：主控已给出结构化记录时，汇报正文只补充说明；只有明确的问句且未被结构化记录覆盖才兜底成题
+            if structured and old["source"] != "独立审查" and (
+                    not explicit_question(old["text"]) or normalized(old["text"]) in covered):
+                notes.setdefault(tid, []).append(old["text"])
+                continue
             fields = report_fields(old["text"]) if old["source"] != "独立审查" else {}
             if fields:
                 matches = [k for k, v in found.items() if v["task_id"] == tid and v.get("action")
@@ -157,7 +173,8 @@ def _questions(row, settings):
                     issue[field] = report[field]
             if report.get("level") == "L3":
                 issue["level"] = "L3"
-        key = _hash([row["main_id"], target, issue])
+        # Plan3 新增的展示字段不参与编号，保证历史答复仍能对上同一决策
+        key = _hash([row["main_id"], target, {k: v for k, v in issue.items() if k not in _DISPLAY_ONLY}])
         # 汇报只补充展示内容，不改变结构化审批的身份、等级或授权范围。
         if question in context:
             fields = context[question]
@@ -165,6 +182,9 @@ def _questions(row, settings):
                 if fields.get(field) and (not issue.get(field) or
                         (field == "reason" and issue[field].startswith("操作风险尚未说明"))):
                     issue[field] = fields[field]
+        issue.setdefault("blocker", "approval" if issue.get("level") == "L3" else "decision")
+        if notes.get(issue["task_id"]):
+            issue["report_notes"] = notes[issue["task_id"]]
         items[key] = dict(issue, decision_id=key, main_id=row["main_id"], main_title=row["prompt"],
                           target=target, revision=1, state="pending")
     return items
@@ -250,7 +270,16 @@ def _answer(item, body):
     if action == "retry":
         return
     answer = answer.strip()
-    if item["level"] == "L3" and action not in ("ask", "reject", "defer"):
+    if item.get("blocker") == "environment":
+        if action not in ENV_ACTIONS:
+            raise hub.HubError("待环境配置的事项请先修改配置并重新检测，不能用答复代替配置")
+    elif action in ("recheck", "redispatch"):
+        raise hub.HubError("只有待环境配置的事项可以重新检测或按新配置重新派发")
+    if action == "redispatch":
+        if not (item.get("preflight") or {}).get("ok"):
+            raise hub.HubError("重新检测尚未通过，不能重新派发")
+        answer = "配置已更新并通过重新检测，按新配置继续执行：" + "、".join(item.get("paths") or [])
+    if item["level"] == "L3" and action not in ("ask", "reject", "defer") and item.get("blocker") != "environment":
         if action != "answer" or body.get("confirmed") is not True:
             raise ApprovalDenied("操作审批需要手写授权并确认")
         # L3 决策不记录到偏好设置
@@ -289,6 +318,16 @@ def respond(settings, decision_id, body):
             raise hub.HubError("事项版本已变化，请刷新")
         if (settings.home / "tasks" / item["target"] / "cancel_requested").exists():
             raise hub.HubError("任务已取消，答复失效")
+        if body.get("action") in ("recheck", "redispatch") and item.get("blocker") == "environment":
+            # 每次重新派发前都在锁内用最新配置再查一次，防止检测之后配置又被改动
+            item["preflight"] = _preflight(settings, row, item)
+            if body["action"] == "recheck":
+                item["revision"] += 1
+                store["items"][decision_id] = item
+                store["requests"][request] = digest
+                save(path, store, item["target"], "重新检测",
+                     "通过" if item["preflight"]["ok"] else "仍不满足：" + "、".join(item["preflight"]["missing"]))
+                return item
         item.pop("matched_decision", None)
         _answer(item, body)
         item.pop("error", None)
@@ -335,8 +374,26 @@ def respond(settings, decision_id, body):
         return item
 
 
+def _preflight(settings, row, item):
+    from ..execution import preflight
+    project = row.get("project") or query.safe_meta(settings.home / "tasks" / item["target"]).get("cwd") or ""
+    protected = config.protected_dirs(settings)
+    result = preflight.check(settings, project, item.get("paths") or [], protected=protected)
+    return dict(result, at=time.time(), config=preflight.fingerprint(settings, protected))
+
+
 def _launch(settings, path, store, group, *, manual_retry=False):
     target, batch = group[0]["target"], group[0]["batch"]
+    for item in group:  # A3：真正派发前再核对一次权限，配置未满足时不启动无效续跑
+        if item.get("blocker") == "environment" and item.get("response") == "redispatch":
+            row = main_detail.find(settings, item["main_id"])
+            check = _preflight(settings, row, item)
+            item["preflight"] = check
+            if not check["ok"]:
+                for i in group:
+                    i.update(state="failed", error="派发前复查未通过：" + "、".join(check["missing"]) + " 不可写")
+                save(path, store, target, "派发前复查未通过", "、".join(check["missing"]))
+                return
     prompt = ("请按下列人工答复继续原任务。ask 只补充说明，reject 拒绝原方案，两者均未授权执行。"
               "L3 仅限 answer 明确许可的操作。仅恢复受影响的子任务，保留已通过成果，重新验收并终审。\n"
               + json.dumps(choices(group), ensure_ascii=False))

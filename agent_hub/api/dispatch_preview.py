@@ -172,6 +172,11 @@ def preview(settings, args, kwargs, deps) -> dict:
         test_step = f"自动集成测试（{len(tests)} 条测试命令{f'、{len(build)} 条构建命令' if build else ''}）与成果整合"
     else:
         test_step = "成果整合（项目未配置测试命令，由主控自行验证）"
+    if workdir:  # A3：与重新派发共用的权限预检（只读）
+        from ..execution import preflight
+        from ..infrastructure.config import protected_dirs
+        out["preflight"] = preflight.check(settings, workdir, [], bool(ctx.is_kiro),
+                                           protected=protected_dirs(settings))
     out["limits"] = {"budget": limits, "per_worker": per_worker,
                      "economy_caps": dict(budgets.ECONOMY) if ctx.economy else {},
                      "max_running": settings.max_running, "max_kiro_running": settings.max_kiro_running,
