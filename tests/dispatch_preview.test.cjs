@@ -44,6 +44,11 @@ test("有效并发为 1 时显示串行；项目预算与单 Worker 限额分开
   assert.equal(previewLimits(limits), "遵循实际预算：子任务最多 2 次，单 Worker 限额：codex 最多 1 次");
 });
 
+test("旧后端缺少有效并发字段时不显示 undefined", () => {
+  assert.equal(previewConcurrency({ budget: {}, max_running: 4, max_kiro_running: 2 }),
+    "按预算并行（系统 Worker 共享上限 4）；主控共享并发上限 2（Kiro、Codex、百炼主控共用）");
+});
+
 test("直接派发不显示主控并发，错误时给出配置入口", () => {
   const t = render({ ok: true, codex: "must", codex_detail: [{ role: "执行者", level: "must", reason: "直接派发给 Codex 执行" }],
     roles: { worker: "Codex" }, steps: ["Codex 直接执行", "交付（不经主控验收和独立审查）"], warnings: [] }, true);

@@ -33,7 +33,7 @@ function previewConcurrency(limits) {
   const budget = limits.budget || {};
   const caps = [`系统 Worker 共享上限 ${limits.max_running}`];
   if (budget.max_parallel !== undefined) caps.push(`项目预算并行上限 ${budget.max_parallel}`);
-  const own = limits.serial ? "串行执行" : `子任务最多同时 ${limits.task_parallel} 个`;
+  const own = limits.serial ? "串行执行" : Number.isFinite(limits.task_parallel) ? `子任务最多同时 ${limits.task_parallel} 个` : "按预算并行";
   return `${own}（${caps.join("，")}）；主控共享并发上限 ${limits.max_kiro_running}（Kiro、Codex、百炼主控共用）`;
 }
 
