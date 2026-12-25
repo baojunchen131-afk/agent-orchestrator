@@ -1,0 +1,458 @@
+{
+  "label": "plan3",
+  "kind": "真实多 Agent 验收",
+  "facts": {
+    "main": "20261225-220455-kiro-69cbdf",
+    "project": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project",
+    "max_running": 4,
+    "workers": [
+      {
+        "task_id": "20261225-220516-kiro-3ed5d6",
+        "worker": "kiro",
+        "status": "succeeded",
+        "created_at": 1798207516.759285,
+        "finished_at": 1798207538.043562,
+        "kind": "refunds",
+        "isolated": true,
+        "cwd": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220516-kiro-3ed5d6",
+        "timing": {
+          "runner_started_at": 1798207516.829289,
+          "worker_started_at": 1798207516.829931,
+          "worker_exited_at": 1798207537.9919841
+        },
+        "retry_of": null,
+        "changed_files": [
+          "refunds.py"
+        ],
+        "resumes": [],
+        "worktree_registered": true,
+        "branch_exists": true
+      },
+      {
+        "task_id": "20261225-220516-kiro-67b8bd",
+        "worker": "kiro",
+        "status": "succeeded",
+        "created_at": 1798207516.5713081,
+        "finished_at": 1798207540.963308,
+        "kind": "sales",
+        "isolated": true,
+        "cwd": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220516-kiro-67b8bd",
+        "timing": {
+          "runner_started_at": 1798207516.645356,
+          "worker_started_at": 1798207516.645946,
+          "worker_exited_at": 1798207540.889865
+        },
+        "retry_of": null,
+        "changed_files": [
+          "sales.py"
+        ],
+        "resumes": [],
+        "worktree_registered": true,
+        "branch_exists": true
+      },
+      {
+        "task_id": "20261225-220516-kiro-764f3e",
+        "worker": "kiro",
+        "status": "succeeded",
+        "created_at": 1798207516.942323,
+        "finished_at": 1798207537.036607,
+        "kind": "count",
+        "isolated": true,
+        "cwd": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220516-kiro-764f3e",
+        "timing": {
+          "runner_started_at": 1798207517.011731,
+          "worker_started_at": 1798207517.0124469,
+          "worker_exited_at": 1798207536.95744
+        },
+        "retry_of": null,
+        "changed_files": [
+          "count.py"
+        ],
+        "resumes": [],
+        "worktree_registered": true,
+        "branch_exists": true
+      },
+      {
+        "task_id": "20261225-220516-kiro-aa005e",
+        "worker": "kiro",
+        "status": "succeeded",
+        "created_at": 1798207517.1198301,
+        "finished_at": 1798207538.678133,
+        "kind": "max_sale",
+        "isolated": true,
+        "cwd": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220516-kiro-aa005e",
+        "timing": {
+          "runner_started_at": 1798207517.187642,
+          "worker_started_at": 1798207517.188202,
+          "worker_exited_at": 1798207538.610098
+        },
+        "retry_of": null,
+        "changed_files": [
+          "max_sale.py",
+          "max_sale_notes.md"
+        ],
+        "resumes": [],
+        "worktree_registered": true,
+        "branch_exists": true
+      },
+      {
+        "task_id": "20261225-220537-kiro-591ba2",
+        "worker": "kiro",
+        "status": "succeeded",
+        "created_at": 1798207537.769194,
+        "finished_at": 1798207570.036698,
+        "kind": "min_sale",
+        "isolated": true,
+        "cwd": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220537-kiro-591ba2",
+        "timing": {
+          "runner_started_at": 1798207537.856606,
+          "worker_started_at": 1798207537.857264,
+          "worker_exited_at": 1798207569.970581
+        },
+        "retry_of": null,
+        "changed_files": [
+          "min_sale.py"
+        ],
+        "resumes": [],
+        "worktree_registered": true,
+        "branch_exists": true
+      },
+      {
+        "task_id": "20261225-220539-kiro-31b919",
+        "worker": "kiro",
+        "status": "succeeded",
+        "created_at": 1798207539.982496,
+        "finished_at": 1798207559.9525702,
+        "kind": "customers",
+        "isolated": true,
+        "cwd": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220539-kiro-31b919",
+        "timing": {
+          "runner_started_at": 1798207540.0507278,
+          "worker_started_at": 1798207540.0514078,
+          "worker_exited_at": 1798207559.883326
+        },
+        "retry_of": null,
+        "changed_files": [
+          "customers.py"
+        ],
+        "resumes": [],
+        "worktree_registered": true,
+        "branch_exists": true
+      },
+      {
+        "task_id": "20261225-221008-kiro-52e6d2",
+        "worker": "kiro",
+        "status": "succeeded",
+        "created_at": 1798207808.944839,
+        "finished_at": 1798208292.3293629,
+        "kind": "export",
+        "isolated": true,
+        "cwd": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-221008-kiro-52e6d2",
+        "timing": {
+          "runner_started_at": 1798207809.0158532,
+          "worker_started_at": 1798207809.016639,
+          "worker_exited_at": 1798208292.257625
+        },
+        "retry_of": null,
+        "changed_files": [
+          "export.py"
+        ],
+        "resumes": [
+          {
+            "kind": "timeout",
+            "at": 1798208109.0279858,
+            "reason": "执行超时，第 1 次恢复",
+            "attempt": 1,
+            "deadline": 1798208409.025686
+          }
+        ],
+        "worktree_registered": true,
+        "branch_exists": true
+      }
+    ],
+    "leads": [
+      {
+        "task_id": "20261225-220455-kiro-69cbdf",
+        "worker": "kiro",
+        "status": "failed",
+        "created_at": 1798207495.5562618,
+        "finished_at": 1798207611.594899,
+        "source": "web",
+        "continue_of": null,
+        "unintegrated": {
+          "20261225-220516-kiro-aa005e": "max_sale_notes.md 尚未整合到主工作区"
+        },
+        "error": "无法确认子任务已整合：20261225-220516-kiro-aa005e：max_sale_notes.md 尚未整合到主工作区"
+      },
+      {
+        "task_id": "20261225-220652-kiro-00126e",
+        "worker": "kiro",
+        "status": "succeeded",
+        "created_at": 1798207612.214036,
+        "finished_at": 1798207796.88353,
+        "source": "web",
+        "continue_of": "20261225-220455-kiro-69cbdf",
+        "unintegrated": null,
+        "error": null
+      },
+      {
+        "task_id": "20261225-220956-kiro-e0e70c",
+        "worker": "kiro",
+        "status": "succeeded",
+        "created_at": 1798207797.0360801,
+        "finished_at": 1798208318.76353,
+        "source": "web",
+        "continue_of": "20261225-220652-kiro-00126e",
+        "unintegrated": null,
+        "error": null
+      }
+    ],
+    "reviews": [
+      {
+        "task_id": "20261225-221838-claude-12e2d3",
+        "worker": "claude",
+        "status": "succeeded",
+        "created_at": 1798208318.727961,
+        "finished_at": 1798208371.2505631,
+        "verdict": "pass",
+        "stale": null,
+        "current": true
+      }
+    ],
+    "codex_used": false,
+    "injected": {
+      "task_id": "20261225-220516-kiro-aa005e",
+      "file": "max_sale_notes.md"
+    },
+    "integrated_file_in_repo": true,
+    "validation": "passed",
+    "validation_tail": "PASS 210 30 export\n",
+    "decisions": [
+      [
+        "dispatched",
+        "只统计销售额，退款单列"
+      ]
+    ],
+    "requests": [
+      "plan2-refund"
+    ],
+    "changes": [
+      [
+        "9be69183898276503683412e",
+        "dispatched"
+      ]
+    ],
+    "state": "completed",
+    "delivery": "passed",
+    "inbox": 0,
+    "check_unchanged": true
+  },
+  "checks": [
+    {
+      "name": "只用 Kiro 主控和 Kiro Worker，百炼终审，未调用 Codex",
+      "passed": true,
+      "evidence": [
+        "claude",
+        "kiro"
+      ]
+    },
+    {
+      "name": "六项指标各派发一次且成功（仅被阻断的指标可按原编号重做）",
+      "passed": true,
+      "evidence": {
+        "refunds": [
+          [
+            "3ed5d6",
+            "succeeded",
+            ""
+          ]
+        ],
+        "sales": [
+          [
+            "67b8bd",
+            "succeeded",
+            ""
+          ]
+        ],
+        "count": [
+          [
+            "764f3e",
+            "succeeded",
+            ""
+          ]
+        ],
+        "max_sale": [
+          [
+            "aa005e",
+            "succeeded",
+            ""
+          ]
+        ],
+        "min_sale": [
+          [
+            "591ba2",
+            "succeeded",
+            ""
+          ]
+        ],
+        "customers": [
+          [
+            "31b919",
+            "succeeded",
+            ""
+          ]
+        ]
+      }
+    },
+    {
+      "name": "真实并发：至少两个指标子任务同时执行且不超过上限 4",
+      "passed": true,
+      "evidence": {
+        "峰值": 4,
+        "执行阶段": {
+          "67b8bd": {
+            "排队": 0.1,
+            "执行开始": 1798207516.645946,
+            "执行结束": 1798207540.889865
+          },
+          "3ed5d6": {
+            "排队": 0.1,
+            "执行开始": 1798207516.829931,
+            "执行结束": 1798207537.9919841
+          },
+          "764f3e": {
+            "排队": 0.1,
+            "执行开始": 1798207517.0124469,
+            "执行结束": 1798207536.95744
+          },
+          "aa005e": {
+            "排队": 0.1,
+            "执行开始": 1798207517.188202,
+            "执行结束": 1798207538.610098
+          },
+          "591ba2": {
+            "排队": 0.1,
+            "执行开始": 1798207537.857264,
+            "执行结束": 1798207569.970581
+          },
+          "31b919": {
+            "排队": 0.1,
+            "执行开始": 1798207540.0514078,
+            "执行结束": 1798207559.883326
+          }
+        }
+      }
+    },
+    {
+      "name": "工作树隔离：每个子任务工作目录唯一、不是主仓库、由 Git 证明归属",
+      "passed": true,
+      "evidence": {
+        "3ed5d6": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220516-kiro-3ed5d6",
+        "67b8bd": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220516-kiro-67b8bd",
+        "764f3e": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220516-kiro-764f3e",
+        "aa005e": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220516-kiro-aa005e",
+        "591ba2": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220537-kiro-591ba2",
+        "31b919": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-220539-kiro-31b919",
+        "52e6d2": "/private/var/folders/56/19nptkzs2blcbp8tml6ss_pc0000gn/T/hub-decision-pean9tv0/project/.agent-hub-worktrees/20261225-221008-kiro-52e6d2"
+      }
+    },
+    {
+      "name": "导出子任务只派发一次，首次超时后以原编号恢复一次并成功",
+      "passed": true,
+      "evidence": [
+        [
+          "52e6d2",
+          "succeeded",
+          1
+        ]
+      ]
+    },
+    {
+      "name": "未合入成果被阻断，并指出具体任务和文件",
+      "passed": true,
+      "evidence": [
+        [
+          "69cbdf",
+          "failed",
+          {
+            "20261225-220516-kiro-aa005e": "max_sale_notes.md 尚未整合到主工作区"
+          }
+        ]
+      ]
+    },
+    {
+      "name": "整合后续跑成功，被阻断的主任务没有错误完成",
+      "passed": true,
+      "evidence": [
+        [
+          "69cbdf",
+          "failed"
+        ],
+        [
+          "00126e",
+          "succeeded"
+        ],
+        [
+          "e0e70c",
+          "succeeded"
+        ]
+      ]
+    },
+    {
+      "name": "续跑后集成测试和终审重新生效",
+      "passed": true,
+      "evidence": {
+        "validation": "passed",
+        "tail": "PASS 210 30 export\n",
+        "终审": [
+          [
+            "12e2d3",
+            "pass",
+            true
+          ]
+        ]
+      }
+    },
+    {
+      "name": "退款口径决策只下发一次，重复提交不生成第二条请求",
+      "passed": true,
+      "evidence": {
+        "decisions": [
+          [
+            "dispatched",
+            "只统计销售额，退款单列"
+          ]
+        ],
+        "requests": [
+          "plan2-refund"
+        ]
+      }
+    },
+    {
+      "name": "追加需求预览确认后投递",
+      "passed": true,
+      "evidence": [
+        [
+          "9be69183898276503683412e",
+          "dispatched"
+        ]
+      ]
+    },
+    {
+      "name": "主任务交付完成且没有残留待办",
+      "passed": true,
+      "evidence": [
+        "completed",
+        "passed",
+        0
+      ]
+    },
+    {
+      "name": "check.py 未被修改",
+      "passed": true,
+      "evidence": null
+    }
+  ],
+  "result": "PASS",
+  "reproduce": "scripts/live_plan2_strict.py --evidence docs/plan3-live.json"
+}
