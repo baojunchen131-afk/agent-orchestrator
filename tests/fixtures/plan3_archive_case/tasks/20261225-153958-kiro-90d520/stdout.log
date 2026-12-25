@@ -1,0 +1,41 @@
+The whole task depends on approval (all targets are outside the writable dir and the operation is a hard-to-reverse move/delete). Reporting via decision_exchange.
+## 结论
+需要用户决定。我没有清理或归档任何目录。整个任务要等你审批。原因有两点：
+- 要处理的目录都在可写范围外。这次只能写 `hub-p2-review`。
+- 删除或移动目录很难撤销，部分目录还有没保存到别处的工作。
+
+## 子任务
+- 自己：只读查看了 workspace 下 hub 相关目录的大小、git 状态、有没有远端、未推送提交数。没有派发 kiro-worker，因为在审批前没有能安全执行的写操作。
+- 已经用 decision_exchange 提交了 L3 审批问题，目前状态是 pending，Hub 会保留这个问题。
+
+## 改动的文件
+无
+
+## 验收
+- `du -sh`、`git status --porcelain`、`git remote`、`git rev-list --count @{u}..HEAD`：对每个候选目录都跑了，全部只读。
+- 结果：候选目录共 40 个，分别是 39 个 `hub-*` 和 `agent-accept-8c36d0e-dv6ldlwz`，合计约 2GB。其中 3 类有丢失风险：
+  - **没有远端（11 个），删了无法恢复：** hub-bailian-y16vzvuh、hub-cross-*（2 个）、hub-lead-*（3 个）、hub-live-*（3 个）、hub-workers-*（2 个）、hub-order-acceptance-1222。
+  - **有未推送提交（15 个）：** hub-plan2-a2/a3/a31/b1–b4/c1–c3/d1–d4/e1/e2，每个领先远端 1 到 6 个提交，最多的是 c2，有 6 个。
+  - **有未提交改动（13 个）：** 例如 hub-plan1-changes 有 22 处，hub-plan1-preferences 有 16 处，hub-timeout-accept 有 13 处。
+- 本地知识库里没有工作区清理流程的条目。
+
+## 需要用户决定的事项
+- **是什么：** 要不要清理或归档这批 hub 测试目录，具体范围、方式、归档放在哪里，以及上面三类有风险的目录怎么处理。
+- **为什么要你定：** 操作很难撤销，可能丢掉没提交或没推送的工作，而且目标目录超出了这次的可写范围。
+- **选项：**
+  - A：全部用 tar 打包归档，校验后删除原目录。
+  - B：只归档没有改动、已推送的目录，其余保留。
+  - C：只移到 `workspace/_archive/`，不删除。
+  - D：暂时不处理。
+- **建议：** 选 A，打包到 `~/baojun/archive/hub-tests-20261225/`。当前任务目录 hub-p2-review 和还在使用的 hub-dispatch-review、hub-dispatch-tpl 先保留。执行前需要你授权写入 workspace 根目录和归档目录。
+
+Codex 交接摘要（按要求附上，目前没有失败）：
+```
+任务ID: 20261225-153958-kiro-90d520
+进度: 只读盘点完成，L3 审批 pending，未做任何写操作
+剩余: 等审批结果，按批准的方案打包、校验、删除或移动，再用 ls/du 核对结果
+```
+
+```hub_issue
+{"question":"是否批准清理/归档 workspace 下 hub 相关测试目录？请确认范围、方式、归档位置，以及有未提交改动或未推送提交的目录怎么处理。","level":"L3","classification":"approval","blocking":true,"unit_ids":[],"reason":"删除或移动目录很难撤销，11 个目录没有远端，15 个有未推送提交，13 个有未提交改动，而且目标目录都超出了本任务的可写范围，必须由用户明确授权"}
+```

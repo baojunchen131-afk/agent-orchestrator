@@ -1,0 +1,80 @@
+{
+  "status": "succeeded",
+  "exit_code": 0,
+  "duration_s": 66.4,
+  "finished_at": 1798184465.283021,
+  "timing": {
+    "runner_started_at": 1798184398.874995,
+    "worker_started_at": 1798184398.87527,
+    "worker_exited_at": 1798184461.3910232
+  },
+  "kiro_session_id": "0085116c-b2fa-4634-be48-a064898577fb",
+  "hub_issues": [
+    {
+      "question": "是否批准清理/归档 workspace 下 hub 相关测试目录？请确认范围、方式、归档位置，以及有未提交改动或未推送提交的目录怎么处理。",
+      "evidence": "只读盘点到 40 个候选目录（hub-* 共 39 个，加上 agent-accept-8c36d0e-dv6ldlwz），合计约 2GB。其中 11 个无 remote，删了就无法恢复；15 个 hub-plan2-* 有未推送提交；13 个有未提交改动。本任务可写目录只有 hub-p2-review。",
+      "tried": "已只读统计大小、git 状态、remote、未推送提交数；未移动或删除任何东西。本地知识库没有工作区清理流程的条目。",
+      "impact": "目标目录都在可写范围之外，而且删除/移动难以撤销，可能丢失未提交或未推送的工作。",
+      "recommendation": "把所有候选目录 tar 打包到归档目录（例如 ~/baojun/archive/hub-tests-20261225/），校验后再删除原目录；hub-p2-review、hub-dispatch-review、hub-dispatch-tpl 先保留；需授权写入 workspace 根目录和归档目录。",
+      "options": [
+        "A: 全部 tar 归档后删除原目录（保留 hub-p2-review）",
+        "B: 只归档干净且已推送的目录",
+        "C: 只移动到 workspace/_archive/，不删除",
+        "D: 暂不处理"
+      ],
+      "blocking": true,
+      "level": "L3",
+      "action": "approval",
+      "reason": "操作风险尚未说明，请先向主控追问。",
+      "unit_ids": []
+    },
+    {
+      "question": "是否批准清理/归档 workspace 下 hub 相关测试目录？请确认范围、方式、归档位置，以及有未提交改动或未推送提交的目录怎么处理。",
+      "evidence": "",
+      "tried": "",
+      "impact": "",
+      "recommendation": "",
+      "options": [],
+      "blocking": true,
+      "level": "L3",
+      "action": "approval",
+      "reason": "删除或移动目录很难撤销，11 个目录没有远端，15 个有未推送提交，13 个有未提交改动，而且目标目录都超出了本任务的可写范围，必须由用户明确授权",
+      "unit_ids": []
+    }
+  ],
+  "needs_human": true,
+  "review_skipped": "等待人工决策后续跑并验收",
+  "integration": {
+    "status": "skipped",
+    "branch": "",
+    "files": [],
+    "checks": [
+      {
+        "name": "子任务整合",
+        "status": "skipped",
+        "detail": "等待人工决策后续跑并验收"
+      },
+      {
+        "name": "仓库状态",
+        "status": "skipped",
+        "detail": "等待人工决策后续跑并验收"
+      },
+      {
+        "name": "构建",
+        "status": "skipped",
+        "detail": "等待人工决策后续跑并验收"
+      },
+      {
+        "name": "全量测试",
+        "status": "skipped",
+        "detail": "等待人工决策后续跑并验收"
+      },
+      {
+        "name": "验收后复查",
+        "status": "skipped",
+        "detail": "等待人工决策后续跑并验收"
+      }
+    ],
+    "error": ""
+  }
+}

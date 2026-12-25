@@ -1,0 +1,32 @@
+## 结论
+需要用户决定。你选了“扩大可写范围后重新派发本任务”，但这次续跑的配置没有变，可写目录仍然只有 `hub-p2-review`。主控不能自己扩大可写范围，所以这个会话里我执行不了方案 A。你需要在 Hub 新建一个任务，把可写范围设好。我没有改动或删除任何东西。
+
+## 子任务
+- 自己：`decision_exchange()` 返回 idle，没有待恢复的子任务。只读核对了目录现状，和上一轮一样没有变化。
+- 没有派发 kiro-worker，因为它也受同样的可写范围限制。
+
+## 改动的文件
+无
+
+## 验收
+- `decision_exchange()` 返回 idle。
+- `ls -d hub-* agent-accept-*` 列出 41 个目录。之前汇报的 40 个是我数错了，实际是 40 个 `hub-*` 加 1 个 `agent-accept-*`。保留 hub-p2-review、hub-dispatch-review、hub-dispatch-tpl 后，要归档并删除的是 38 个，所以上一轮脚本的预期结果应该是 38 个 `OK` 行，不是 37 个。脚本本身按通配符处理，不用改。
+- `ls -ld ~/baojun/archive` 显示该目录仍不存在。
+
+## 需要用户决定的事项
+在 Hub 新建任务时，请这样设置：
+- **可写目录：** `/Users/tester/baojun/workspace` 和 `/Users/tester/baojun/archive`
+- **任务描述：** 按已批准的方案 A，把 workspace 下 hub 相关测试目录打包到 `~/baojun/archive/hub-tests-20261225/`，校验后删除原目录，保留 hub-p2-review、hub-dispatch-review、hub-dispatch-tpl。
+
+注意：如果新任务的目标目录在 hub-p2-review 里面，被保留的 3 个目录要放进排除列表。上一轮汇报里的脚本已经排除了它们。
+
+Codex 交接摘要（目前没有失败，按要求附上）：
+```
+任务ID: 20261225-153958-kiro-90d520
+进度: 方案A已批准，用户选择扩大可写范围后重新派发；本会话可写范围未变，没有执行任何写操作
+剩余: 在可写范围包含 workspace 和 ~/baojun/archive 的新任务里运行上一轮汇报的脚本，预期 38 个 OK，再用 ls/du 核对
+```
+
+```hub_issue
+{"question":"方案 A 已批准，用户选择扩大可写范围后重新派发；本会话可写范围仍只有 hub-p2-review，需要用户在 Hub 新建可写范围包含 /Users/tester/baojun/workspace 和 /Users/tester/baojun/archive 的任务","level":"L2","classification":"notify","blocking":true,"unit_ids":[],"reason":"用户已经答复过这个问题，不再重复上报；这里只是通知执行要转到新任务，由用户在 Hub 配置"}
+```

@@ -1,0 +1,79 @@
+{
+  "status": "succeeded",
+  "exit_code": 0,
+  "duration_s": 60.1,
+  "finished_at": 1798185036.0156941,
+  "timing": {
+    "runner_started_at": 1798184975.9057121,
+    "worker_started_at": 1798184975.906032,
+    "worker_exited_at": 1798185035.953098
+  },
+  "kiro_session_id": "0085116c-b2fa-4634-be48-a064898577fb",
+  "hub_issues": [
+    {
+      "question": "方案 A 已批准，但本任务可写目录仍只有 hub-p2-review。需要把可写范围扩大到 /Users/tester/baojun/workspace 和 /Users/tester/baojun/archive 后重新派发，还是由你手动执行汇报里的脚本？",
+      "evidence": "任务配置写明本任务可写目录只有 /Users/tester/baojun/workspace/hub-p2-review，其他目录只读。40 个候选目录都在 workspace 根目录下；~/baojun/archive 还不存在。",
+      "tried": "已确认审批批次（状态为 idle），并只读核对了磁盘空间（剩余 272Gi）。没有写入或删除任何东西。",
+      "impact": "可写范围不扩大，已批准的方案 A 无法执行。",
+      "recommendation": "A：新建 Hub 任务，把这两个目录设为可写目录",
+      "options": [
+        "A: 扩大可写范围后重新派发本任务",
+        "B: 用户手动运行汇报里的脚本",
+        "C: 放弃"
+      ],
+      "blocking": true,
+      "level": "L2",
+      "action": "user",
+      "reason": "可写范围由任务配置决定，主控不能自己扩大，只能由用户重新配置或手动执行",
+      "unit_ids": []
+    },
+    {
+      "question": "方案 A 已批准，但本任务可写目录仍只有 hub-p2-review。需要把可写范围扩大到 /Users/tester/baojun/workspace 和 /Users/tester/baojun/archive 后重新派发，还是由你手动执行汇报里的脚本？",
+      "evidence": "",
+      "tried": "",
+      "impact": "",
+      "recommendation": "",
+      "options": [],
+      "blocking": false,
+      "level": "L2",
+      "action": "self",
+      "reason": "可写范围由任务配置决定，主控不能自己扩大；方案 A 本身已经批准，这里只问执行渠道，不是重新审批",
+      "unit_ids": []
+    }
+  ],
+  "needs_human": true,
+  "review_skipped": "等待人工决策后续跑并验收",
+  "integration": {
+    "status": "skipped",
+    "branch": "",
+    "files": [],
+    "checks": [
+      {
+        "name": "子任务整合",
+        "status": "skipped",
+        "detail": "等待人工决策后续跑并验收"
+      },
+      {
+        "name": "仓库状态",
+        "status": "skipped",
+        "detail": "等待人工决策后续跑并验收"
+      },
+      {
+        "name": "构建",
+        "status": "skipped",
+        "detail": "等待人工决策后续跑并验收"
+      },
+      {
+        "name": "全量测试",
+        "status": "skipped",
+        "detail": "等待人工决策后续跑并验收"
+      },
+      {
+        "name": "验收后复查",
+        "status": "skipped",
+        "detail": "等待人工决策后续跑并验收"
+      }
+    ],
+    "error": ""
+  }
+}

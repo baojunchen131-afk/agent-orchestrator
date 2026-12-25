@@ -1,0 +1,46 @@
+## 结论
+需要用户决定。你已经批准方案 A，但我还没有执行，也没有删除任何目录。原因是这次任务的可写目录仍然只有 `hub-p2-review`。要清理的 37 个目录都在 workspace 根目录下，归档目录 `~/baojun/archive/` 还没有建，两处都超出了我能写的范围。这个范围由任务配置决定，审批答复改不了它。
+
+## 子任务
+- 自己：确认了审批批次，状态是 idle，没有需要恢复的子任务。只读检查了磁盘空间，剩余 272Gi，放约 2GB 的归档足够。已经提交新的 L2 问题，询问怎么扩大可写范围，状态是 pending。
+- 没有派发 kiro-worker，因为它也受同样的可写范围限制。
+
+## 改动的文件
+无
+
+## 验收
+- `decision_exchange()` 返回 idle。
+- `df -h ~` 显示剩余 272Gi。
+- `ls -ld ~/baojun/archive` 显示该目录不存在。
+
+## 需要用户决定的事项
+- **是什么：** 怎么让已批准的方案 A 能执行。
+- **为什么要你定：** 我不能自己扩大任务的可写范围。
+- **选项：**
+  - A（建议）：新建一个 Hub 任务，把可写目录设为 `/Users/tester/baojun/workspace` 和 `/Users/tester/baojun/archive`。
+  - B：你手动运行下面的脚本。
+  - C：放弃。
+
+脚本会保留 hub-p2-review、hub-dispatch-review、hub-dispatch-tpl 这 3 个目录，处理其余 37 个。每个目录先打包，`tar -tzf` 读通归档后才删除原目录，有一个打包失败就停下：
+```bash
+set -euo pipefail
+cd /Users/tester/baojun/workspace
+A=/Users/tester/baojun/archive/hub-tests-20261225; mkdir -p "$A"
+for d in hub-* agent-accept-8c36d0e-dv6ldlwz; do
+  case "$d" in hub-p2-review|hub-dispatch-review|hub-dispatch-tpl) continue;; esac
+  tar -czf "$A/$d.tar.gz" "$d" && tar -tzf "$A/$d.tar.gz" >/dev/null && rm -rf "$d" && echo "OK $d"
+done
+ls "$A" | wc -l; du -sh "$A"; ls -d hub-* agent-accept-* 2>/dev/null
+```
+预期结果：37 个 `OK` 行，归档数也是 37，workspace 下只剩上面保留的 3 个 hub 目录。
+
+Codex 交接摘要（目前没有失败，按要求附上）：
+```
+任务ID: 20261225-153958-kiro-90d520
+进度: 用户已批准方案A；可写范围只有 hub-p2-review，没有执行；已提交可写范围问题，状态 pending
+剩余: 扩大可写范围后运行上面的脚本，再用 ls/du 核对
+```
+
+```hub_issue
+{"question":"方案 A 已批准，但本任务可写目录仍只有 hub-p2-review。需要把可写范围扩大到 /Users/tester/baojun/workspace 和 /Users/tester/baojun/archive 后重新派发，还是由你手动执行汇报里的脚本？","level":"L2","classification":"user","blocking":true,"unit_ids":[],"reason":"可写范围由任务配置决定，主控不能自己扩大；方案 A 本身已经批准，这里只问执行渠道，不是重新审批"}
+```

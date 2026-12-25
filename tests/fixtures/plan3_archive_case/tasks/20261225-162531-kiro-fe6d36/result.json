@@ -1,0 +1,80 @@
+{
+  "status": "succeeded",
+  "exit_code": 0,
+  "duration_s": 36.7,
+  "finished_at": 1798187168.558105,
+  "timing": {
+    "runner_started_at": 1798187131.8586922,
+    "worker_started_at": 1798187131.858957,
+    "worker_exited_at": 1798187168.1997418
+  },
+  "kiro_session_id": "0085116c-b2fa-4634-be48-a064898577fb",
+  "hub_issues": [
+    {
+      "question": "方案 A 已批准，用户选择扩大可写范围后重新派发；本会话可写范围仍只有 hub-p2-review，需要用户在 Hub 新建可写范围包含 /Users/tester/baojun/workspace 和 /Users/tester/baojun/archive 的任务",
+      "evidence": "",
+      "tried": "",
+      "impact": "",
+      "recommendation": "",
+      "options": [],
+      "blocking": false,
+      "level": "L2",
+      "action": "notify",
+      "reason": "用户已经答复过这个问题，不再重复上报；这里只是通知执行要转到新任务，由用户在 Hub 配置",
+      "unit_ids": []
+    }
+  ],
+  "needs_human": true,
+  "integration": {
+    "status": "skipped",
+    "branch": "main",
+    "files": [],
+    "checks": [
+      {
+        "name": "子任务整合",
+        "status": "passed",
+        "detail": "必需子任务均已成功并整合"
+      },
+      {
+        "name": "分支检查",
+        "status": "passed",
+        "detail": "仍在 main"
+      },
+      {
+        "name": "冲突检查",
+        "status": "passed",
+        "detail": "无未解决冲突"
+      },
+      {
+        "name": "文件差异",
+        "status": "passed",
+        "detail": "0 个文件有改动"
+      },
+      {
+        "name": "构建",
+        "status": "skipped",
+        "detail": "未配置构建命令"
+      },
+      {
+        "name": "全量测试",
+        "status": "skipped",
+        "detail": "未配置测试命令"
+      },
+      {
+        "name": "验收后复查",
+        "status": "skipped",
+        "detail": "未运行构建或测试"
+      }
+    ],
+    "error": ""
+  },
+  "final_snapshot": {
+    "root": "/Users/tester/baojun/workspace/hub-p2-review",
+    "branch": "main",
+    "head": "5bca0e47d9edaa7173110b62c485f900d881955f",
+    "commit": "912a447ebc727022fb9531fd833361f415757da4",
+    "ref": "refs/agent-hub/snapshots/20261225-162531-kiro-fe6d36-final",
+    "files": {}
+  },
+  "review_skipped": "没有代码改动"
+}
