@@ -45,6 +45,30 @@ def _untracked(cwd: Path) -> dict:
     return result
 
 
+REVIEW_CONDITION = "存在代码改动且满足独立审查条件"
+
+
+def skip_reason(review_mode: str, has_git_base: bool | None = None) -> str | None:
+    """派发前就能确定的跳过终审原因（start_review 与派发预览共用）。has_git_base 为 None 表示还不知道。
+
+    没有代码改动、读取改动失败、找不到不同家族裁判只能在任务结束后判断。
+    """
+    if review_mode == "off":
+        return "独立审查已关闭"
+    if has_git_base is False:
+        return "目标目录不是 git 仓库，无法生成 diff"
+    return None
+
+
+def in_repo(cwd: Path) -> bool:
+    """只读判断目录是否在 Git 仓库内（baseline 的第一步，不写对象）。"""
+    try:
+        _git(cwd, "rev-parse", "--show-toplevel")
+        return True
+    except (subprocess.CalledProcessError, OSError, subprocess.SubprocessError):
+        return False
+
+
 def baseline(cwd: Path) -> dict | None:
     try:
         root = _git(cwd, "rev-parse", "--show-toplevel").strip()

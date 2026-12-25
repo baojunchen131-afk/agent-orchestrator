@@ -521,13 +521,13 @@ def review_stale(review_id: str, settings: Settings) -> str:
 
 def start_review(kiro_task_id: str, settings: Settings, result: dict | None = None) -> dict:
     """Kiro 任务结束后调用（runner 里）。返回 {review_id} 或 {review_skipped: 原因}。"""
-    if settings.review_mode == "off":
-        return {"review_skipped": "独立审查已关闭"}
+    if reason := review.skip_reason(settings.review_mode):
+        return {"review_skipped": reason}
     task_dir = task_path(kiro_task_id, settings)
     meta = _read_meta(task_dir)
     base = meta.get("git_base")
-    if not base:
-        return {"review_skipped": "目标目录不是 git 仓库，无法生成 diff"}
+    if reason := review.skip_reason(settings.review_mode, bool(base)):
+        return {"review_skipped": reason}
     cwd = Path(meta["cwd"])
     try:
         changes = review.collect_changes(cwd, base)

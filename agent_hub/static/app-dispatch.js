@@ -18,11 +18,23 @@ const ROLE_OPTIONS = {
 };
 const CODEX_CN = { forbidden: "禁止", must: "会使用", may: "可能使用", none: "不会使用" };
 const LIMIT_CN = { max_children: (n) => `子任务最多 ${n} 次`, max_autofix: (n) => `自动修复最多 ${n} 次`,
-  max_parallel: (n) => `并行子任务最多 ${n} 个`, max_duration_s: (n) => `整链最长 ${n} 秒` };
+  max_duration_s: (n) => `整链最长 ${n} 秒` };
 
 function previewLimits(limits) {
-  const parts = Object.entries((limits && limits.budget) || {}).filter(([k]) => LIMIT_CN[k]).map(([k, v]) => LIMIT_CN[k](v));
-  return parts.length ? "遵循现有预算：" + parts.join("，") : "遵循现有预算（未设置额外上限）";
+  const budget = (limits && limits.budget) || {};
+  const parts = Object.entries(budget).filter(([k]) => LIMIT_CN[k]).map(([k, v]) => LIMIT_CN[k](v));
+  const per = Object.entries((limits && limits.per_worker) || {}).map(([w, n]) => `${w} 最多 ${n} 次`);
+  if (per.length) parts.push("单 Worker 限额：" + per.join("、"));
+  return parts.length ? "遵循实际预算：" + parts.join("，") : "遵循实际预算（未设置额外上限）";
+}
+
+// 系统并发、项目预算和主控共享上限分开显示，不把系统上限说成本任务一定能拿到的并发
+function previewConcurrency(limits) {
+  const budget = limits.budget || {};
+  const caps = [`系统 Worker 共享上限 ${limits.max_running}`];
+  if (budget.max_parallel !== undefined) caps.push(`项目预算并行上限 ${budget.max_parallel}`);
+  const own = limits.serial ? "串行执行" : `子任务最多同时 ${limits.task_parallel} 个`;
+  return `${own}（${caps.join("，")}）；主控共享并发上限 ${limits.max_kiro_running}（Kiro、Codex、百炼主控共用）`;
 }
 
 function renderDispatchPreview(box, data, direct) {
@@ -34,8 +46,10 @@ function renderDispatchPreview(box, data, direct) {
     /独立审查|配置|命令/.test(data.error) ? h("a", { href: "#/config", class: "preview-link" }, "前往配置") : null));
   if (data.steps) {
     add("执行模式", direct ? "直接派发（不适用执行模式）" : data.mode_name);
-    const roles = Object.entries(data.codex_roles || {}).map(([role, level]) => `${role}${level === "may" ? "（可能）" : ""}`);
-    add("Codex 调用", CODEX_CN[data.codex] + (roles.length ? "：" + roles.join("、") : ""), `codex-${data.codex}`);
+    add("Codex 调用", CODEX_CN[data.codex] || "未知", `codex-${data.codex}`);
+    for (const d of data.codex_detail || []) {
+      add(`· ${d.role}`, `${d.level === "must" ? "会使用" : "可能使用"}：${d.reason}`);
+    }
     if (!direct) {
       add("规划者", data.roles.planner);
       add("主控", data.roles.controller);
@@ -43,8 +57,8 @@ function renderDispatchPreview(box, data, direct) {
     add("执行者", data.roles.worker);
     if (!direct) add("裁判", data.roles.reviewer);
     if (data.limits) {
-      add("派发限制", previewLimits(data.limits));
-      add("并发限制", `Worker 同时最多 ${data.limits.max_running} 个，Kiro 主控同时最多 ${data.limits.max_kiro_running} 个`);
+      add("派发次数", previewLimits(data.limits));
+      if (!direct) add("并发上限", previewConcurrency(data.limits));
     }
     for (const w of data.warnings || []) rows.push(h("div", { class: "hint warn" }, w));
   }

@@ -63,8 +63,10 @@ def tasks(env):
 def test_saver_preview_forbids_codex_and_creates_nothing(client, env):
     p = preview(client, body(env, mode="saver", economy=False, saver=True))
     assert p["ok"] and p["mode"] == "saver" and p["codex"] == "forbidden" and p["codex_roles"] == {}
-    assert p["roles"] == {"planner": "不启用", "controller": "Kiro", "worker": "Kiro", "reviewer": "claude-bailian"}
-    assert p["steps"][:2] == ["Kiro 主控", "Kiro Worker 并行执行"] and p["steps"][-2:] == ["claude-bailian 独立终审", "交付"]
+    assert p["roles"] == {"planner": "不启用独立规划", "controller": "Kiro", "worker": "Kiro（按需派发）",
+                          "reviewer": "claude-bailian（满足条件时终审）"}
+    assert p["steps"][:2] == ["Kiro 主控", "Kiro 按需执行，支持并行"]
+    assert p["steps"][-2:] == ["claude-bailian 独立终审（存在代码改动且满足独立审查条件）", "交付"]
     assert "未配置测试命令" in p["steps"][2]  # 没有测试命令时不能写成必定自动测试
     assert p["limits"]["economy_caps"] == {} and p["limits"]["max_running"] >= 1
     assert p["effective"] == {"worker": "kiro", "preferred_worker": "kiro", "reviewer": "claude", "planner": "none",
@@ -82,7 +84,8 @@ def test_codex_plan_template_uses_codex(client, env):
     assert p["ok"], p
     assert p["codex"] == "must" and p["codex_roles"]["规划者"] == "must"
     assert p["steps"][0] == "Codex 只读规划" and p["steps"][1] == "Kiro 主控"
-    assert p["steps"][2].startswith("自动选择执行者（候选")
+    assert p["steps"][2] == "按任务内容和可用性自动选择执行者，支持并行"
+    assert p["roles"]["worker"].startswith("自动选择（候选")
 
 
 def test_auto_and_random_routes_report_may(client, env):
@@ -120,7 +123,7 @@ def test_review_off_is_reported_and_blocks_saver(client, env):
     home.mkdir(exist_ok=True)
     (home / "config.json").write_text(json.dumps({"review_mode": "off"}))
     p = preview(client, body(env, mode="standard"))
-    assert p["roles"]["reviewer"] == "独立审查已关闭" and any("已关闭" in w for w in p["warnings"])
+    assert p["roles"]["reviewer"] == "不做终审（独立审查已关闭）" and any("已关闭" in w for w in p["warnings"])
     p = preview(client, body(env, mode="saver"))
     assert not p["ok"] and "独立审查" in p["error"]
 
@@ -163,3 +166,62 @@ def test_preview_matches_actual_dispatch(client, env):
         "worker": p["effective"]["worker"], "preferred_worker": p["effective"]["preferred_worker"],
         "reviewer": p["effective"]["reviewer"], "economy": False, "saver": True, "template": "daily-coding"}
     client.post(f"/api/tasks/{r.json()['task_id']}/cancel")
+
+
+def _codex(client, env, **kw):
+    p = preview(client, body(env, **kw))
+    return p["codex"], p["codex_roles"], {d["role"]: d["reason"] for d in p["codex_detail"]}
+
+
+@pytest.mark.parametrize("kw, codex, roles", [
+    (dict(mode="saver"), "forbidden", {}),
+    (dict(mode="saver", worker="codex-lead", preferred_worker="codex", reviewer="codex"), "forbidden", {}),
+    (dict(mode="standard"), "none", {}),
+    (dict(mode="standard", planner="codex"), "must", {"规划者": "must"}),
+    (dict(mode="standard", worker="codex-lead", reviewer="claude"), "must", {"主控": "must"}),
+    (dict(mode="standard", preferred_worker="codex"), "may", {"执行者": "may"}),
+    (dict(mode="standard", reviewer="codex"), "may", {"裁判": "may"}),
+    (dict(mode="standard", reviewer="auto", preferred_worker="dsh"), "may", {"裁判": "may"}),
+    (dict(mode="standard", preferred_worker="auto"), "may", {"执行者": "may"}),
+    (dict(mode="standard", preferred_worker="random"), "may", {"执行者": "may"}),
+    (dict(mode="standard", worker="random"), "may", {"主控": "may"}),
+    (dict(mode="standard", planner="codex", preferred_worker="codex"), "must", {"规划者": "must", "执行者": "may"}),
+], ids=["saver", "saver-locks", "standard-kiro", "codex-planner", "codex-lead", "codex-worker", "codex-reviewer",
+        "auto-reviewer", "auto-route", "random-route", "random-lead", "mixed"])
+def test_codex_usage_by_role(client, env, kw, codex, roles):
+    got, got_roles, reasons = _codex(client, env, **kw)
+    assert (got, got_roles) == (codex, roles)
+    assert all(reasons.values())  # 每个角色都给出触发条件
+
+
+def test_codex_reviewer_not_counted_when_review_cannot_run(client, env, monkeypatch):
+    _, _, reasons = _codex(client, env, mode="standard", reviewer="codex")
+    assert reasons["裁判"] == "存在代码改动且满足独立审查条件"
+    nogit = env.parent / "nogit"  # 不是 Git 仓库：派发前就能确定不做终审
+    nogit.mkdir()
+    monkeypatch.setenv("AGENT_HUB_ALLOWED_ROOTS", f"{env}:{nogit}")
+    p = preview(client, {**body(env, mode="standard", reviewer="codex"), "cwd": str(nogit)})
+    assert (p["codex"], p["codex_roles"]) == ("none", {}) and "不是 git 仓库" in p["roles"]["reviewer"]
+    (env.parent / "home").mkdir(exist_ok=True)
+    (env.parent / "home" / "config.json").write_text(json.dumps({"review_mode": "off"}))
+    assert _codex(client, env, mode="standard", reviewer="codex")[:2] == ("none", {})
+    assert _codex(client, env, mode="standard", reviewer="auto", preferred_worker="dsh")[:2] == ("none", {})
+
+
+def test_direct_codex_is_must(client, env):
+    p = preview(client, {"worker": "codex", "cwd": str(env), "prompt": "实现"})
+    assert p["codex"] == "must" and p["codex_detail"][0]["reason"] == "直接派发给 Codex 执行"
+
+
+def test_serial_and_concurrency_labels(client, env):
+    home = env.parent / "home"
+    home.mkdir(exist_ok=True)
+    p = preview(client, body(env, mode="saver"))
+    assert p["limits"]["serial"] is False and p["limits"]["task_parallel"] == p["limits"]["max_running"]
+    (home / "budgets.json").write_text(json.dumps({"default": {"max_parallel": 1}}))
+    p = preview(client, body(env, mode="saver"))
+    assert p["limits"]["serial"] is True and p["steps"][1] == "Kiro 按需执行，串行执行"
+    (home / "config.json").write_text(json.dumps({"max_running": 1}))
+    (home / "budgets.json").unlink()
+    p = preview(client, body(env, mode="standard", preferred_worker="dsh"))
+    assert p["limits"]["serial"] is True and p["steps"][1] == "DSH 按需执行，串行执行"

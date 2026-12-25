@@ -94,7 +94,8 @@ async function main() {
       await page.go(`${origin}/#/new`);
       await page.waitFor(`[...document.querySelectorAll("select")].some(s => [...s.options].some(o => o.value === ${JSON.stringify(project)}))`);
       await page.eval(H);
-      await sleep(600);
+      await page.eval(`setSel("select.mono", ${JSON.stringify(project)})`);  // 选 Git 项目，否则预览会如实显示不做终审
+      await page.waitFor(`preview().trim() !== "" && !preview().includes("正在计算")`);
     };
     for (const [label, width] of [["桌面", 1440], ["窄屏", 390]]) {
       await page.send("Emulation.setDeviceMetricsOverride", { width, height: 1100, deviceScaleFactor: 1, mobile: width < 600 });
@@ -113,6 +114,8 @@ async function main() {
         await expect(`txt().includes("极致省额锁定") && txt().includes("推荐")`, "锁定标识与推荐");
         await page.waitFor(`preview().includes("Kiro 主控") && preview().includes("禁止") && preview().includes("claude-bailian 独立终审")`);
         await expect(`preview().includes("未配置测试命令")`, "未配置测试命令时不显示必定自动测试");
+        await expect(`preview().includes("Kiro 按需执行") && preview().includes("满足条件时终审") && preview().includes("主控共享并发上限")`, "按需描述与共享并发");
+        await expect(`!preview().includes("Kiro Worker 并行执行")`, "不再使用绝对描述");
         await page.shot(shotName);
       });
       await step("三种模式互斥，切换不清空任务内容、目录和验收要求", async () => {
@@ -198,13 +201,16 @@ async function main() {
       await step("全局审查关闭时极致省额给出原因和配置入口", async () => {
         await fetch(`${origin}/api/config`, { method: "PUT", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
           body: JSON.stringify({ review_mode: "off" }) });
-        await open();
-        await page.waitFor(`preview().includes("独立审查") && [...document.querySelectorAll(".dispatch-preview a")].some(a => a.getAttribute("href") === "#/config")`);
-        await expect(`$('input[name="dispatch-mode"][value="saver"]').checked`, "不静默切换模式");
-        await page.eval(`mode("standard")`);
-        await page.waitFor(`preview().includes("独立审查已关闭")`);
-        await fetch(`${origin}/api/config`, { method: "PUT", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-          body: JSON.stringify({ review_mode: null }) });
+        try {
+          await open();
+          await page.waitFor(`preview().includes("独立审查") && [...document.querySelectorAll(".dispatch-preview a")].some(a => a.getAttribute("href") === "#/config")`);
+          await expect(`$('input[name="dispatch-mode"][value="saver"]').checked`, "不静默切换模式");
+          await page.eval(`mode("standard")`);
+          await page.waitFor(`preview().includes("独立审查已关闭")`);
+        } finally {
+          await fetch(`${origin}/api/config`, { method: "PUT", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+            body: JSON.stringify({ review_mode: null }) });
+        }
       });
       await step("配置页模板编辑支持执行模式与锁定", async () => {
         await page.go(`${origin}/#/config`);

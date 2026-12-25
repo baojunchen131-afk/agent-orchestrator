@@ -4,6 +4,7 @@
 不进入锁内阶段：不创建任务目录、不启动 Runner、不调用模型。随机路由只列候选，不当作已选定。
 """
 from ..orchestration import budgets, dispatch, routing
+from ..quality import review
 
 NAMES = {"kiro": "Kiro", "codex": "Codex", "claude": "claude-bailian", "dsh": "DSH", "workbuddy": "WorkBuddy",
          "auto": "自动选择", "random": "随机选择", "none": "不启用"}
@@ -60,78 +61,100 @@ def preview(settings, args, kwargs, deps) -> dict:
         workdir = None
     out = {"ok": error is None, "error": error, "mode": _mode(ctx), "mode_name": MODE_NAMES[_mode(ctx)],
            "direct": not ctx.controller, "review_mode": settings.review_mode, "warnings": []}
-    usage = {}  # 角色 -> must / may
+    usage = {}  # 角色 -> {"level": must / may, "reason": 触发条件}
 
-    def uses(role, level):
-        if level and (usage.get(role) != "must"):
-            usage[role] = level
+    def uses(role, level, reason):
+        if level and (usage.get(role, {}).get("level") != "must"):
+            usage[role] = {"level": level, "reason": reason}
+
+    def candidates(pool):
+        return f"候选 {'、'.join(map(_name, pool)) or '无'}"
 
     roles = {}
     if not ctx.controller:
-        pick = ctx.worker
         if requested["controller"] == "random" and workdir:
             pool = _pool(settings, [ctx.prompt], False, workdir, True)
-            roles["worker"] = f"随机选择（候选 {'、'.join(map(_name, pool)) or '无'}）"
+            roles["worker"] = f"随机选择（{candidates(pool)}）"
             if "codex" in pool:
-                uses("执行者", "must" if pool == ["codex"] else "may")
+                uses("执行者", "must" if pool == ["codex"] else "may", "随机选择的候选包含 Codex")
+            step = f"随机选择执行者直接执行（{candidates(pool)}）"
         else:
-            roles["worker"] = _name(pick)
-            uses("执行者", "must" if pick == "codex" else None)
-        out.update(roles=roles, steps=[f"{roles['worker']} 直接执行", "交付（不经主控验收和独立审查）"])
-        out["codex"] = "must" if "must" in usage.values() else "may" if usage else "none"
-        out["codex_roles"] = usage
-        return out
+            roles["worker"] = _name(ctx.worker)
+            if ctx.worker == "codex":
+                uses("执行者", "must", "直接派发给 Codex 执行")
+            step = f"{_name(ctx.worker)} 直接执行"
+        out.update(roles=roles, steps=[step, "交付（不经主控验收和独立审查）"])
+        return _finish(out, ctx, usage)
 
     # 规划者
     planner = ctx.plan_worker if ctx.planner != "none" else None
-    roles["planner"] = _name(planner) if planner else "不启用"
+    roles["planner"] = f"{_name(planner)}（只读规划）" if planner else "不启用独立规划"
     if planner == "codex":
-        uses("规划者", "must")
+        uses("规划者", "must", "先由 Codex 只读规划")
     # 主控
     if requested["controller"] == "random" and workdir:
         pool = _pool(settings, [ctx.prompt], True, workdir, True)
-        roles["controller"] = f"随机选择（候选 {'、'.join(map(_name, pool)) or '无'}）"
+        roles["controller"] = f"随机选择（{candidates(pool)}）"
         if "codex" in pool:
-            uses("主控", "must" if pool == ["codex"] else "may")
+            uses("主控", "must" if pool == ["codex"] else "may", "随机选择主控的候选包含 Codex")
     else:
         roles["controller"] = _name(ctx.worker) + ("（自动选择）" if requested["controller"] == "auto" else "")
-        uses("主控", "must" if ctx.worker == "codex" else None)
-    # 执行者（主控派发的子任务）
+        if ctx.worker == "codex":
+            uses("主控", "must", "Codex 担任主控")
+    # 执行者：主控按需派发，可能不派发、只派一个，或受预算与并发限制串行
+    limits, per_worker = {}, {}
+    if workdir:
+        try:
+            snapshot = budgets.effective(budgets.snapshot(settings.home, workdir), ctx.economy)
+            limits = {k: snapshot[k] for k in LIMIT_KEYS if k in snapshot}
+            per_worker = snapshot.get("max_per_worker", {})
+        except (OSError, ValueError) as exc:
+            out["warnings"].append(f"预算配置无效，派发会被拒绝：{exc}")
+    parallel = min(settings.max_running, limits.get("max_parallel", settings.max_running))
+    serial = parallel <= 1 or limits.get("max_children") == 1
     preferred = ctx.preferred_worker
     if preferred in ("auto", "random"):
-        pool = _pool(settings, SAMPLE_PROMPTS if preferred == "auto" else [ctx.prompt], False, workdir, preferred == "random") \
-            if workdir else []
-        label = "自动选择" if preferred == "auto" else "每个子任务随机选择"
-        roles["worker"] = f"{label}（候选 {'、'.join(map(_name, pool)) or '无'}）"
+        pool = (_pool(settings, SAMPLE_PROMPTS if preferred == "auto" else [ctx.prompt], False, workdir,
+                      preferred == "random") if workdir else [])
+        if preferred == "auto":
+            roles["worker"] = f"自动选择（{candidates(pool)}）"
+            worker_step = "按任务内容和可用性自动选择执行者"
+        else:
+            roles["worker"] = f"每个子任务随机选择（{candidates(pool)}）"
+            worker_step = "每个子任务随机选择执行者"
         if "codex" in pool:
-            uses("执行者", "may")
-        worker_step = f"{label}执行者（候选 {'、'.join(map(_name, pool)) or '无'}）"
+            uses("执行者", "may", f"{'自动' if preferred == 'auto' else '随机'}选择的候选包含 Codex，主控按需派发")
     else:
-        roles["worker"] = _name(preferred)
+        roles["worker"] = f"{_name(preferred)}（按需派发）"
+        worker_step = f"{_name(preferred)} 按需执行"
         if preferred == "codex":
-            uses("执行者", "may")  # 主控也可以不派发、自行完成
-        worker_step = "Kiro Worker 并行执行" if preferred == "kiro" else f"{_name(preferred)} 执行子任务"
-    # 裁判
-    if settings.review_mode == "off":
-        roles["reviewer"] = "独立审查已关闭"
-        review_step = "独立审查已关闭（全局设置），不做终审"
-        out["warnings"].append("全局独立审查已关闭：交付不经过独立终审。")
-    elif ctx.reviewer != "auto":
-        roles["reviewer"] = _name(ctx.reviewer)
-        review_step = f"{_name(ctx.reviewer)} 独立终审"
-        uses("裁判", "must" if ctx.reviewer == "codex" else None)
+            uses("执行者", "may", "主控按需派发给 Codex，也可能自行完成")
+    worker_step += "，串行执行" if serial else "，支持并行"
+    # 裁判：终审在任务结束后按实际改动决定，派发前只能确定一部分跳过条件
+    review_skip = review.skip_reason(settings.review_mode, review.in_repo(workdir) if workdir else None)
+    if review_skip:
+        roles["reviewer"] = f"不做终审（{review_skip}）"
+        review_step = f"不做独立终审（{review_skip}）"
+        if settings.review_mode == "off":
+            out["warnings"].append("全局独立审查已关闭：交付不经过独立终审。")
     else:
-        expected = None
-        try:
-            expected = routing.reviewer({"worker": ctx.worker, "model": ctx.used_model or "", "reviewer": "auto",
-                                         "planner": planner}, settings)[0]
-        except (ValueError, KeyError, AttributeError):
-            pass
-        roles["reviewer"] = "自动选择" + (f"（预计 {_name(expected)}）" if expected else "")
-        review_step = "自动选择裁判独立终审" + (f"（预计 {_name(expected)}）" if expected else "")
-        if expected == "codex" or routing.available(settings.codex_cmd):
-            uses("裁判", "may")  # 自动裁判按实际参与者的模型家族选择，Codex 可用时就可能被选中
-    # 测试与限额
+        if ctx.reviewer != "auto":
+            name = _name(ctx.reviewer)
+        else:
+            expected = None
+            try:
+                expected = routing.reviewer({"worker": ctx.worker, "model": ctx.used_model or "", "reviewer": "auto",
+                                             "planner": planner}, settings)[0]
+            except (ValueError, KeyError, AttributeError):
+                pass
+            name = "自动选择" + (f"，预计 {_name(expected)}" if expected else "")
+        roles["reviewer"] = f"{name}（满足条件时终审）"
+        review_step = f"{name} 独立终审（{review.REVIEW_CONDITION}）"
+        if ctx.reviewer == "codex":
+            uses("裁判", "may", review.REVIEW_CONDITION)
+        elif ctx.reviewer == "auto" and routing.available(settings.codex_cmd):
+            uses("裁判", "may", "自动裁判按实际参与者的模型家族选择，且" + review.REVIEW_CONDITION)
+    # 测试
     tests, build = [], []
     if workdir:
         try:
@@ -144,24 +167,26 @@ def preview(settings, args, kwargs, deps) -> dict:
         test_step = f"自动集成测试（{len(tests)} 条测试命令{f'、{len(build)} 条构建命令' if build else ''}）与成果整合"
     else:
         test_step = "成果整合（项目未配置测试命令，由主控自行验证）"
-    limits = {}
-    if workdir:
-        try:
-            limits = budgets.effective(budgets.snapshot(settings.home, workdir), ctx.economy)
-        except (OSError, ValueError) as exc:
-            out["warnings"].append(f"预算配置无效，派发会被拒绝：{exc}")
-    out["limits"] = {"budget": {k: limits[k] for k in LIMIT_KEYS if k in limits},
-                     "per_worker": limits.get("max_per_worker", {}),
+    out["limits"] = {"budget": limits, "per_worker": per_worker,
                      "economy_caps": dict(budgets.ECONOMY) if ctx.economy else {},
-                     "max_running": settings.max_running, "max_kiro_running": settings.max_kiro_running}
+                     "max_running": settings.max_running, "max_kiro_running": settings.max_kiro_running,
+                     "task_parallel": parallel, "serial": serial}
     steps = ([f"{_name(planner)} 只读规划"] if planner else []) + [
         f"{roles['controller']} 主控", worker_step, test_step, review_step, "交付"]
     if ctx.economy and usage:
         out["warnings"].append("节省模式下 Codex 使用低推理强度。")
-    out.update(roles=roles, steps=steps, tests=len(tests), build=len(build), codex_roles=usage,
-               codex="forbidden" if ctx.saver else "must" if "must" in usage.values() else "may" if usage else "none",
+    out.update(roles=roles, steps=steps, tests=len(tests), build=len(build),
                effective={"worker": ctx.worker, "preferred_worker": preferred, "reviewer": ctx.reviewer,
                           "planner": ctx.planner, "economy": ctx.economy, "saver": ctx.saver})
+    return _finish(out, ctx, usage)
+
+
+def _finish(out, ctx, usage):
+    """汇总 Codex 使用：极致省额为禁止；任一角色明确使用为 must；否则有可能使用的角色为 may；都没有为 none。"""
+    levels = [u["level"] for u in usage.values()]
+    out["codex"] = "forbidden" if ctx.saver else "must" if "must" in levels else "may" if levels else "none"
+    out["codex_roles"] = {role: u["level"] for role, u in usage.items()}
+    out["codex_detail"] = [{"role": role, **u} for role, u in usage.items()]
     if ctx.saver and usage:  # 极致省额锁定后不应出现任何 Codex 路径
         out.update(ok=False, error="极致省额配置异常：仍存在 Codex 路径 " + "、".join(usage))
     return out
