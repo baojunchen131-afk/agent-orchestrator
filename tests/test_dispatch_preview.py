@@ -225,3 +225,28 @@ def test_serial_and_concurrency_labels(client, env):
     (home / "budgets.json").unlink()
     p = preview(client, body(env, mode="standard", preferred_worker="dsh"))
     assert p["limits"]["serial"] is True and p["steps"][1] == "DSH 按需执行，串行执行"
+
+
+def test_sandboxed_lead_never_routes_children_to_codex(client, env, monkeypatch):
+    """KB-036 补充：Kiro / 百炼主控在系统沙箱中运行时，子任务自动和随机路由不会选 Codex（routing.choose 的沙箱规则）。"""
+    from agent_hub.execution import sandbox
+    if not sandbox.available():
+        pytest.skip("本机没有 sandbox-exec")
+    monkeypatch.setenv("AGENT_HUB_KIRO_SANDBOX", "true")
+    for worker in ("auto", "random"):
+        p = preview(client, body(env, mode="standard", preferred_worker=worker, reviewer="claude"))
+        assert "Codex" not in p["roles"]["worker"] and p["codex"] == "none", p["roles"]
+    p = preview(client, body(env, mode="standard", worker="codex-lead", preferred_worker="auto", reviewer="claude"))
+    assert "Codex" in p["roles"]["worker"] and p["codex_roles"]["执行者"] == "may"  # Codex 主控不进沙箱
+
+
+def test_auto_reviewer_respects_family_rule(client, env):
+    p = preview(client, body(env, mode="standard", worker="codex-lead", preferred_worker="dsh", reviewer="auto"))
+    assert "裁判" not in p["codex_roles"]  # Codex 主控时自动裁判不会选同家族的 Codex
+    p = preview(client, body(env, mode="standard", planner="codex", preferred_worker="dsh", reviewer="auto"))
+    assert "裁判" not in p["codex_roles"]
+
+
+def test_random_lead_excludes_named_reviewer(client, env):
+    p = preview(client, body(env, mode="standard", worker="random", preferred_worker="kiro", reviewer="codex"))
+    assert "Codex" not in p["roles"]["controller"] and "主控" not in p["codex_roles"]

@@ -4,6 +4,7 @@
 不进入锁内阶段：不创建任务目录、不启动 Runner、不调用模型。随机路由只列候选，不当作已选定。
 """
 from ..orchestration import budgets, dispatch, routing
+from ..execution import sandbox
 from ..quality import review
 
 NAMES = {"kiro": "Kiro", "codex": "Codex", "claude": "claude-bailian", "dsh": "DSH", "workbuddy": "WorkBuddy",
@@ -18,7 +19,7 @@ def _name(worker):
     return NAMES.get(worker, worker)
 
 
-def _pool(settings, prompts, controller, cwd, randomize):
+def _pool(settings, prompts, controller, cwd, randomize, parent=None):
     """routing.choose 会逐个询问 eligible：记录询问过的可用执行者，得到候选集合，不做实际选择。"""
     seen = []
 
@@ -29,7 +30,7 @@ def _pool(settings, prompts, controller, cwd, randomize):
 
     for prompt in prompts:
         try:
-            routing.choose(prompt, settings, controller, cwd, {}, randomize=randomize, eligible=eligible)
+            routing.choose(prompt, settings, controller, cwd, parent or {}, randomize=randomize, eligible=eligible)
         except ValueError:
             pass
     return seen
@@ -94,6 +95,8 @@ def preview(settings, args, kwargs, deps) -> dict:
     # 主控
     if requested["controller"] == "random" and workdir:
         pool = _pool(settings, [ctx.prompt], True, workdir, True)
+        if settings.review_mode != "off":  # 与 dispatch.select_worker 一致：主控不能与指定的裁判相同
+            pool = [w for w in pool if w != ctx.reviewer]
         roles["controller"] = f"随机选择（{candidates(pool)}）"
         if "codex" in pool:
             uses("主控", "must" if pool == ["codex"] else "may", "随机选择主控的候选包含 Codex")
@@ -113,9 +116,11 @@ def preview(settings, args, kwargs, deps) -> dict:
     parallel = min(settings.max_running, limits.get("max_parallel", settings.max_running))
     serial = parallel <= 1 or limits.get("max_children") == 1
     preferred = ctx.preferred_worker
+    # 与 launch 一致：Kiro 和百炼主控在启用系统沙箱时以沙箱运行，routing.choose 不会给沙箱主控的子任务选 Codex
+    lead_sandboxed = bool((ctx.is_kiro or ctx.worker == "claude") and settings.kiro_sandbox and sandbox.available())
     if preferred in ("auto", "random"):
         pool = (_pool(settings, SAMPLE_PROMPTS if preferred == "auto" else [ctx.prompt], False, workdir,
-                      preferred == "random") if workdir else [])
+                      preferred == "random", {"sandboxed": lead_sandboxed}) if workdir else [])
         if preferred == "auto":
             roles["worker"] = f"自动选择（{candidates(pool)}）"
             worker_step = "按任务内容和可用性自动选择执行者"
@@ -152,7 +157,7 @@ def preview(settings, args, kwargs, deps) -> dict:
         review_step = f"{name} 独立终审（{review.REVIEW_CONDITION}）"
         if ctx.reviewer == "codex":
             uses("裁判", "may", review.REVIEW_CONDITION)
-        elif ctx.reviewer == "auto" and routing.available(settings.codex_cmd):
+        elif ctx.reviewer == "auto" and _codex_can_review(ctx, planner, settings):
             uses("裁判", "may", "自动裁判按实际参与者的模型家族选择，且" + review.REVIEW_CONDITION)
     # 测试
     tests, build = [], []
@@ -179,6 +184,15 @@ def preview(settings, args, kwargs, deps) -> dict:
                effective={"worker": ctx.worker, "preferred_worker": preferred, "reviewer": ctx.reviewer,
                           "planner": ctx.planner, "economy": ctx.economy, "saver": ctx.saver})
     return _finish(out, ctx, usage)
+
+
+def _codex_can_review(ctx, planner, settings) -> bool:
+    """按 routing.reviewer 的家族规则判断 Codex 能否担任裁判（与主控或规划者同家族时永远不会选它）。"""
+    try:
+        routing.reviewer({"worker": ctx.worker, "model": ctx.used_model or "", "reviewer": "codex", "planner": planner}, settings)
+        return True
+    except (ValueError, KeyError, AttributeError):
+        return False
 
 
 def _finish(out, ctx, usage):

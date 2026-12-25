@@ -18,6 +18,10 @@
 - Codex 使用按角色判断：规划者、主控、直接执行为 must；指定执行者、裁判、自动 / 随机候选为 may，并给出触发条件；极致省额为 forbidden；审查关闭或非 Git 仓库时裁判不计入。
 - 执行者步骤改为“按需执行，支持并行 / 串行执行”，有效并发取系统上限与项目预算的较小值；并发显示区分系统 Worker 共享上限、项目预算并行上限和主控共享并发上限。
 
+百炼审查补充（已修复）：
+- 执行者候选按主控是否进入系统沙箱计算（Kiro、百炼主控在 `kiro_sandbox` 开启且有 sandbox-exec 时沙箱运行，`routing.choose` 不给沙箱主控的子任务选 Codex），原先把 Codex 误列为可能使用。
+- 自动裁判按 `routing.reviewer` 的家族规则判断 Codex 能否担任裁判；随机主控候选排除指定的裁判，与 `dispatch.select_worker` 一致。
+
 ## 验证命令
 
 ```sh
@@ -27,7 +31,7 @@ node --test tests/dispatch_preview.test.cjs
 
 ## 回归证据
 
-`test_codex_usage_by_role`（12 种角色组合）、`test_codex_reviewer_not_counted_when_review_cannot_run`、`test_serial_and_concurrency_labels`，以及 `tests/dispatch_preview.test.cjs`。
+`test_codex_usage_by_role`（12 种角色组合）、`test_sandboxed_lead_never_routes_children_to_codex`、`test_auto_reviewer_respects_family_rule`、`test_random_lead_excludes_named_reviewer`、`test_codex_reviewer_not_counted_when_review_cannot_run`、`test_serial_and_concurrency_labels`，以及 `tests/dispatch_preview.test.cjs`。
 
 ## 未解决风险
 
