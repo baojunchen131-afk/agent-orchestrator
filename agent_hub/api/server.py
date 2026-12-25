@@ -163,12 +163,13 @@ def update_main_task(stage: str = "", note: str = "", main_id: str = "", token: 
 
 
 @mcp.tool()
-def get_main_task(main_id: str = "") -> str:
-    """查询主任务的聚合状态：子任务、审查、待办与交付结论。"""
+def get_main_task(main_id: str = "", token: str = "") -> str:
+    """查询本连接绑定的主任务（或出示凭据的主任务）的聚合状态：子任务、审查、待办与交付结论。"""
     from .. import main_detail
 
     def go(settings, external):
-        mid = main_id or _BOUND.get("main_id", "")
+        mid, tok = _bound(main_id, token)
+        external.owned(settings, mid, tok)
         row = main_detail.find(settings, mid)
         return {k: row.get(k) for k in ("main_id", "state", "delivery", "progress", "needs_attention", "current_id", "review_id")} | {
             "units": [{k: u.get(k) for k in ("unit_id", "task_id", "status", "done", "title")} for u in row.get("units", [])]}

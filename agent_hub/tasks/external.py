@@ -136,6 +136,11 @@ def _latest_review(task: Path) -> dict | None:
 
 
 def _activity(task: Path, kind: str, note: str, **extra) -> None:
+    with exclusive_lock(task / ".external.lock"):  # update / review / finish 可能并发：读改写加锁，避免丢事件
+        _append(task, kind, note, **extra)
+
+
+def _append(task: Path, kind: str, note: str, **extra) -> None:
     path = task / "external.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
