@@ -6,7 +6,7 @@
   git worktree 或 agent/<编号> 分支证明归属；证据写入文件，工作树清理后可凭证据复核。
 - 未合入成果阻断及恢复：Kiro 命令外包注入脚本，让 max_sale 子任务成功后在工作树多留一个说明文件。
   主控只复制 .py，Hub 必须以“尚未整合”阻断并指出任务和文件；测试程序随后续跑，要求主控只整合该文件，
-  续跑后集成测试和终审重新生效，已通过的子任务不得重派。
+  续跑后集成测试和终审重新生效，已有产出且已通过的子任务不得重派。
 - 其余沿用：决策幂等、追加 CSV 导出、导出子任务首次超时按原编号恢复、百炼正式终审、无残留待办。
 
 判定逻辑是纯函数 evaluate(facts)，tests/test_live_strict_checks.py 用正反样例验证。验收失败时退出码非零。
@@ -100,7 +100,7 @@ def evaluate(facts: dict) -> list[tuple[str, bool, object]]:
         justified = blocked_ids | empty
         retries_ok = all(r is runs[0] or r.get("retry_of") in justified for r in runs)
         return latest.get("status") == "succeeded" and (len(runs) == 1 or (retries_ok and runs[0]["task_id"] in justified))
-    add("六项指标各派发一次且成功（仅被阻断的指标可按原编号重做）", set(by_kind) == set(base.METRICS) and all(
+    add("六项指标各派发一次且成功（仅被阻断或交付为空的指标可按原编号重做）", set(by_kind) == set(base.METRICS) and all(
         metric_ok(sorted(v, key=lambda w: w.get("created_at") or 0)) for v in by_kind.values()),
         {k: [(w["task_id"][-6:], w.get("status"), (w.get("retry_of") or "")[-6:]) for w in v] for k, v in by_kind.items()})
 
