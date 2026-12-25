@@ -192,8 +192,11 @@ def _retryable(ctx, deps, prior, previous_meta) -> bool:
     owner = deps.child_owner(previous_meta, root) if previous_meta.get("parent_id") else None
     if not owner or status["status"] == "running":
         return False
+    empty = (status["status"] == "succeeded" and previous_meta.get("isolated_child")
+             and (status.get("changed_files") == [] or status.get("blocked_by_issue")))
     if owner == ctx.parent_id:
-        return status["status"] != "succeeded"
+        # Plan3：隔离子任务“成功”但没有产出任何改动或上报了阻塞，同样允许按原编号重做（实际交付为空）
+        return status["status"] != "succeeded" or bool(empty)
     chain = ctx.parent.get("agent_root") or ctx.parent_id
     if previous_meta.get("budget_root") != chain or deps._status(root / owner)["status"] == "running":
         return False
@@ -201,7 +204,7 @@ def _retryable(ctx, deps, prior, previous_meta) -> bool:
         meta = deps._safe_meta(d)
         if meta.get("retry_of") == ctx.retry_of:
             return False  # 应使用最新一次执行的编号
-    if status["status"] != "succeeded":
+    if status["status"] != "succeeded" or empty:
         return True
     for d in repository.iter_task_dirs(root):  # 成功但被某轮主控判为未整合（成果有误或未合入）
         meta = deps._safe_meta(d)

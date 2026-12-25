@@ -2440,3 +2440,21 @@ async def test_unintegrated_child_redone_in_continuation(settings, monkeypatch):
         hub.delegate("dsh", "再次重做", str(root), None, settings, retry_of=child.name, isolate=True)
     await finish(redo["task_id"], settings)
     assert child.name not in dict(runner._pending_integrations(second))
+
+
+def test_empty_successful_child_can_be_redone(settings, monkeypatch):
+    """Plan3（真实验收发现）：隔离子任务成功但没有任何改动（例如写入被拒后只上报了问题），主控可用 retry_of 重做；有改动的成功子任务仍不能重派。"""
+    import json
+    import subprocess
+    root = settings.allowed_roots[0]
+    _git_repo(root)
+    lead = _live_lead(settings, 1, role="lead")
+    empty = _record(settings, 2, result={"status": "succeeded", "changed_files": []}, parent_id=lead.name,
+                    isolated_child=True, budget_root=lead.name)
+    full = _record(settings, 3, result={"status": "succeeded", "changed_files": ["a.py"]}, parent_id=lead.name,
+                   isolated_child=True, budget_root=lead.name)
+    monkeypatch.setenv(hub.PARENT_ENV, lead.name)
+    with pytest.raises(hub.HubError, match="只能重试"):
+        hub.delegate("dsh", "重做", str(root), None, settings, retry_of=full.name, isolate=True)
+    redo = hub.delegate("dsh", "ok 重做", str(root), None, settings, retry_of=empty.name, isolate=True)
+    assert hub._read_meta(hub.task_path(redo["task_id"], settings))["retry_of"] == empty.name

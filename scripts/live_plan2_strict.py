@@ -328,11 +328,14 @@ def run(label):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--label", default="F5")
+    parser.add_argument("--out", type=Path, help="证据文件路径（默认 docs/plan2-live-strict.json；新一轮验收请另存，避免覆盖历史证据）")
     parser.add_argument("--verify", type=Path, help="现场复核之前的临时目录，不调用任何 CLI")
     parser.add_argument("--evidence", type=Path, help="凭证据文件复核（工作树已清理时）")
     parser.add_argument("--write", action="store_true", help="--verify 时把复核结果写入证据文件")
     parser.add_argument("--resume", type=Path, help="测试程序中断后，在原临时目录上按最近一次阻断继续并完成验收")
     args = parser.parse_args()
+    if args.out:
+        EVIDENCE = args.out.resolve()
     if args.evidence:
         ok = report(json.loads(args.evidence.read_text(encoding="utf-8"))["facts"], args.label, None)
     elif args.resume:
