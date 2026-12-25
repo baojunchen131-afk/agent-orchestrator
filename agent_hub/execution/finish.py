@@ -148,7 +148,6 @@ def collect_issues(ctx, deps) -> None:
     if (ctx.lead or ctx.meta.get("parent_id")) and not ctx.meta.get("review_of") and ctx.result["status"] == "succeeded":
         from agent_hub import issues
         from agent_hub.workers import parse_output
-        from agent_hub.decisions import report_human_items
         if ctx.output is None:
             try:
                 log = (ctx.task_dir / "stdout.log").read_text(encoding="utf-8", errors="replace")
@@ -166,7 +165,8 @@ def collect_issues(ctx, deps) -> None:
             if reason:
                 ctx.result.update(status="failed", error=reason)
         if ctx.lead:
-            if report_human_items(report) or any(i["action"] in ("user", "approval") for i in items):
+            from agent_hub.decisions import needs_human
+            if needs_human(report, items):  # 与待办聚合同一规则：环境阻塞不能假成功，notify 不升级
                 ctx.result["needs_human"] = True
         else:
             for item in items:

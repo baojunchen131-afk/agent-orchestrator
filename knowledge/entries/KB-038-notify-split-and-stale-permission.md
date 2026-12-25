@@ -25,6 +25,13 @@
 - 待环境配置卡只接受 recheck / redispatch / ask / defer / reject：重新检测记录结果；按新配置重新派发要求检测通过，并在锁内与真正投递前各复查一次；同一请求编号幂等。
 - 新增展示字段不参与决策编号，历史答复仍能对上。
 
+百炼审查（20261225-194308-claude-2f0c63，NEEDS_CHANGES）后补充，已修复：
+- 收尾判定 `execution/finish.py` 改用 `decisions.needs_human`，与待办聚合同一规则：环境阻塞进入人工处理，不会假成功；notify 的设置说明不升级。
+- `explicit_question` 检查所有行（代码块除外），并识别授权 / 批准 / 决定 / 选择请求（“已批准”等陈述除外），避免漏报续行问句和非问句式授权。
+- L3 / approval 优先于结构化 blocker，L3 即使标了 environment 也需要明确授权。
+- 预检按实际主控：只有 Kiro 主控按 kiro_write_scope 放宽，百炼、Codex 主控只能写目标目录；并检查文件系统写权限。
+- 沿用答复要求证据、影响、选项、路径都未变化。
+
 ## 验证命令
 
 ```sh

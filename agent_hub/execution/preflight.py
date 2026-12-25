@@ -95,6 +95,12 @@ def check(settings, project: str | Path, needed=(), scoped: bool = True, *, prot
         elif _inside(path, roots) is None:
             reason = ("Kiro 只能写目标项目目录（kiro_write_scope=target）" if settings.kiro_write_scope == "target"
                       else "不在可写范围内")
+        if not reason:  # 配置允许后再看文件系统权限：最近的已存在上级目录必须对当前用户可写
+            probe = path
+            while not probe.exists() and probe != probe.parent:
+                probe = probe.parent
+            if not os.access(probe, os.W_OK):
+                reason = f"文件系统权限：{probe} 不可写"
         if reason:
             missing.append(str(raw))
         add(f"可写：{raw}", not reason, reason or "可写")

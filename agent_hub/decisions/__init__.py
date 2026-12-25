@@ -202,16 +202,22 @@ _ENV_BLOCK_RE = re.compile(r"可写(?:范围|目录)|写入?权限|权限不足|
 _ABS_PATH_RE = re.compile(r"(?<![\w.])(/(?:[\w.\-]+/)*[\w.\-]+)")
 
 
-def _plain(text: str) -> str:
-    return re.sub(r"[*`_#>]+", "", text.splitlines()[0] if text else "").strip(" -•\t")
+_APPROVE_RE = re.compile(r"(?<![已经])(?:授权|批准|审批|许可|同意|决定|选择|确认)")
+_FENCED_RE = re.compile(r"```.*?(?:```|$)", re.S)
+
+
+def _plain_lines(text: str) -> list[str]:
+    text = _FENCED_RE.sub("", text or "")  # 代码块（脚本、交接摘要）不参与判断
+    return [re.sub(r"[*`_#>]+", "", ln).strip(" -•\t") for ln in text.splitlines() if ln.strip()]
 
 
 def explicit_question(text: str) -> bool:
-    """结构化记录已存在时，自然语言汇报只有明确的问句才可能是漏报的独立问题。
+    """结构化记录已存在时，自然语言汇报里只有明确的问句或授权请求才可能是漏报的独立问题。
 
+    任一行（代码块除外）是问句，或提出授权 / 批准 / 决定 / 选择请求即算；“已批准”“已确认”等陈述不算。
     说明、设置步骤、路径、脚本和交接摘要不是问题。
     """
-    return bool(_ASK_RE.search(_plain(text)))
+    return any(_ASK_RE.search(ln) or _APPROVE_RE.search(ln) for ln in _plain_lines(text))
 
 
 def blocker_of(issue: dict, needs_human: bool = False) -> str | None:
@@ -220,14 +226,15 @@ def blocker_of(issue: dict, needs_human: bool = False) -> str | None:
     主控标为 notify / self 但仍要求人工处理时，只有内容明确指向权限、依赖、登录或配置才视为待环境配置，
     其余 notify / self 不生成待办（不被自然语言汇报重新升级）。
     """
-    if issue.get("blocker"):
-        return issue["blocker"]
+    # L3 / approval 永远是待操作授权：配置变化不能代替明确授权
     if issue.get("level") == "L3" or issue.get("action") == "approval":
         return "approval"
+    if issue.get("blocker"):
+        return issue["blocker"]
     if issue.get("action") == "user":
         return "decision"
     text = " ".join(str(issue.get(k) or "") for k in ("question", "evidence", "impact"))
-    if needs_human and _ENV_BLOCK_RE.search(text):
+    if needs_human and issue.get("action") == "notify" and _ENV_BLOCK_RE.search(text):
         return "environment"
     return None
 
@@ -241,3 +248,18 @@ def issue_paths(issue: dict) -> list[str]:
             if path not in found and path.count("/") >= 2:
                 found.append(path)
     return found[:20]
+
+
+def needs_human(report: str, items: list[dict]) -> bool:
+    """主控收尾时是否需要人工处理，与待办聚合（intervention._questions）同一规则。
+
+    有 user / approval / 待环境配置的结构化记录即需要；有结构化记录时汇报正文只有明确的问句或授权请求才算；
+    没有结构化记录时沿用旧规则（汇报中“需要用户决定的事项”有内容即算）。
+    """
+    if any(blocker_of(i, True) for i in items):  # notify / self 只在指向权限、依赖、登录或配置时阻塞
+        return True
+    covered = {" ".join(i["question"].casefold().split()) for i in items}
+    texts = report_human_items(report)
+    if items:
+        texts = [t for t in texts if explicit_question(t) and " ".join(t.casefold().split()) not in covered]
+    return bool(texts)

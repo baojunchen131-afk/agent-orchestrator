@@ -140,18 +140,20 @@ def _questions(row, settings):
         single_report = sum(o["source"] != "独立审查" for o in human) == 1
         for old in human:
             source = rid if old["source"] == "独立审查" and rid in members else tid
-            # A1：主控已给出结构化记录时，汇报正文只补充说明；只有明确的问句且未被结构化记录覆盖才兜底成题
+            fields = report_fields(old["text"]) if old["source"] != "独立审查" else {}
+            if fields:  # 带标签的汇报先与结构化记录对应：同一问题只补充展示内容
+                matches = [k for k, v in found.items() if v["task_id"] == tid and v.get("action")
+                           and (normalized(fields["question"]) == k
+                                or ((single_report or structured) and same_report_issue(fields, v)))]
+                if len(matches) == 1 and matches[0] not in context:
+                    context[matches[0]] = fields
+                    continue
+            # A1：主控已给出结构化记录时，汇报正文只补充说明；只有明确的问句或授权请求且未被覆盖才兜底成题
             if structured and old["source"] != "独立审查" and (
                     not explicit_question(old["text"]) or normalized(old["text"]) in covered):
                 notes.setdefault(tid, []).append(old["text"])
                 continue
-            fields = report_fields(old["text"]) if old["source"] != "独立审查" else {}
             if fields:
-                matches = [k for k, v in found.items() if v["task_id"] == tid and v.get("action")
-                           and (normalized(fields["question"]) == k or (single_report and same_report_issue(fields, v)))]
-                if len(matches) == 1 and matches[0] not in context:
-                    context[matches[0]] = fields
-                    continue
                 add(source, {"reason": old["source"], **fields})
                 continue
             add(source, {"question": old["text"], "reason": old["source"],
@@ -237,7 +239,7 @@ def _link_previous(items, active):
         if key not in active and item.get("state") == "dispatched":
             done[(_norm(item["question"]), item.get("level"))] = dict(
                 decision_id=key, answer=item.get("answer", ""), response=item.get("response"),
-                resume_id=item.get("resume_id"), reused=item.get("response") == "reuse")
+                resume_id=item.get("resume_id"), reused=item.get("response") == "reuse", scope=_scope(item))
     confirmed = [{"question": i["question"][:120], "answer": i.get("answer", "")}
                  for k, i in items.items() if k not in active and i.get("state") == "dispatched"
                  and i.get("response") in ("accept", "choose", "answer", "reuse", "redispatch")][-5:]
@@ -247,7 +249,13 @@ def _link_previous(items, active):
             item["confirmed"] = confirmed  # 卡片首屏显示本主任务已确认的决定
         prev = done.get((_norm(item["question"]), item.get("level")))
         if prev and item["state"] in OPEN:
-            item["previous"] = prev
+            item["previous"] = dict(prev, same_scope=prev["scope"] == _scope(item))
+
+
+def _scope(item):
+    """决定答复适用范围的字段：证据、影响、选项与涉及的路径。任一变化都要重新确认。"""
+    return _hash([_norm(item.get("evidence", "")), _norm(item.get("impact", "")), item.get("options") or [],
+                  sorted(item.get("paths") or [])])
 
 
 def reusable(item) -> bool:
@@ -257,7 +265,8 @@ def reusable(item) -> bool:
     """
     prev = item.get("previous") or {}
     return (item.get("blocker", "decision") == "decision" and item.get("level") != "L3" and item["state"] == "pending"
-            and bool(prev) and not prev["reused"] and prev["response"] in ("accept", "choose", "answer"))
+            and bool(prev) and prev.get("same_scope") is True and not prev["reused"]
+            and prev["response"] in ("accept", "choose", "answer"))
 
 
 def view(row, settings):
@@ -404,7 +413,7 @@ def respond(settings, decision_id, body):
             for i in group:
                 i.update(state="failed", error="主控进程丢失，请核对后手动重投")
             save(path, store, item["target"], "等待人工接管", batch)
-        elif not _busy(row) or not _busy(main_detail.find(settings, main)):
+        elif not _busy(main_detail.find(settings, main)):  # 以锁内重新读取的状态为准
             _launch(settings, path, store, group, manual_retry=body["action"] == "retry")
         return item
 
@@ -413,7 +422,9 @@ def _preflight(settings, row, item):
     from ..execution import preflight
     project = row.get("project") or query.safe_meta(settings.home / "tasks" / item["target"]).get("cwd") or ""
     protected = config.protected_dirs(settings)
-    result = preflight.check(settings, project, item.get("paths") or [], protected=protected)
+    # 与 launch 一致：只有 Kiro 主控按 kiro_write_scope 放宽；百炼、Codex 主控只能写目标目录
+    lead = query.safe_meta(settings.home / "tasks" / item["target"]).get("worker")
+    result = preflight.check(settings, project, item.get("paths") or [], lead == "kiro", protected=protected)
     return dict(result, at=time.time(), config=preflight.fingerprint(settings, protected))
 
 

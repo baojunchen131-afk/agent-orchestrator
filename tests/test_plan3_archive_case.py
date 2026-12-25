@@ -154,3 +154,48 @@ def test_redispatch_rechecks_right_before_launch(tmp_path, monkeypatch):
     with pytest.raises(hub.HubError, match="重新检测尚未通过"):
         _respond(s2, checked, "redispatch", "d1")
     assert calls == []
+
+
+def test_unstated_question_on_second_line_and_authorization_request_kept(tmp_path, monkeypatch):
+    """审查 major：问句在续行、非问句式的授权请求，在结构化记录存在时仍兜底成题。"""
+    s = home_with(tmp_path, monkeypatch, ROUNDS[:1])
+    log = s.home / "tasks" / ROUNDS[0] / "stdout.log"
+    extra = "- 关于加密\n  归档包要不要加密？\n- 删除未推送的目录需要你明确授权\n"
+    log.write_text(log.read_text(encoding="utf-8").replace("## 需要用户决定的事项\n", "## 需要用户决定的事项\n" + extra, 1),
+                   encoding="utf-8")
+    questions = [i["question"] for i in intervention.inbox(s)]
+    assert len(questions) == 3, questions
+    assert any("加密" in q for q in questions) and any("明确授权" in q for q in questions)
+
+
+def test_needs_human_rule_matches_inbox():
+    """审查 blocker：收尾判定与待办聚合同一规则——环境阻塞必须进入人工处理，notify 的设置说明不升级。"""
+    from agent_hub.decisions import needs_human
+    env = dict(question="可写范围不足，需要扩大可写目录", level="L1", action="notify", reason="r", blocker="environment")
+    note = dict(question="已完成盘点", level="L0", action="notify", reason="r")
+    assert needs_human("", [env])
+    assert not needs_human("## 需要用户决定的事项\n- **可写目录：** /a\n", [note])
+    assert needs_human("## 需要用户决定的事项\n- 是否上线？\n", [note])
+    assert needs_human("## 需要用户决定的事项\n- 是否上线？\n", [])
+    self_dep = dict(question="缺少依赖，已自行安装", level="L1", action="self", reason="r")
+    assert not needs_human("", [self_dep])
+
+
+def test_l3_with_environment_blocker_still_needs_authorization():
+    """审查 major：L3 审批即使标了 blocker=environment，也按待操作授权处理。"""
+    from agent_hub.decisions import blocker_of
+    assert blocker_of(dict(level="L3", action="approval", blocker="environment", question="删除目录需要写权限")) == "approval"
+
+
+def test_preflight_uses_lead_rule_for_non_kiro(tmp_path, monkeypatch):
+    """审查 major：百炼 / Codex 主控只能写目标目录，扩大 kiro_write_scope 对它们无效。"""
+    from agent_hub.execution import preflight
+    s = home_with(tmp_path, monkeypatch, ROUNDS[:1], real=True)
+    base = tmp_path / "u" / "baojun"
+    other = base / "workspace" / "other"
+    other.mkdir()
+    monkeypatch.setenv("AGENT_HUB_KIRO_WRITE_SCOPE", "allowed")
+    s = config.load_settings()
+    project = base / "workspace" / "hub-p2-review"
+    assert preflight.check(s, project, [str(other)], True)["ok"]
+    assert not preflight.check(s, project, [str(other)], False)["ok"]

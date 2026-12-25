@@ -96,3 +96,16 @@ def test_other_main_tasks_are_not_merged(env):
     assert len(items) == 2 and len({i["main_id"] for i in items}) == 2
     with pytest.raises(hub.HubError):
         intervention.respond_many(s, KEY(1), answers(items), "g1")
+
+
+def test_reask_with_changed_scope_is_not_reused(env):
+    """审查 major：同一问句但证据 / 范围变化（例如目录数 37→38），不沿用旧答复。"""
+    s, calls = env
+    record(s.home, 1, dict(hub_issues=ISSUES[:1]))
+    item, = intervention.inbox(s)
+    intervention.respond_many(s, KEY(1), answers([item]), "g1")
+    record(s.home, 2, dict(hub_issues=[dict(ISSUES[0], evidence="范围扩大到 38 个目录")]), continue_of=KEY(1))
+    shown, = intervention.inbox(s)
+    assert shown["previous"]["same_scope"] is False
+    intervention.drain(s, KEY(1))
+    assert len(calls) == 1

@@ -45,3 +45,16 @@ def test_missing_project_and_relative_path(tmp_path):
 
 def test_fingerprint_changes_with_scope(tmp_path):
     assert preflight.fingerprint(settings(tmp_path)) != preflight.fingerprint(settings(tmp_path, "allowed"))
+
+
+def test_filesystem_permission_checked(tmp_path):
+    proj = tmp_path / "work" / "proj"
+    locked = tmp_path / "work" / "locked"
+    proj.mkdir(parents=True)
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        r = preflight.check(settings(tmp_path, "allowed"), proj, [str(locked / "x")])
+        assert not r["ok"] and any("文件系统权限" in c["detail"] for c in r["checks"])
+    finally:
+        locked.chmod(0o700)
