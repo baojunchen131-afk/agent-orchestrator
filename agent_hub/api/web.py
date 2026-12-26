@@ -304,7 +304,8 @@ async def workspace_action(request, settings):
     from ..workspace import registry
     wid, action = request.path_params["wid"], request.path_params["action"]
     data = await _json(request)
-    ops = {"archive": lambda: registry.archive(settings, wid, confirm_state=data.get("confirm_state")),
+    ops = {"preview": lambda: registry.preview(settings, wid),
+           "archive": lambda: registry.archive(settings, wid, confirm_state=data.get("confirm_state")),
            "remove": lambda: registry.remove_original(settings, wid, confirmed=data.get("confirmed") is True),
            "restore": lambda: registry.restore(settings, wid),
            "keep": lambda: registry.keep(settings, wid, data.get("keep", True) is not False)}

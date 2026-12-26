@@ -90,7 +90,7 @@ def test_tampered_archive_fails_verification(env):
     (registry.Path(e["path"]) / "a.txt").write_text("a")
     done = registry.archive(s, e["id"])
     record = json.loads(registry.Path(done["archive"]).read_text())
-    record["files"]["a.txt"] = "0" * 64
+    record["entries"]["a.txt"]["sha256"] = "0" * 64
     registry.Path(done["archive"]).write_text(json.dumps(record))
     with pytest.raises(registry.WorkspaceError, match="不一致"):
         registry.verify(registry.Path(done["archive"]))

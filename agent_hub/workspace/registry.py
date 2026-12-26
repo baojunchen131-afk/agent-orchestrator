@@ -195,16 +195,59 @@ def _digest(path: Path) -> str:
     return h.hexdigest()
 
 
+MANIFEST_VERSION = 2
+
+
 def _manifest(path: Path) -> dict:
-    files = {}
-    for root, _, names in os.walk(path):
-        for n in names:
-            p = Path(root) / n
-            if p.is_symlink():
-                files[str(p.relative_to(path))] = "link:" + os.readlink(p)
-            elif p.is_file():
-                files[str(p.relative_to(path))] = _digest(p)
-    return files
+    """完整清单（v2）：每个条目记录类型；普通文件记大小、执行位、流式 SHA-256；目录（含空目录）；
+    符号链接（含指向目录的、悬空的）只记原始目标，不跟随遍历。特殊文件（设备、管道、套接字）直接阻断。
+    不记录访问时间等无关字段。"""
+    import stat
+    entries = {}
+
+    def walk(d: Path):
+        with os.scandir(d) as it:
+            for de in sorted(it, key=lambda x: x.name):
+                full = Path(de.path)
+                rel = str(full.relative_to(path))
+                st = os.lstat(full)
+                if stat.S_ISLNK(st.st_mode):
+                    entries[rel] = {"type": "symlink", "target": os.readlink(full)}
+                elif stat.S_ISDIR(st.st_mode):
+                    entries[rel] = {"type": "dir"}
+                    walk(full)
+                elif stat.S_ISREG(st.st_mode):
+                    entries[rel] = {"type": "file", "size": st.st_size, "exec": bool(st.st_mode & 0o111),
+                                    "sha256": _digest(full)}
+                else:
+                    raise WorkspaceError(f"无法安全归档的特殊文件：{rel}")
+    walk(path)
+    return entries
+
+
+def _manifest_diff(old: dict, new: dict) -> list[str]:
+    """清单差异（新增、删除、类型或内容变化），最多列出 10 项。"""
+    diff = [f"新增 {k}" for k in new.keys() - old.keys()] + [f"删除 {k}" for k in old.keys() - new.keys()]
+    diff += [f"变化 {k}（{old[k].get('type')}→{new[k].get('type')}）" for k in old.keys() & new.keys() if old[k] != new[k]]
+    return sorted(diff)[:10]
+
+
+def _git_evidence(path: Path) -> dict | None:
+    if not (path / ".git").exists():
+        return None
+    head = _git(path, "rev-parse", "HEAD")
+    status = _git(path, "status", "--porcelain", "--untracked-files=all")
+    return {"head": head.stdout.strip() if head.returncode == 0 else None,
+            "status_sha256": hashlib.sha256(status.stdout.encode()).hexdigest() if status.returncode == 0 else None}
+
+
+def preview(settings, wid: str) -> dict:
+    """归档预览：返回状态与完整清单摘要；执行时据此核对预览之后没有变化。"""
+    entry = get(settings, wid)
+    path = Path(entry["path"])
+    info = inspect(path)
+    return {"dirty": info["dirty"], "unpushed": info["unpushed"], "size": info["size"],
+            "manifest_sha256": hashlib.sha256(json.dumps(_manifest(path), sort_keys=True).encode()).hexdigest()}
 
 
 def archive(settings, wid: str, *, confirm_state: dict | None = None) -> dict:
@@ -223,8 +266,15 @@ def archive(settings, wid: str, *, confirm_state: dict | None = None) -> dict:
             raise WorkspaceError("目录不存在，无法归档")
         if info["linked_worktree"] or info["worktrees"]:
             raise WorkspaceError("存在关联 Git 工作树，需先释放或单独处理")
-        if confirm_state is not None and any(confirm_state.get(k) != info.get(k) for k in ("dirty", "unpushed")):
-            raise WorkspaceError("目录状态在预览后发生变化，请重新预览")
+        if confirm_state is not None:
+            keys = [k for k in ("dirty", "unpushed", "size") if k in confirm_state]
+            changed = [k for k in keys if confirm_state[k] != info.get(k)]
+            if "manifest_sha256" in confirm_state:
+                now = hashlib.sha256(json.dumps(_manifest(src), sort_keys=True).encode()).hexdigest()
+                if now != confirm_state["manifest_sha256"]:
+                    changed.append("文件内容或结构")
+            if changed:
+                raise WorkspaceError("目录状态在预览后发生变化（" + "、".join(changed) + "），请重新预览")
         busy = _busy(settings, entry)
         if busy:
             raise WorkspaceError(busy)
@@ -239,8 +289,12 @@ def archive(settings, wid: str, *, confirm_state: dict | None = None) -> dict:
             manifest = _manifest(src)
             with tarfile.open(tar_path, "w:gz") as tar:
                 tar.add(src, arcname=src.name)
-            record = {"workspace": entry, "files": manifest, "tar": str(tar_path), "tar_sha256": _digest(tar_path),
-                      "created_at": time.time(), "git": {k: info[k] for k in ("dirty", "unpushed")}}
+            if _manifest(src) != manifest:  # 打包过程中目录发生变化
+                raise WorkspaceError("归档过程中目录发生变化，请稍后重试")
+            record = {"manifest_version": MANIFEST_VERSION, "workspace": entry, "entries": manifest,
+                      "tar": str(tar_path), "tar_sha256": _digest(tar_path), "created_at": time.time(),
+                      "git": {k: info[k] for k in ("dirty", "unpushed")}, "git_evidence": _git_evidence(src),
+                      "source_path": str(src), "source_inode": os.stat(src).st_ino}
             atomic_write(manifest_path, json.dumps(record, ensure_ascii=False, indent=2))
             verify(manifest_path)
         except BaseException:  # 打包或校验失败：清理本次写出的归档文件，原目录保持不动，可重试
@@ -263,8 +317,11 @@ def _safe_extract(tar: tarfile.TarFile, dest: Path) -> None:
 
 def verify(manifest_path: Path) -> dict:
     """校验归档：tar 摘要一致，在临时目录解包后文件清单与摘要逐一一致；Git 仓库能正常读取。"""
-    record = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-    tar_path = Path(record["tar"])
+    try:
+        record = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        tar_path = Path(record["tar"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise WorkspaceError(f"归档清单缺失或损坏：{exc}") from exc
     if _digest(tar_path) != record["tar_sha256"]:
         raise WorkspaceError("归档文件摘要不一致")
     name = Path(record["workspace"]["path"]).name
@@ -272,11 +329,31 @@ def verify(manifest_path: Path) -> dict:
         with tarfile.open(tar_path, "r:gz") as tar:
             _safe_extract(tar, Path(tmp))
         restored = Path(tmp) / name
-        if _manifest(restored) != record["files"]:
+        if record.get("manifest_version") == MANIFEST_VERSION:
+            diff = _manifest_diff(record["entries"], _manifest(restored))
+            if diff:
+                raise WorkspaceError("试恢复后的内容与归档清单不一致：" + "；".join(diff))
+            ev = record.get("git_evidence")
+            if ev and _git_evidence(restored) != ev:
+                raise WorkspaceError("试恢复后的 Git 状态与归档时不一致")
+        elif _legacy_manifest(restored) != record.get("files"):
             raise WorkspaceError("试恢复后的文件清单与归档清单不一致")
         if (restored / ".git").exists() and _git(restored, "rev-parse", "HEAD").returncode and _git(restored, "status").returncode:
             raise WorkspaceError("试恢复后的 Git 仓库不可读")
     return record
+
+
+def _legacy_manifest(path: Path) -> dict:
+    """旧版（v1）清单：只有普通文件摘要和部分符号链接，仅用于查看与恢复旧归档。"""
+    files = {}
+    for root, _, names in os.walk(path):
+        for n in names:
+            p = Path(root) / n
+            if p.is_symlink():
+                files[str(p.relative_to(path))] = "link:" + os.readlink(p)
+            elif p.is_file():
+                files[str(p.relative_to(path))] = _digest(p)
+    return files
 
 
 def remove_original(settings, wid: str, *, confirmed: bool = False) -> dict:
@@ -294,12 +371,23 @@ def remove_original(settings, wid: str, *, confirmed: bool = False) -> dict:
         if busy:
             raise WorkspaceError(busy)
         record = verify(Path(entry["archive"]))
+        if record.get("manifest_version") != MANIFEST_VERSION:
+            raise WorkspaceError("旧版归档清单不完整（不含目录、权限与符号链接信息），不能据此删除原目录，请重新归档")
         src = Path(entry["path"])
         root = managed.root(settings)
         if not root or not src.resolve().is_relative_to(root) or managed.kind_of(settings, src) not in managed.WRITABLE_KINDS:
             raise WorkspaceError("只能删除千机管理目录内登记的工作区")
-        if src.exists() and _manifest(src) != record["files"]:
-            raise WorkspaceError("原目录在归档后发生变化，请重新归档")
+        if src.exists():
+            if src.is_symlink() or os.stat(src).st_ino != record.get("source_inode"):
+                raise WorkspaceError("原目录已被替换，不是归档时登记的目录")
+            diff = _manifest_diff(record["entries"], _manifest(src))
+            if diff:
+                raise WorkspaceError("原目录在归档后发生变化，请重新归档：" + "；".join(diff))
+            info = inspect(src)
+            if info["worktrees"] or info["linked_worktree"]:
+                raise WorkspaceError("原目录存在关联 Git 工作树")
+            if record.get("git_evidence") and _git_evidence(src) != record["git_evidence"]:
+                raise WorkspaceError("原目录的 Git 状态在归档后发生变化，请重新归档")
         if src.exists():
             shutil.rmtree(src)
         entry.update(state="removed", removed_at=time.time())

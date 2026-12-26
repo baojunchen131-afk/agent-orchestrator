@@ -14,8 +14,14 @@ function wsRow(w, kinds, reload) {
   } }, label);
   const buttons = [];
   if (w.state === "active" || w.state === "released") {
-    buttons.push(act("归档", "archive", { confirm_state: { dirty: info.dirty, unpushed: info.unpushed } },
-      `归档 ${w.path}？\n会打包并校验，原目录保留。` + (w.reasons.length ? "\n注意：" + w.reasons.join("；") : "")));
+    buttons.push(h("button", { type: "button", onclick: async () => {
+      try {  // 先取预览（含完整清单摘要），执行时核对预览之后没有变化
+        const { workspace: pv } = await api(`/api/workspaces/${encodeURIComponent(w.id)}/preview`, { method: "POST", body: {} });
+        if (!confirm(`归档 ${w.path}？\n会打包并校验，原目录保留。` + (w.reasons.length ? "\n注意：" + w.reasons.join("；") : ""))) return;
+        await api(`/api/workspaces/${encodeURIComponent(w.id)}/archive`, { method: "POST", body: { confirm_state: pv } });
+        toast("归档完成"); reload();
+      } catch (e) { toast(e.message, true); }
+    } }, "归档"));
     buttons.push(act(w.keep ? "取消保留" : "保留", "keep", { keep: !w.keep }));
   }
   if (w.state === "archived") buttons.push(act("删除原目录", "remove", { confirmed: true }, `删除原目录 ${w.path}？\n归档已校验，删除前会再次核对目录未变化。此操作不可撤销。`, "danger"));

@@ -50,8 +50,18 @@ def main():
     Path(ws["path"], "notes.txt").write_text("x")
     row = next(w for w in c.get("/api/workspaces").json()["workspaces"] if w["id"] == ws["id"])
     check("盘点：有未提交文件时不可清理", not row["reclaimable"] and any("未提交" in x for x in row["reasons"]))
-    a = c.post(f"/api/workspaces/{ws['id']}/archive", json={"confirm_state": {"dirty": row["info"]["dirty"], "unpushed": row["info"]["unpushed"]}})
+    pv = c.post(f"/api/workspaces/{ws['id']}/preview", json={}).json()["workspace"]
+    a = c.post(f"/api/workspaces/{ws['id']}/archive", json={"confirm_state": pv})
     check("归档成功且原目录保留", a.status_code == 200 and Path(ws["path"]).exists(), a.text[:150])
+    import os as _os
+    (Path(ws["path"]) / "notes.txt").chmod(0o755)  # 归档后改执行位：删除必须被阻断
+    blocked = c.post(f"/api/workspaces/{ws['id']}/remove", json={"confirmed": True})
+    check("归档后执行位变化时删除被阻断", blocked.status_code == 400 and Path(ws["path"]).exists(), blocked.text[:120])
+    (Path(ws["path"]) / "notes.txt").chmod(0o644)
+    _os.symlink("notes.txt", Path(ws["path"]) / "link")  # 归档后新增符号链接
+    blocked = c.post(f"/api/workspaces/{ws['id']}/remove", json={"confirmed": True})
+    check("归档后新增符号链接时删除被阻断", blocked.status_code == 400, blocked.text[:120])
+    (Path(ws["path"]) / "link").unlink()
     d0 = c.post(f"/api/workspaces/{ws['id']}/remove", json={})
     check("删除原目录需要单独确认", d0.status_code == 400 and Path(ws["path"]).exists())
     d1 = c.post(f"/api/workspaces/{ws['id']}/remove", json={"confirmed": True})
