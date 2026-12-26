@@ -51,6 +51,7 @@
 | [KB-043](entries/KB-043-archive-manifest-incomplete.md) | 归档后目录结构、执行位、符号链接变化仍允许删除原目录 | 已确认 | 已修复 | 归档, manifest, 符号链接 |
 | [KB-044](entries/KB-044-external-review-bypass.md) | 外部主控用普通 Worker 做终审，完成声明缺少收尾核对 | 已确认 | 已修复 | request_review, 正式审查 |
 | [KB-045](entries/KB-045-external-finish-startup-grace.md) | 外部完成声明漏判启动中的子任务并将其取消 | 已确认 | 已修复 | complete_main_task, 启动宽限期 |
+| [KB-046](entries/KB-046-external-cannot-query-review.md) | 外部主控无法查询自己发起的正式审查 | 已确认 | 已修复 | request_review, wait_task |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 

@@ -53,7 +53,8 @@ def owned_children(lead_id: str, root: Path) -> dict[str, dict]:
 def check_owner(task_id: str, owner: str, task_dir: Path, root: Path) -> dict:
     """检查任务归属，返回元数据。非本主控子任务抛 HubError。"""
     meta = safe_meta(task_dir)
-    if child_owner(meta, root) != owner:
+    # 正式独立审查没有 parent_id，按 review_of / review_root 归属被审查的主任务（外部主控用 request_review 发起后要能查询结论）
+    if child_owner(meta, root) != owner and owner not in (meta.get("review_of"), meta.get("review_root")):
         raise HubError("主控只可查询自己的子任务")
     return meta
 

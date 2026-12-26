@@ -205,3 +205,18 @@ def test_historical_review_base_covers_prior_commits(s, monkeypatch):
     assert set(r["review_files"]) == {"early.py", "late.py"}, r
     meta = json.loads((s.home / "tasks" / reg["main_id"] / "meta.json").read_text())
     assert meta["git_base"]["historical_base"] == base
+
+
+def test_external_lead_can_query_its_formal_review(s, monkeypatch):
+    """KB-046：外部主控能用 get_task / wait_task 查询自己 request_review 发起的正式审查，不能查询别的主任务的审查。"""
+    monkeypatch.setenv("AGENT_HUB_CLAUDE_CMD", f"{sys.executable} {TESTS / 'fake_claude.py'}")
+    s = config.load_settings()
+    work = s.allowed_roots[0]
+    reg = external.register(s, "kiro", "sess-q", "x", str(work))
+    other = external.register(s, "kiro", "sess-q2", "y", str(work))
+    (work / "a.py").write_text("x = 1\n")
+    r = external.request_review(s, reg["main_id"], reg["token"], hub.start_review)
+    assert hub.check_owner(r["review_id"], reg["main_id"], s)["role"] == "review"
+    with pytest.raises(hub.HubError, match="只可查询自己的子任务"):
+        hub.check_owner(r["review_id"], other["main_id"], s)
+    wait(r["review_id"], s)
