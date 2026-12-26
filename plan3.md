@@ -169,3 +169,13 @@
 | 真实验收 1、2 | 发现问题 | — | `e354d58`、`1f0b906` | 第 1 次 11/12、第 2 次 8/12 | 暴露 KB-041（成功但无产出的子任务无法重做）、KB-042（未整合只列第一个文件） |
 | 真实验收 3 | 通过 | 百炼终审 `20261225-221838-claude-12e2d3` pass | `73e47e1` | 12/12 | 主任务 `20261225-220455-kiro-69cbdf`，Kiro 主控 3 轮 + 7 个 Kiro Worker，并发峰值 4，证据 docs/plan3-live.json |
 | 最终审查 | 通过 | 百炼 `20261225-222243-claude-12548e` PASS（3 个文档 minor 已修复） | 本提交 | 1002 / 80 | — |
+
+## 10. D 阶段 · 收尾修复与真实外部主控验收
+
+| 批次 | 内容 | 状态 | 提交 | 证据 |
+|---|---|---|---|---|
+| D1 | 归档清单 v2：类型、执行位、目录（含空目录）、符号链接；打包前后与删除前逐项复核，核对目录身份与 Git 状态；旧版清单不允许删除（KB-043） | 完成 | `e88eb95` | 修复前 5 项失败；tests/test_workspace_integrity.py；plan3_workspace_check 15/15（含历史归档 38 个只读核对） |
+| D2 | 正式启用千机工作根目录 `~/baojun/agentpilot`（经配置 API 只设置这一项，其余配置不变，已备份 config.json） | 完成 | 配置变更，无代码提交 | 预览：archive 拒绝、用途根目录拒绝、正式项目照常；已登记 review / development / acceptance / temp 工作区 |
+| D3 | 真实 Kiro 客户端作为外部主控登记并完成全流程 | **待处理** | — | 当前 Kiro 会话的 agent-hub MCP 进程启动于新工具加入之前，未加载 register_main_task 等工具，需要重新连接 MCP 后继续 |
+| D4 | 外部主控必须走 request_review；完成声明拒绝仍在执行的子任务并做未整合核对；文档 docs/external-controller.md（KB-044） | 代码与文档完成，真实终审待 D3 | 见下 | test_review_covers_committed_changes、test_complete_rejected_with_running_child_and_unintegrated_blocks |
+| D5 | 遗留审查副本 `workspace/.agentpilot-review/plan3` 只读检查：干净、无本地独有提交、无其他工作树、5 个已结束的历史审查任务曾以其为 cwd，无独有成果 | 待用户授权迁移 / 删除 | — | git status / log origin/main..HEAD / worktree list |
