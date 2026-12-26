@@ -143,3 +143,65 @@ def test_complete_rejected_with_running_child_and_unintegrated_blocks(s, monkeyp
     assert done["status"] == "succeeded"
     row = main_detail.find(s, reg["main_id"])
     assert row["state"] != "completed" and row["delivery"] != "passed"
+
+
+def test_starting_child_without_pid_blocks_completion_without_side_effects(s, monkeypatch):
+    """KB-045：子任务刚创建、Runner 还没写 PID（启动宽限期内）时拒绝完成声明，不写 closing、不取消子任务。"""
+    from agent_hub import runner
+    work = str(s.allowed_roots[0])
+    reg = external.register(s, "kiro", "sess-p", "x", work)
+    main = s.home / "tasks" / reg["main_id"]
+    child = s.home / "tasks" / "20261226-100500-dsh-abcdef"
+    child.mkdir(parents=True)
+    (child / "meta.json").write_text(json.dumps({"worker": "dsh", "role": "worker", "parent_id": reg["main_id"], "cwd": work,
+                                                 "prompt": "p", "created_at": time.time(), "budget_root": reg["main_id"]}))
+    with pytest.raises(external.ExternalError, match="仍有子任务在执行"):
+        external.finish(s, reg["main_id"], reg["token"], status="succeeded", children=runner._finish_children)
+    assert not (main / "closing").exists() and not (child / "cancel_requested").exists()
+    assert not (main / "result.json").exists()
+    # 子任务结束后可以完成；完成后不能再往该主任务派发
+    (child / "result.json").write_text(json.dumps({"status": "failed", "error": "x"}))
+    assert external.finish(s, reg["main_id"], reg["token"], status="succeeded", children=runner._finish_children)["status"] == "succeeded"
+    monkeypatch.setenv(hub.PARENT_ENV, reg["main_id"])
+    with pytest.raises(hub.HubError):
+        hub.delegate("dsh", "晚到的子任务", work, None, s)
+
+
+def test_fail_declaration_still_stops_running_children(s):
+    from agent_hub import runner
+    work = str(s.allowed_roots[0])
+    reg = external.register(s, "kiro", "sess-f", "x", work)
+    child = s.home / "tasks" / "20261226-100600-dsh-abcdef"
+    child.mkdir(parents=True)
+    (child / "meta.json").write_text(json.dumps({"worker": "dsh", "role": "worker", "parent_id": reg["main_id"], "cwd": work,
+                                                 "prompt": "p", "created_at": time.time(), "budget_root": reg["main_id"]}))
+    done = external.finish(s, reg["main_id"], reg["token"], status="failed", error="放弃", children=runner._finish_children)
+    assert done["status"] == "failed" and (child / "cancel_requested").exists()
+
+
+def test_historical_review_base_covers_prior_commits(s, monkeypatch):
+    """review_base：登记前已提交的改动也进入正式审查；非祖先或不存在的提交被拒绝。"""
+    monkeypatch.setenv("AGENT_HUB_CLAUDE_CMD", f"{sys.executable} {TESTS / 'fake_claude.py'}")
+    s = config.load_settings()
+    work = s.allowed_roots[0]
+    g = lambda *a: subprocess.run(["git", "-C", str(work), "-c", "user.email=t@t", "-c", "user.name=t", *a],  # noqa: E731
+                                  check=True, capture_output=True, text=True).stdout.strip()
+    g("commit", "-q", "--allow-empty", "-m", "base")
+    base = g("rev-parse", "HEAD")
+    (work / "early.py").write_text("x = 1\n")
+    g("add", "-A")
+    g("commit", "-q", "-m", "登记前的修复")
+    with pytest.raises(external.ExternalError, match="找不到"):
+        external.register(s, "kiro", "sess-b0", "x", str(work), review_base="deadbeef")
+    g("checkout", "-q", "-b", "side", base)
+    g("commit", "-q", "--allow-empty", "-m", "side")
+    side = g("rev-parse", "HEAD")
+    g("checkout", "-q", "-")
+    with pytest.raises(external.ExternalError, match="祖先"):
+        external.register(s, "kiro", "sess-b1", "x", str(work), review_base=side)
+    reg = external.register(s, "kiro", "sess-b", "x", str(work), review_base=base[:7])
+    (work / "late.py").write_text("y = 2\n")
+    r = external.request_review(s, reg["main_id"], reg["token"], hub.start_review)
+    assert set(r["review_files"]) == {"early.py", "late.py"}, r
+    meta = json.loads((s.home / "tasks" / reg["main_id"] / "meta.json").read_text())
+    assert meta["git_base"]["historical_base"] == base

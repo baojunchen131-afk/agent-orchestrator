@@ -59,7 +59,7 @@ def _check(controller, session):
 
 
 def register(settings, controller: str, session_id: str, prompt: str, cwd: str, *, acceptance=None, token: str = "",
-             pid: int | None = None) -> dict:
+             pid: int | None = None, review_base: str = "") -> dict:
     """登记或重新绑定外部主任务。返回 {main_id, token?, created}；token 只在首次登记时返回。"""
     from ..orchestration import budgets, dispatch
     controller, session_id = _check(controller, session_id)
@@ -94,7 +94,7 @@ def register(settings, controller: str, session_id: str, prompt: str, cwd: str, 
                 "preferred_worker": "auto", "reviewer": "auto", "economy": False, "saver": False, "planner": "none",
                 "external": {"controller": controller, "session_id": session_id},
                 "budget": budgets.snapshot(settings.home, project), "acceptance": frozen,
-                "git_base": _baseline(project)}  # C3：正式独立审查按登记时的基线比较改动
+                "git_base": _baseline(project, review_base)}  # C3：正式独立审查按登记时（或显式历史提交）的基线比较改动
         repository.write_meta(task, meta)
         (task / "runner.pid").write_text(str(pid))
         _activity(task, "register", "外部主控登记主任务")
@@ -103,12 +103,33 @@ def register(settings, controller: str, session_id: str, prompt: str, cwd: str, 
         return {"main_id": tid, "token": token, "created": True}
 
 
-def _baseline(project):
+def _baseline(project, review_base: str = ""):
+    """审查基线。默认取登记时的工作区快照；review_base 为历史提交时，必须是当前 HEAD 的祖先，
+    以该提交的树为基线（覆盖登记前已提交的本轮改动），登记前已有的未跟踪文件仍不计入。"""
     from ..quality import review
     try:
-        return review.baseline(project)
+        base = review.baseline(project)
     except Exception:  # noqa: BLE001 - 非 Git 仓库或读取失败时不做独立审查
-        return None
+        base = None
+    if not review_base:
+        return base
+    import re
+    import subprocess
+    if base is None:
+        raise ExternalError("目标目录不是 Git 仓库，不能指定历史审查基线")
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", review_base):
+        raise ExternalError("review_base 必须是提交编号")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True, timeout=30)
+    full = git("rev-parse", "--verify", "--quiet", review_base + "^{commit}")
+    if full.returncode:
+        raise ExternalError(f"找不到提交 {review_base}")
+    commit = full.stdout.strip()
+    if git("merge-base", "--is-ancestor", commit, "HEAD").returncode:
+        raise ExternalError(f"{review_base} 不是当前 HEAD 的祖先，不能作为审查基线")
+    tree = git("rev-parse", commit + "^{tree}").stdout.strip()
+    return {**base, "head": commit, "tree": tree, "index_tree": None, "historical_base": commit}
 
 
 def request_review(settings, main_id: str, token: str, start_review) -> dict:
@@ -190,11 +211,14 @@ def finish(settings, main_id: str, token: str, *, status: str, summary: str = ""
         if old.get("status") in FINAL:
             return {"main_id": main_id, "status": old["status"], "repeated": True}
         from .ownership import owned_children
-        running = [tid for tid in owned_children(main_id, task.parent)
-                   if (repository.read_result(task.parent / tid, strict=False) or {}).get("status") in (None, "running")
-                   and (task.parent / tid / "runner.pid").exists() and repository.pid_alive(task.parent / tid / "runner.pid")]
-        if running and status == "succeeded":
-            raise ExternalError("仍有子任务在执行，不能声明完成：" + "、".join(running[:5]))
+        # 与派发共用同一把锁：在锁内用统一的状态判断（含 Runner 启动宽限期）检查子任务，通过后才写 closing，
+        # 之后不会再有新子任务挂到本主任务下；拒绝时不留下 closing，也不会取消任何子任务（KB-045）
+        with exclusive_lock(task.parent / ".lock"):
+            running = [tid for tid in owned_children(main_id, task.parent)
+                       if repository.compute_status(task.parent / tid).get("status") == "running"]
+            if running and status == "succeeded":
+                raise ExternalError("仍有子任务在执行，不能声明完成：" + "、".join(running[:5]))
+            (task / "closing").touch()
         result = {"status": status, "finished_at": time.time(), "external": True, "output": summary[:20000]}
         if children:
             result.update(children(task))  # unintegrated_children / reverified_children

@@ -146,14 +146,16 @@ def _children_check(task_dir):
 
 @mcp.tool()
 def register_main_task(controller: str, session_id: str, prompt: str, cwd: str, acceptance: list[str] | None = None,
-                       token: str = "") -> str:
+                       token: str = "", review_base: str = "") -> str:
     """外部主控（直接在 Kiro / Codex 客户端工作的 Agent）登记主任务。之后本连接派发的子任务、审查都归入该主任务。
 
     controller：kiro、codex 或 claude-bailian；session_id：外部会话编号（同一会话重复登记返回同一主任务）。
     首次登记返回 token，请保存；连接断开后重新登记同一会话时传入 token 即可恢复绑定。
+    review_base：可选的历史提交编号（必须是 HEAD 的祖先），本轮改动在登记前已部分提交时用它让正式审查覆盖完整变更。
     """
     def go(settings, external):
-        reply = external.register(settings, controller, session_id, prompt, cwd, acceptance=acceptance, token=token)
+        reply = external.register(settings, controller, session_id, prompt, cwd, acceptance=acceptance, token=token,
+                                  review_base=review_base)
         _BOUND.update(main_id=reply["main_id"], token=reply.get("token") or token)
         os.environ[hub.PARENT_ENV] = reply["main_id"]  # 后续 delegate_task / schedule_tasks 以它为父任务
         return reply

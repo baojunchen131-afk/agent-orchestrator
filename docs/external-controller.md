@@ -14,7 +14,7 @@
 2. 需要独立副本时用 `create_workspace(kind, source)`（development / review / acceptance / temp），不要在正式 workspace 下自建副本。
 3. 用 `delegate_task` / `schedule_tasks` 派发 Worker，`wait_task` / `get_task` 查看结果；`update_main_task(stage, note)` 记录阶段。
 4. **独立审查必须用 `request_review`。** 它启动 Hub 的正式审查：裁判任务 `role=review`、`review_of=主任务`，结论 `verdict_value` 只取结构化 JSON，记录代码摘要 `review_digest`，代码变化后 `review_stale` 让旧结论失效。用 `delegate_task(worker="claude")` 派出的普通百炼 Worker 可以做开发、文档、分析，但它的文字 PASS 不是正式终审，不能作为交付依据。
-5. 审查基线是登记时记录的 `git_base`。请求审查前已经提交全部修改也没有关系：审查比较的是登记时的基线与当前代码，覆盖本轮完整变更。
+5. 审查基线是登记时记录的 `git_base`。请求审查前已经提交全部修改也没有关系：审查比较的是登记时的基线与当前代码，覆盖本轮完整变更。若本轮部分改动在登记之前就已提交，登记时传 `review_base=<本轮起点提交>`：它必须是当前 HEAD 的祖先，审查以该提交的树为基线，覆盖登记前已提交的改动。
 6. 审查不通过（verdict fail）时，Hub 不会代为续跑。外部主控按 `get_task(review_id)` 的问题列表交给对应 Worker 返工、重新测试，再次 `request_review` 复审。
 7. 所有子任务结束后调用 `complete_main_task(summary)`。这只表示外部主控执行完成：
    - 仍有子任务在执行时拒绝；
