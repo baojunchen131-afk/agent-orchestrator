@@ -176,6 +176,9 @@
 |---|---|---|---|---|
 | D1 | 归档清单 v2：类型、执行位、目录（含空目录）、符号链接；打包前后与删除前逐项复核，核对目录身份与 Git 状态；旧版清单不允许删除（KB-043） | 完成 | `e88eb95` | 修复前 5 项失败；tests/test_workspace_integrity.py；plan3_workspace_check 15/15（含历史归档 38 个只读核对） |
 | D2 | 正式启用千机工作根目录 `~/baojun/agentpilot`（经配置 API 只设置这一项，其余配置不变，已备份 config.json） | 完成 | 配置变更，无代码提交 | 预览：archive 拒绝、用途根目录拒绝、正式项目照常；已登记 review / development / acceptance / temp 工作区 |
-| D3 | 真实 Kiro 客户端作为外部主控登记并完成全流程 | **待处理** | — | 当前 Kiro 会话的 agent-hub MCP 进程启动于新工具加入之前，未加载 register_main_task 等工具，需要重新连接 MCP 后继续 |
+| D3 | 真实 Kiro 客户端作为外部主控登记并完成全流程（2026-12-26 两次确认：当前会话的 agent-hub MCP 进程仍是 12-25 17:53 启动的旧进程，未加载新工具） | **待处理** | — | 当前 Kiro 会话的 agent-hub MCP 进程启动于新工具加入之前，未加载 register_main_task 等工具，需要重新连接 MCP 后继续 |
 | D4 | 外部主控必须走 request_review；完成声明拒绝仍在执行的子任务并做未整合核对；文档 docs/external-controller.md（KB-044） | 代码与文档完成，真实终审待 D3 | 见下 | test_review_covers_committed_changes、test_complete_rejected_with_running_child_and_unintegrated_blocks |
 | D5 | 遗留审查副本 `workspace/.agentpilot-review/plan3` 只读检查：干净、无本地独有提交、无其他工作树、5 个已结束的历史审查任务曾以其为 cwd，无独有成果 | 待用户授权迁移 / 删除 | — | git status / log origin/main..HEAD / worktree list |
+| D4 补充 | 完成声明在派发锁内按统一状态（含启动宽限期）检查子任务，拒绝时不留 closing（KB-045）；登记支持经校验的历史审查基线 review_base，用于覆盖登记前已提交的 D1、D4 | 完成 | `0106444` | 1028 / 80 |
+| D5 旧副本 | 用户选择删除；删除前复核：干净、无忽略文件、无独有提交与 stash、无其他工作树、无运行中任务与打开文件、HEAD 已在正式仓库；已删除 `workspace/.agentpilot-review/plan3`（空的父目录保留） | 完成 | — | — |
+
