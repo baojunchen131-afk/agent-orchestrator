@@ -107,3 +107,39 @@ def test_formal_review_rework_and_delivery(s, monkeypatch):
     external.finish(s, reg["main_id"], reg["token"], status="succeeded", summary="完成", review=(hub.start_review, hub.review_stale))
     row = main_detail.find(s, reg["main_id"])
     assert row["review_id"] == second["review_id"] and row["delivery"] == "reviewed", (row["delivery"], row.get("review_id"))
+
+
+def test_review_covers_committed_changes(s, monkeypatch):
+    """D4：外部主控在请求审查前已提交全部修改，审查仍以登记时的基线覆盖完整变更，不因工作区干净而跳过。"""
+    monkeypatch.setenv("AGENT_HUB_CLAUDE_CMD", f"{sys.executable} {TESTS / 'fake_claude.py'}")
+    s = config.load_settings()
+    work = s.allowed_roots[0]
+    subprocess.run(["git", "-C", str(work), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    reg = external.register(s, "kiro", "sess-c", "改代码", str(work))
+    (work / "a.py").write_text("x = 'BUGGY'\n")
+    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(work), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "c"], check=True)
+    r = external.request_review(s, reg["main_id"], reg["token"], hub.start_review)
+    assert r.get("review_id") and "a.py" in r["review_files"], r
+    wait(r["review_id"], s)
+    assert hub.get(r["review_id"], s)["verdict_value"] == "fail"
+
+
+def test_complete_rejected_with_running_child_and_unintegrated_blocks(s, monkeypatch):
+    import os
+    from agent_hub import runner
+    work = str(s.allowed_roots[0])
+    reg = external.register(s, "kiro", "sess-u", "x", work)
+    child = s.home / "tasks" / "20261226-100000-dsh-abcdef"
+    child.mkdir(parents=True)
+    (child / "meta.json").write_text(json.dumps({"worker": "dsh", "role": "worker", "parent_id": reg["main_id"], "cwd": work,
+                                                 "prompt": "p", "created_at": time.time(), "budget_root": reg["main_id"]}))
+    (child / "runner.pid").write_text(str(os.getpid()))
+    with pytest.raises(external.ExternalError, match="仍有子任务在执行"):
+        external.finish(s, reg["main_id"], reg["token"], status="succeeded", children=runner._finish_children)
+    (child / "result.json").write_text(json.dumps({"status": "succeeded"}))
+    done = external.finish(s, reg["main_id"], reg["token"], status="succeeded",
+                           children=lambda d: {"unintegrated_children": {child.name: "a.py 尚未整合到主工作区"}})
+    assert done["status"] == "succeeded"
+    row = main_detail.find(s, reg["main_id"])
+    assert row["state"] != "completed" and row["delivery"] != "passed"

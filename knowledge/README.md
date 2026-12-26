@@ -49,6 +49,7 @@
 | [KB-041](entries/KB-041-empty-success-child.md) | 隔离子任务成功但无产出，无法按原编号重做 | 已确认 | 已修复 | retry_of, 空交付 |
 | [KB-042](entries/KB-042-first-unintegrated-file-masks-rest.md) | 未整合提示只列第一个文件 | 已确认 | 已修复 | 尚未整合, verify_integration |
 | [KB-043](entries/KB-043-archive-manifest-incomplete.md) | 归档后目录结构、执行位、符号链接变化仍允许删除原目录 | 已确认 | 已修复 | 归档, manifest, 符号链接 |
+| [KB-044](entries/KB-044-external-review-bypass.md) | 外部主控用普通 Worker 做终审，完成声明缺少收尾核对 | 已确认 | 已修复 | request_review, 正式审查 |
 
 B01–B17 的历史缺陷见 [BUGS.md](../BUGS.md) 和 [REVIEW_ROUND_2.md](../REVIEW_ROUND_2.md)，这里不重复。
 

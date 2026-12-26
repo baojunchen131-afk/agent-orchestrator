@@ -140,6 +140,10 @@ def _bound(main_id, token):
     return main_id, token
 
 
+def _children_check(task_dir):
+    return hub.finish_children(task_dir)
+
+
 @mcp.tool()
 def register_main_task(controller: str, session_id: str, prompt: str, cwd: str, acceptance: list[str] | None = None,
                        token: str = "") -> str:
@@ -189,7 +193,7 @@ def request_review(main_id: str = "", token: str = "") -> str:
 def complete_main_task(summary: str, main_id: str = "", token: str = "") -> str:
     """外部主控声明主任务完成。交付结论仍由测试与独立审查判定，声明完成不等于验收通过。"""
     return _external(lambda s, ext: ext.finish(s, *_bound(main_id, token), status="succeeded", summary=summary,
-                                               review=(hub.start_review, hub.review_stale)))
+                                               review=(hub.start_review, hub.review_stale), children=_children_check))
 
 
 @mcp.tool()

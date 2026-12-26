@@ -175,8 +175,13 @@ def update(settings, main_id: str, token: str, *, stage: str = "", note: str = "
     return {"main_id": main_id, "stage": stage or None}
 
 
-def finish(settings, main_id: str, token: str, *, status: str, summary: str = "", error: str = "", review=None) -> dict:
-    """结束外部主任务：写入 result.json（状态以外部主控的声明为准，交付仍需测试与独立审查判定）。"""
+def finish(settings, main_id: str, token: str, *, status: str, summary: str = "", error: str = "", review=None,
+           children=None) -> dict:
+    """结束外部主任务：写入 result.json。status 只表示外部主控的执行结论，交付结论由整合核对、测试与正式审查判定。
+
+    children：调用方传入的子任务收尾核对（runner._finish_children），与 Hub 内部主控同一规则——
+    未整合的隔离子任务会进入 unintegrated_children，主任务不会显示为已完成。仍有子任务在执行时拒绝完成。
+    """
     if status not in FINAL:
         raise ExternalError("status 只能是 succeeded 或 failed")
     task = owned(settings, main_id, token)
@@ -184,7 +189,15 @@ def finish(settings, main_id: str, token: str, *, status: str, summary: str = ""
         old = repository.read_result(task, strict=False) or {}
         if old.get("status") in FINAL:
             return {"main_id": main_id, "status": old["status"], "repeated": True}
+        from .ownership import owned_children
+        running = [tid for tid in owned_children(main_id, task.parent)
+                   if (repository.read_result(task.parent / tid, strict=False) or {}).get("status") in (None, "running")
+                   and (task.parent / tid / "runner.pid").exists() and repository.pid_alive(task.parent / tid / "runner.pid")]
+        if running and status == "succeeded":
+            raise ExternalError("仍有子任务在执行，不能声明完成：" + "、".join(running[:5]))
         result = {"status": status, "finished_at": time.time(), "external": True, "output": summary[:20000]}
+        if children:
+            result.update(children(task))  # unintegrated_children / reverified_children
         if error:
             result["error"] = error[:2000]
         if status == "succeeded" and review:

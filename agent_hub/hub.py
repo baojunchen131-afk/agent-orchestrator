@@ -442,6 +442,12 @@ def continue_task(task_id: str, extra: str, timeout_s: int | None, settings: Set
                                    "requirement": extra.strip() if extra.strip() and as_requirement else None})
 
 
+def finish_children(task_dir: Path) -> dict:
+    """外部主控声明完成时的子任务收尾核对，与 Hub 内部主控收尾同一规则（未整合的隔离成果会阻断交付）。"""
+    from . import runner
+    return runner._finish_children(task_dir)
+
+
 def after_review(review_id: str, settings: Settings) -> dict:
     """审查任务结束后调用（审查员的 runner 里）。审查不通过且有 agent 能修的问题时，续接原 Kiro 会话自动修复。
 
